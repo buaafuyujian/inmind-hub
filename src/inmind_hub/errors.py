@@ -1,0 +1,260 @@
+"""错误码体系。
+
+平移 Label Studio ``data_import/inmind`` 与 ``data_export/inmind`` 的传输层错误码
+（GITEA_* 及上传编排相关的 INMIND_*），并新增 INMIND_HUB_RETRY_EXHAUSTED。
+SDK 只面向 Gitea/LFS 传输，不连接 InMind 平台后端，因此后端错误码不在此列。
+
+安全约束（与原实现一致）：异常只携带固定文案、错误码与仓库相对路径，
+绝不携带下载 URL、token、Authorization 头等凭证；``str()`` / ``repr()`` /
+``to_dict()`` 均不会泄露外部响应正文。
+
+未平移的代码（属于 Label Studio 业务层，留在调用方）：
+- InMind 平台后端错误：INMIND_BACKEND_*、INVALID_INMIND_TOKEN、
+  INMIND_SESSION_TOKEN_MISSING（backend_client.py 直连 InMind 平台而非 Gitea）。
+- 导入导出业务错误：INMIND_IMPORT_*、INMIND_NO_IMPORTABLE_FILES、
+  INMIND_EXPORT_INVALID_ARGUMENT、INMIND_EXPORT_NO_TASKS、
+  INMIND_EXPORT_FORMAT_UNSUPPORTED、INMIND_EXPORT_CONVERSION_FAILED、
+  INMIND_EXPORT_FAILED、INMIND_NO_TASKS、INMIND_DATASET_NOT_OWNED、
+  INVALID_QUERY_PARAMETERS、INMIND_GIT_UNAVAILABLE（SDK 无 git 二进制）。
+"""
+
+from __future__ import annotations
+
+
+class InmindHubError(Exception):
+    """SDK 异常基类：带 code / message / status_code，可附带仓库相对 path。"""
+
+    status_code = 502
+    code = 'INMIND_HUB_ERROR'
+    message = 'InMind Hub 操作失败'
+
+    def __init__(self, code: str | None = None, message: str | None = None, *, path: str | None = None,
+                 status_code: int | None = None):
+        if code is not None:
+            self.code = code
+        if message is not None:
+            self.message = message
+        if status_code is not None:
+            self.status_code = status_code
+        self.path = path
+        super().__init__(self.message)
+
+    def __str__(self) -> str:
+        # 只输出固定文案，绝不携带外部响应正文或凭证
+        return self.message
+
+    def __repr__(self) -> str:
+        # 调试友好：类名 + code + path，同样不含凭证
+        return f'{type(self).__name__}(code={self.code!r}, path={self.path!r})'
+
+    def to_dict(self) -> dict:
+        """跨 API 边界序列化：字段白名单，调用方不得自行拼接其他属性。"""
+        return {
+            'code': self.code,
+            'message': self.message,
+            'path': self.path,
+            'status_code': self.status_code,
+        }
+
+
+class GiteaError(InmindHubError):
+    """Gitea 仓库访问与传输错误（gitea_client / downloader / lfs_client / git_client 平移）。"""
+
+    status_code = 502
+    code = 'GITEA_UNAVAILABLE'
+    message = 'Gitea 服务暂时不可用，请稍后重试'
+
+
+class GiteaCredentialMissing(GiteaError):
+    status_code = 401
+    code = 'GITEA_CREDENTIAL_MISSING'
+    message = '未绑定 Gitea 账号或凭证不可用，请重新登录'
+
+
+class GiteaAuthenticationError(GiteaError):
+    status_code = 401
+    code = 'GITEA_AUTHENTICATION_ERROR'
+    message = 'Gitea 凭证无效或已过期，请重新登录'
+
+
+class GiteaPermissionDenied(GiteaError):
+    status_code = 403
+    code = 'GITEA_PERMISSION_DENIED'
+    message = '当前用户没有仓库访问权限'
+
+
+class DatasetRepositoryNotFound(GiteaError):
+    status_code = 404
+    code = 'DATASET_REPOSITORY_NOT_FOUND'
+    message = '仓库不存在或对当前用户不可见'
+
+
+class GiteaBranchNotFound(GiteaError):
+    status_code = 404
+    code = 'GITEA_BRANCH_NOT_FOUND'
+    message = '所选分支不存在'
+
+
+class GiteaFileNotFound(GiteaError):
+    status_code = 404
+    code = 'GITEA_FILE_NOT_FOUND'
+    message = '所选目录或文件不存在，请刷新后重试'
+
+
+class GiteaFileTypeMismatch(GiteaError):
+    status_code = 400
+    code = 'GITEA_FILE_TYPE_MISMATCH'
+    message = '所选路径的实际类型不匹配'
+
+
+class GiteaInvalidResponse(GiteaError):
+    code = 'GITEA_INVALID_RESPONSE'
+    message = 'Gitea 返回的仓库信息格式错误'
+
+
+class GiteaNotDirectory(GiteaError):
+    status_code = 400
+    code = 'GITEA_NOT_DIRECTORY'
+    message = '请求路径不是普通目录'
+
+
+class GiteaDownloadError(GiteaError):
+    """下载连接失败或超时（downloader.py 平移）。"""
+
+    code = 'GITEA_DOWNLOAD_ERROR'
+    message = '文件下载连接失败或超时'
+
+
+class GiteaDownloadSizeMismatch(GiteaError):
+    code = 'GITEA_DOWNLOAD_SIZE_MISMATCH'
+    message = '下载文件大小不匹配'
+
+
+class GiteaLfsBatchError(GiteaError):
+    code = 'GITEA_LFS_BATCH_ERROR'
+    message = 'Git LFS 对象查询失败'
+
+
+class GiteaLfsInvalidPointer(GiteaError):
+    code = 'GITEA_LFS_INVALID_POINTER'
+    message = 'Git LFS 指针格式无效或包含尚不支持的扩展'
+
+
+class GiteaLfsInvalidResponse(GiteaError):
+    code = 'GITEA_LFS_INVALID_RESPONSE'
+    message = 'Git LFS 响应无效'
+
+
+class GiteaLfsObjectError(GiteaError):
+    code = 'GITEA_LFS_OBJECT_ERROR'
+    message = 'Git LFS 对象不存在或不可下载'
+
+
+class GiteaLfsHashMismatch(GiteaError):
+    code = 'GITEA_LFS_HASH_MISMATCH'
+    message = 'Git LFS 文件 SHA-256 校验失败'
+
+
+class GiteaLfsDownloadError(GiteaError):
+    code = 'GITEA_LFS_DOWNLOAD_ERROR'
+    message = 'Git LFS 对象下载失败'
+
+
+class GiteaLfsUploadError(GiteaError):
+    code = 'GITEA_LFS_UPLOAD_ERROR'
+    message = 'Git LFS 对象上传失败'
+
+
+class GiteaLfsVerifyError(GiteaError):
+    code = 'GITEA_LFS_VERIFY_ERROR'
+    message = 'Git LFS 对象校验失败'
+
+
+class GiteaDefaultBranchUnavailable(GiteaError):
+    """默认分支没有有效提交（git_client.py 平移）。"""
+
+    status_code = 409
+    code = 'GITEA_DEFAULT_BRANCH_UNAVAILABLE'
+    message = '默认分支没有有效提交'
+
+
+class GiteaDefaultBranchChanged(GiteaError):
+    status_code = 409
+    code = 'GITEA_DEFAULT_BRANCH_CHANGED'
+    message = '默认分支已变化，请重试'
+
+
+class GiteaBaseBranchChanged(GiteaError):
+    status_code = 409
+    code = 'GITEA_BASE_BRANCH_CHANGED'
+    message = '基础分支持续变化，请重试'
+
+
+class GiteaPushRejected(GiteaError):
+    status_code = 502
+    code = 'GITEA_PUSH_REJECTED'
+    message = 'Git 服务拒绝更新目标分支'
+
+
+class InmindDefaultBranchOverwriteForbidden(GiteaError):
+    status_code = 400
+    code = 'INMIND_DEFAULT_BRANCH_OVERWRITE_FORBIDDEN'
+    message = '不能将仓库默认分支作为上传目标'
+
+
+class InmindGitCommitFailed(GiteaError):
+    """提交生成 / 提交树校验失败（纯 Python 提交器共用）。"""
+
+    code = 'INMIND_GIT_COMMIT_FAILED'
+    message = 'Git 提交失败'
+
+
+class InmindExportTimeout(GiteaError):
+    """传输请求超时且结果未知。错误码沿用语义，文案去除导出业务措辞。"""
+
+    status_code = 504
+    code = 'INMIND_EXPORT_TIMEOUT'
+    message = '请求超时，发布结果未知'
+
+
+class InmindExportResultUnknown(GiteaError):
+    """提交结果不确定：可能已成功，调用方凭 candidate_commit 核对。"""
+
+    code = 'INMIND_EXPORT_RESULT_UNKNOWN'
+    message = '无法确认发布结果，请核对目标分支'
+
+    def __init__(self, *args, candidate_commit: str | None = None, **kwargs):
+        self.candidate_commit = candidate_commit
+        super().__init__(*args, **kwargs)
+
+    def to_dict(self) -> dict:
+        data = super().to_dict()
+        data['candidate_commit'] = self.candidate_commit
+        return data
+
+
+class InmindHubRetryExhausted(InmindHubError):
+    """重试次数耗尽：包装原始错误码并保留 path（02 文档新增）。"""
+
+    code = 'INMIND_HUB_RETRY_EXHAUSTED'
+    message = '传输重试次数已耗尽，请稍后重试'
+
+    def __init__(self, *args, original_code: str | None = None, attempts: int | None = None,
+                 cause: InmindHubError | None = None, **kwargs):
+        if cause is not None:
+            original_code = original_code or getattr(cause, 'code', None)
+            if 'path' not in kwargs or kwargs['path'] is None:
+                kwargs['path'] = getattr(cause, 'path', None)
+            if 'status_code' not in kwargs or kwargs['status_code'] is None:
+                kwargs['status_code'] = getattr(cause, 'status_code', None)
+        self.original_code = original_code
+        self.attempts = attempts
+        self.cause = cause
+        super().__init__(*args, **kwargs)
+
+    def to_dict(self) -> dict:
+        data = super().to_dict()
+        data['original_code'] = self.original_code
+        data['attempts'] = self.attempts
+        return data
+
