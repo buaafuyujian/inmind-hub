@@ -1,0 +1,48 @@
+# 04 性能设计
+
+## 参数表（均可环境变量覆盖，见 01 文档）
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| max_workers | 4 | 文件级并发（异步信号量）；网关限流未知，保守取值 |
+| chunk_size | 256 KiB | 流式读写块大小，沿用现有值 |
+| connect_timeout | 10s | 连接超时 |
+| read_timeout | 60s | 读超时（分块间） |
+| max_retries | 5 | 指数退避最大次数 |
+| backoff_base | 0.5s | 退避基数 |
+| backoff_cap | 8s | 单次退避上限 |
+| lfs_batch_size | 50 | LFS Batch 每组对象数 |
+
+退避公式：`min(cap, base * 2**attempt) + uniform(0, 0.5s)`，异步实现（asyncio.sleep）。
+
+## 并发模型（D4 修订后）
+
+- 核心为 async：httpx.AsyncClient + asyncio.Semaphore(max_workers)。
+- 每协程独立 AsyncClient，保持"凭证隔离以客户端为单位"的现有约束。
+- 同步外观通过 asyncio.run 获得相同并发行为，Label Studio 无需改动并发模型。
+- oid 去重注册表用 asyncio.Lock；同 oid 只传一次，其余等待后复制文件（Windows 兼容优先复制）。
+
+## 优化点与对照
+
+| 优化 | huggingface_hub | modelscope | inmind_hub 计划 |
+|---|---|---|---|
+| 文件级并发 | max_workers=8 | 有 | M1/M2，默认 4，环境变量可调 |
+| 断点续传 | .incomplete + Range | 有 | M1（仅下载） |
+| 指数退避重试 | http_backoff | 有 | M1/M2 |
+| 内容寻址缓存 | blobs/snapshots | 有 | 暂不做（Q3 待用户决策，见 07 文档） |
+| 上传服务端去重 | preupload | 有 | 协议原生支持，M2 锁定测试 |
+| 单文件分块并行 | hf_transfer (Rust) | 无成熟方案 | 不做（场景不足） |
+| 切块去重存储 | Xet | 无 | 不做（需服务端支持） |
+
+## 不做单文件分块并行的理由
+
+- Range 分段下载 + 合并 + 整体 SHA-256 重算，错误归因与 .part 状态机复杂度显著上升。
+- 数据集场景单文件普遍 < 1 GiB，文件级并发已吃满带宽。
+- 触发条件：单文件 > 5 GiB 成为瓶颈时再立项。
+
+## 性能验证方法
+
+- 基准环境：Docker 本地 Gitea 1.24.2（与既有验收同版本）。
+- 数据集：1000×100KB 小文件、50×20MiB LFS 文件、混合集。
+- 指标：总耗时、传输字节数（断言去重）、重试次数；同步与异步 API 各测一遍。
+- 基线：M0 平移后的串行实现。

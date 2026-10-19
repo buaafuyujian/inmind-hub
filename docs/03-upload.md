@@ -1,0 +1,50 @@
+# 03 上传设计
+
+基线：Label Studio `data_export/inmind/lfs_client.py` + `git_client.py` 现有实现。决策 D2 已修订：**不依赖系统 git 二进制**，提交器选型见 docs/08-gitless-upload.md（默认 dulwich 纯 Python git push，spike 失败回退 Gitea ChangeFiles API）。
+
+## 总体流程
+
+```
+文件清单 → 逐个计算 SHA-256（流式）
+  → 判定 LFS：命中扩充版 pattern 模板（D9，见下）或大小 >= 10 MiB
+  → LFS 对象按 oid 去重 → Batch(upload) 分组 50 个
+  → 服务端已存在的对象（无 upload action）跳过 PUT
+  → 并发 PUT 实体 + 可选 verify
+  → Committer 提交（pointer 文件 + 普通文件 + 根 .gitattributes）
+     父提交 = default_branch 固定 SHA，覆盖目标分支
+```
+
+## LFS pattern 模板（D9 修订）
+
+以 Hugging Face Hub 模型仓库默认 .gitattributes 模板为基线，对照 ModelScope 默认 LFS 列表取并集，形成 SDK 内置模板；HubConfig 允许追加自定义 pattern。实现 M0 时把最终清单列入代码评审，沿用现有"路径模式、不按后缀简化"的语义。
+
+## M2 新增：并发 PUT
+
+- Batch 分组保持 50；组内 PUT 用 asyncio.Semaphore 并发（默认 4，可用 INMIND_HUB_MAX_WORKERS 调整）。
+- 每协程独立 httpx.AsyncClient；Batch 与对象传输的客户端分离，保持现有凭证隔离结构。
+- 整批验证完再 PUT 的顺序不变：缺失对象不能被误判为已存在。
+- 单对象失败聚合上报；Committer 只在全部 LFS 对象就绪后执行。
+
+## M2 新增：重试边界
+
+- PUT/verify：连接错误、超时、5xx 可重试（指数退避）；4xx 与结构非法不重试。
+- LFS basic PUT 是整对象语义，无 Range 上传，失败整对象重传。
+- 提交器：push/HTTP 提交结果不确定时按现有契约返回 `candidate_commit`，整体重试 2 次。
+
+## 服务端去重（协议原生支持）
+
+Batch 响应中对象无 `upload` action 即服务端已有该 oid，跳过 PUT。现有 Label Studio 代码已实现该判断，M2 补契约测试锁定，并把跳过数写入结果统计。
+
+## 沿用不变的安全约束
+
+- 凭证全程在内存（dulwich 凭证回调），不再有 askpass 落盘脚本。
+- 目标分支禁止等于 default_branch；尊重分支保护；不使用 orphan；不保留目标旧文件。
+- LFS action 第一期禁止重定向；跨源不带 Gitea Token 与 Cookie；UA 固定可配置。
+
+## 验收标准（M2）
+
+1. spike 结论文档化：dulwich 对 Gitea 1.24.2 的浅 fetch/缺父提交 push 验证结果，及分支保护拒绝的报错映射。
+2. 50 个 LFS 文件上传总耗时相对串行基线下降 >= 50%（本地 Gitea，workers=4）。
+3. 重复上传同一批文件，第二次 PUT 次数为 0。
+4. PUT 注入 2 次连接重置后成功；注入 400 立即失败不重试。
+5. 同步与异步 API 各跑通一次完整上传。

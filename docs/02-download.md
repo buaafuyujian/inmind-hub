@@ -1,0 +1,67 @@
+# 02 下载设计
+
+基线：Label Studio `data_import/inmind/downloader.py` 现有实现（串行、无重试、无续传）。本文档定义 M1 完成后的目标形态。实现技术栈按 D4 修订：httpx 异步核心 + 同步外观（见 01 文档）。
+
+## 单文件流程
+
+```
+file_download_url (Provider)
+  → GET 流式下载到 <dest>.part
+  → 读前 1KB 判断是否 LFS pointer
+  → 是：LFS Batch 换 download action → 下载实体到 <dest>.part
+  → 校验：字节数 == size；LFS 另校验 SHA-256 == oid
+  → 原子 replace 为正式文件
+```
+
+沿用现有不变的安全约束：
+
+- REST 下载禁止自动跳转；LFS 实体允许重定向但逐跳验证，最多 5 跳，禁止 https→http 降级。
+- 跨源跳转时清空自定义凭证头，只保留 `Accept-Encoding: identity` 与 LFS UA。
+- 外部 href 绝不自动附加 token；action 自带 Authorization 优先，同源才回退 Basic。
+- 每个响应结束后清空客户端 Cookie，对象存储 Cookie 不跨文件传播。
+- 超过声明长度立即停止（防无穷响应）。
+
+注意：httpx 与 requests 在 Cookie 处理、重定向钩子、流式 API 上有差异，M0 平移时逐条写契约测试对照现有行为。
+
+## M1 新增：并发模型
+
+- asyncio.Semaphore(max_workers=4) 按文件并发；同步外观经 asyncio.run 获得相同行为。
+- 每协程独立 httpx.AsyncClient，保持"凭证隔离以客户端为单位"的现有约束。
+- LFS oid 去重注册表加 asyncio.Lock：同 oid 只下载一次，其余等待完成后复制（Windows 兼容优先复制）。
+- 单文件失败不影响其他文件；错误聚合返回，每项带 path 与错误码，保持现有错误归因契约。
+
+## 进度上报（D10）
+
+下载/上传均返回 TransferHandle：
+
+- 主动查询：`handle.snapshot()` 返回线程安全快照（total_files / done / failed / bytes_done / bytes_total / 当前文件列表）。
+- 回调：构造时传入 `on_event`，事件为 `file_start(path)` / `file_bytes(path, n)` / `file_done(path, ok, error)`。
+- SDK 不内置 tqdm。
+
+## M1 新增：断点续传
+
+- `.part` 已存在且大小 < 声明 size：请求加 `Range: bytes=<已有>-`，响应须为 206，否则删 `.part` 从头下。
+- `.part` 大小 > 声明 size 或校验失败：删除重下（etag 变化场景）。
+- 续传仅用于实体文件；pointer（<1KB）不续传。
+- SHA-256 校验需完整字节流：对已存在部分先流式补算 hash，再追加新数据（顺序一遍读，内存恒定）。
+
+## M1 新增：重试
+
+- 指数退避 `min(8s, 0.5s * 2**attempt) + jitter(0~0.5s)`，最多 5 次，asyncio.sleep。
+- 只重试：连接错误、超时、5xx、实体下载截断（大小不足）。
+- 不重试：4xx、SHA-256 不匹配、pointer 格式错误、响应结构非法。
+- 重试发生在流式层，每次自动走续传，不重复传输已得字节。
+
+## 错误码
+
+沿用现有：`GITEA_DOWNLOAD_ERROR` / `GITEA_DOWNLOAD_SIZE_MISMATCH` / `GITEA_LFS_INVALID_POINTER` / `GITEA_LFS_INVALID_RESPONSE` / `GITEA_LFS_OBJECT_ERROR` / `GITEA_LFS_HASH_MISMATCH` / `GITEA_LFS_DOWNLOAD_ERROR` / `GITEA_AUTHENTICATION` / `GITEA_PERMISSION_DENIED`。
+
+新增：`INMIND_HUB_RETRY_EXHAUSTED`（重试耗尽，包装原始错误码并保留 path）。
+
+## 验收标准（M1）
+
+1. 1000 个小文件下载总耗时相对串行基线下降 >= 60%（本地 Gitea，workers=4）。
+2. 下载中断后重跑，已完成文件不重复传输（按字节数断言）。
+3. 注入 3 次 502 后成功，断言退避间隔递增。
+4. 全部安全约束契约测试通过（跨源无凭证、UA 固定、SHA-256 失败拒收）。
+5. 同步与异步 API 各跑通一次完整下载；TransferHandle 快照与回调计数一致。
