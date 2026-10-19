@@ -1,0 +1,62 @@
+"""Git LFS pointer 解析与生成。
+
+平移 Label Studio ``downloader.lfs_pointer``（下载侧，有界读取 + 严格格式 + 扩展拒绝）与
+``lfs_client.pointer``（上传侧，空文件 pointer 即空文件）。
+只实现普通 sha256 指针；LFS v1 扩展转换不能静默忽略。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from pathlib import Path
+
+from .errors import GiteaLfsInvalidPointer
+
+POINTER_VERSION = 'version https://git-lfs.github.com/spec/v1'
+_POINTER_PREFIX = POINTER_VERSION.encode('ascii')
+
+# Git LFS v1 指针小于 1024 字节；多读 1 字节用于探测超长。
+POINTER_MAX_SIZE = 1024
+_READ_LIMIT = POINTER_MAX_SIZE + 1
+
+_POINTER_RE = re.compile(
+    rb'version https://git-lfs.github.com/spec/v1\r?\n'
+    rb'oid sha256:([0-9a-f]{64})\r?\n'
+    rb'size (0|[1-9][0-9]*)\r?\n?'
+)
+
+_OID_RE = re.compile(r'[0-9a-f]{64}')
+
+
+def parse_pointer(head: bytes, *, path: str | None = None) -> dict | None:
+    """解析文件头部字节。非 pointer 返回 None；损坏/超长/含扩展抛 GiteaLfsInvalidPointer。
+
+    head 应为调用方有界读取的前 1025 字节（见 read_pointer）；传更长的字节串同样安全。
+    """
+    if not head.startswith(_POINTER_PREFIX):
+        return None
+    if len(head) >= POINTER_MAX_SIZE or _POINTER_RE.fullmatch(head) is None:
+        raise GiteaLfsInvalidPointer(path=path)
+    match = _POINTER_RE.fullmatch(head)
+    return {'oid': match[1].decode('ascii'), 'size': int(match[2])}
+
+
+async def read_pointer(file_path: str | Path, *, path: str | None = None) -> dict | None:
+    """有界读取本地文件头部并解析；不把大媒体文件载入内存。"""
+    def _read() -> bytes:
+        with open(file_path, 'rb') as stream:
+            return stream.read(_READ_LIMIT)
+
+    return parse_pointer(await asyncio.to_thread(_read), path=path)
+
+
+def build_pointer(sha256: str, size: int) -> bytes:
+    """生成 pointer 字节串。协议规定空文件的 pointer 就是空文件（即使命中 LFS 名单）。"""
+    if not isinstance(sha256, str) or _OID_RE.fullmatch(sha256) is None:
+        raise ValueError(f'sha256 必须是 64 位小写十六进制字符串，当前值: {sha256!r}')
+    if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+        raise ValueError(f'size 必须是非负整数，当前值: {size!r}')
+    if size == 0:
+        return b''
+    return f'{POINTER_VERSION}\noid sha256:{sha256}\nsize {size}\n'.encode('ascii')
