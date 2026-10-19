@@ -1,0 +1,186 @@
+"""Gitea REST 适配器（/api/v1）：分支分页、单目录 Contents 查询、raw URL 组装。
+
+平移 Label Studio gitea_client 的校验与安全约束，并落实 C05 实测结论：
+- 凭证只用 ``Authorization: token`` 头（Gitea 1.24.3 公开/私有仓库全链路可用）；
+  token 为 None 时匿名访问（公开仓库），请求不携带 Authorization 头。
+- 客户端来自 http.py 工厂：trust_env=False（不读 .netrc/代理环境变量）、
+  follow_redirects=False（禁止跟随重定向）。
+- 网络异常不外抛原始请求/响应（可能携带凭证或外部内容）。
+- 404 不区分"不存在"与"无权访问"（Gitea 可能用 404 隐藏无权访问的资源）。
+- 响应逐条校验：不信任服务端返回的路径边界与类型标注。
+"""
+
+from __future__ import annotations
+
+from urllib.parse import quote
+
+import httpx
+
+from ..config import HubConfig
+from ..errors import (
+    DatasetRepositoryNotFound,
+    GiteaAuthenticationError,
+    GiteaError,
+    GiteaFileNotFound,
+    GiteaInvalidResponse,
+    GiteaNotDirectory,
+    GiteaPermissionDenied,
+)
+from ..http import create_async_client
+from ..paths import valid_commit, valid_relative_path
+from .base import BranchInfo, FileEntry
+
+_BRANCH_PAGE_LIMIT = 50
+
+
+def _parse_branch(row: object) -> BranchInfo:
+    """提取分支名称与提交版本，不暴露提交消息等无关字段。"""
+    if not isinstance(row, dict) or not valid_relative_path(row.get('name')):
+        raise GiteaInvalidResponse()
+    commit = row.get('commit')
+    if not isinstance(commit, dict) or not valid_commit(commit.get('id')):
+        raise GiteaInvalidResponse()
+    return BranchInfo(name=row['name'], commit=commit['id'])
+
+
+class GiteaProvider:
+    """Gitea 宿主适配器；字节下载由 downloader 独立负责，此处只查元数据。"""
+
+    def __init__(self, config: HubConfig):
+        if not config.base_url:
+            raise ValueError('config.base_url 不能为空（需先 resolve()）')
+        self._base = config.base_url.rstrip('/')
+        self._token = config.token
+        self._client = create_async_client(config)
+
+    async def __aenter__(self) -> GiteaProvider:
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    def _headers(self) -> dict[str, str]:
+        return {'Authorization': f'token {self._token}'} if self._token else {}
+
+    def _repo_path(self, repo: str) -> str:
+        """校验并编码 owner/repo；此方法不发起仓库信息请求。"""
+        if not valid_relative_path(repo) or len(repo.split('/')) != 2:
+            raise GiteaInvalidResponse()
+        return quote(repo, safe='/')
+
+    async def _get_json(
+        self,
+        path: str,
+        *,
+        params: dict | None = None,
+        not_found: type[GiteaError] = DatasetRepositoryNotFound,
+    ) -> object:
+        """请求固定服务下的仓库 API；调用方指定该查询的 404 业务错误。"""
+        try:
+            response = await self._client.get(
+                f'{self._base}/api/v1/repos/{path}',
+                headers=self._headers(),
+                params=params,
+            )
+        except httpx.HTTPError:
+            # 原始异常可能携带请求头或外部响应，禁止传递或记录。
+            raise GiteaError() from None
+        try:
+            if response.status_code == 401:
+                raise GiteaAuthenticationError()
+            if response.status_code == 403:
+                raise GiteaPermissionDenied()
+            if response.status_code == 404:
+                # Gitea 可能用 404 隐藏无权访问的资源，不据此断言资源一定不存在。
+                raise not_found()
+            if response.status_code != 200:
+                raise GiteaError()
+            try:
+                return response.json()
+            except ValueError:
+                raise GiteaInvalidResponse() from None
+        finally:
+            await response.aclose()
+
+    async def list_branches(self, repo: str) -> list[BranchInfo]:
+        """读取全部分支分页，返回供调用方选择并固定目录版本的 name、commit。"""
+        repo_path = self._repo_path(repo)
+        results: list[BranchInfo] = []
+        seen: set[str] = set()
+        page = 1
+        while True:
+            rows = await self._get_json(
+                f'{repo_path}/branches',
+                params={'page': page, 'limit': _BRANCH_PAGE_LIMIT},
+            )
+            if not isinstance(rows, list):
+                raise GiteaInvalidResponse()
+            if not rows:
+                return results
+            for row in rows:
+                info = _parse_branch(row)
+                # 重复条目也可能意味着上游忽略 page，及时终止以免无限翻页。
+                if info.name in seen:
+                    raise GiteaInvalidResponse()
+                seen.add(info.name)
+                results.append(info)
+            # 服务端可能将 limit 限制得更小，因此不能用短页判断结束。
+            page += 1
+
+    async def list_files(self, repo: str, ref: str, path: str = '') -> list[FileEntry]:
+        """按提交版本读取单个目录；path 为空表示根目录，结果不包含后代目录中的文件。"""
+        if not valid_commit(ref) or (path != '' and not valid_relative_path(path)):
+            raise GiteaInvalidResponse()
+        repository_path = self._repo_path(repo)
+        # 保留目录层级的 /，编码中文、空格、# 等字符；ref 始终使用固定提交版本。
+        suffix = f'/{quote(path, safe="/")}' if path else ''
+        rows = await self._get_json(
+            f'{repository_path}/contents{suffix}',
+            params={'ref': ref},
+            not_found=GiteaFileNotFound,
+        )
+        # 文件/链接返回对象，拒绝并丢弃其中内容，不透传给调用方。
+        if isinstance(rows, dict) and rows.get('type') in ('file', 'symlink', 'submodule'):
+            raise GiteaNotDirectory(path=path)
+        if not isinstance(rows, list):
+            raise GiteaInvalidResponse()
+        seen: set[str] = set()
+        entries: list[FileEntry] = []
+        for row in rows:
+            if not isinstance(row, dict) or not valid_relative_path(row.get('path')):
+                raise GiteaInvalidResponse()
+            filename = row['path']
+            parent, _, name = filename.rpartition('/')
+            # 服务端校验目录边界：parent 必须恰好等于当前目录，
+            # 拒绝越界条目、深层后代和重复路径。
+            if parent != path or row.get('name') != name or filename in seen:
+                raise GiteaInvalidResponse()
+            seen.add(filename)
+            kind = row.get('type')
+            if kind == 'dir':
+                # 目录不计算递归大小或文件数，避免列表查询再次触发全量扫描。
+                entries.append(FileEntry(name=name, path=filename, is_directory=True))
+            elif kind == 'file':
+                size = row.get('size')
+                # Python 的 bool 是 int 子类，这里使用精确类型检查排除布尔值。
+                if type(size) is not int or size < 0:
+                    raise GiteaInvalidResponse()
+                entries.append(FileEntry(name=name, path=filename, is_directory=False, size=size))
+            elif kind not in ('symlink', 'submodule'):
+                raise GiteaInvalidResponse()
+        # 固定为目录优先、同类按名称排序，避免调用方依赖 Gitea 的原始返回顺序。
+        return sorted(entries, key=lambda entry: (not entry.is_directory, entry.name))
+
+    def file_download_url(self, repo: str, commit: str, path: str) -> tuple[str, dict[str, str]]:
+        """组装 raw 下载地址与请求头。
+
+        地址恒在配置的 base_url 之下；调用方（downloader）对跨源地址不发送这些头。
+        """
+        repository_path = self._repo_path(repo)
+        if not valid_commit(commit) or not valid_relative_path(path):
+            raise GiteaInvalidResponse()
+        url = f'{self._base}/api/v1/repos/{repository_path}/raw/{quote(path, safe="/")}'
+        return url, self._headers()
