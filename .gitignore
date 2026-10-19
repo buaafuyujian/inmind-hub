@@ -12,3 +12,6 @@ htmlcov/
 .coverage
 
 .idea/
+
+# 本地测试凭证（勿提交）
+.env

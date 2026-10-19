@@ -82,7 +82,9 @@ inmind_hub/
 | INMIND_HUB_CHUNK_SIZE | chunk_size | 262144 |
 | INMIND_HUB_LFS_USER_AGENT | lfs_user_agent | git-lfs/3.7.0 (inmind-hub basic transfer) |
 
-凭证（base_url/username/token）只接受显式参数，不读环境变量，避免误用。
+凭证为 base_url / token（username 已移除：Gitea 1.24.3 实测 `Authorization: token` 头在 API、
+LFS batch、LFS 对象传输全链路可用），支持环境变量默认值（INMIND_HUB_BASE_URL / INMIND_HUB_TOKEN），
+显式参数优先覆盖（D7 二次修订）；环境变量对同机其他进程可见，生产建议显式传参。
 
 ## 进度上报（D10：主动查询 + 回调）
 

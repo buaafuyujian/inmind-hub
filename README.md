@@ -60,10 +60,13 @@ handle = inmind_hub.upload_files(
 
 ## 配置
 
-优先级：显式参数 > `INMIND_HUB_*` 环境变量 > 默认值。凭证（base_url / username / token）只接受显式参数，不读环境变量。
+优先级：显式参数 > `INMIND_HUB_*` 环境变量 > 默认值。凭证（base_url / token）也支持环境变量默认值，
+显式参数优先覆盖；注意环境变量对同机其他进程可见，生产环境建议显式传参。
 
 | 环境变量 | 字段 | 默认值 |
 |---|---|---|
+| `INMIND_HUB_BASE_URL` | base_url | 无 |
+| `INMIND_HUB_TOKEN` | token | 无 |
 | `INMIND_HUB_MAX_WORKERS` | max_workers | 4 |
 | `INMIND_HUB_CONNECT_TIMEOUT` | connect_timeout | 10 |
 | `INMIND_HUB_READ_TIMEOUT` | read_timeout | 60 |
