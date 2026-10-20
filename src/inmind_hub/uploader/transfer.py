@@ -1,0 +1,134 @@
+"""单对象传输（上传方向）：PUT 实体到对象存储 + verify 二次确认。
+
+与下载侧 ``downloader/transfer.py`` 对位，是上传链路中唯一与对象存储直接
+打交道的地方。核心不变量：
+
+- S1 禁跳 action 重定向：不盲目把敏感头转发到新地址，也不让 PUT 被改写成
+  GET（客户端 follow_redirects=False，3xx 落入成功码白名单外即失败）；
+- S4 响应按成功码白名单 + text/html 拒绝（Gitea 错误页可能伪装成 200/201）：
+  PUT 接受 (200, 201, 202, 204)，verify 只接受 200（允许空响应）；
+- S5 网络异常统一映射且 ``from None``：原始 httpx 异常可能携带完整请求
+  （含签名 URL、Authorization 头），不能外泄；
+- 实体按 chunk 流式发送并显式 Content-Length（对象存储要求）；读取在事件
+  循环线程同步进行（C10 再优化为线程池）；
+- Cookie 每个 action 结束清空：Batch 的 Cookie 不传入对象存储，对象存储
+  下发的 Cookie 不跨对象传播。
+
+进度与异常映射的关系：本模块只负责"把字节发出去 + 映射网络异常"，
+``on_bytes`` 逐 chunk 上报由编排层接线，进度事件的 start/done/failed
+生命周期由 core 维护，与下载侧一致。
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Callable
+from pathlib import Path
+
+import httpx
+
+from ..errors import (
+    GiteaLfsUploadError,
+    GiteaLfsVerifyError,
+    InmindExportTimeout,
+)
+
+# PUT 成功码白名单（git-lfs basic transfer 规定）；verify 只接受 200。
+_PUT_OK = (200, 201, 202, 204)
+
+
+async def put_entity(
+    client: httpx.AsyncClient,
+    url: str,
+    headers: dict[str, str],
+    *,
+    local_path: Path,
+    size: int,
+    path: str,
+    chunk_size: int,
+    on_bytes: Callable[[int], None] | None = None,
+) -> int:
+    """PUT 实体到对象存储；全部校验通过才返回，返回值为发送字节数。
+
+    参数
+    ----
+    client:
+        共享的 httpx 异步客户端（cookie jar 会被本函数按 action 清空）。
+    url / headers:
+        已由 ``rules.decide_action`` 校验并决定好凭证的地址与请求头。
+    local_path / size:
+        本地实体文件与其精确字节数；Content-Length 显式取 size。
+    path:
+        仓库相对路径，仅用于错误归属。
+    on_bytes:
+        每读出一个非空 chunk 时同步调用（参数为字节数），用于进度上报；
+        不携带 URL、请求头或凭证。
+    """
+    request_headers = {**headers, 'content-length': str(size)}
+    try:
+        # S1：客户端 follow_redirects=False；3xx 落白名单外即失败。
+        response = await client.put(
+            url,
+            headers=request_headers,
+            content=_file_chunks(local_path, chunk_size, on_bytes),
+        )
+    except httpx.TimeoutException:
+        raise InmindExportTimeout('Git LFS 实体上传超时，尚未发布分支') from None
+    except httpx.HTTPError:
+        # S5：原始异常可能携带签名 URL / 凭证头，统一映射且不携带原文。
+        raise GiteaLfsUploadError('Git LFS 实体上传失败', path=path) from None
+    try:
+        # S4：成功码白名单 + text/html 拒绝（错误页可能伪装 200）。
+        if response.status_code not in _PUT_OK or _looks_like_html(response):
+            raise GiteaLfsUploadError('Git LFS 实体上传失败', path=path)
+    finally:
+        await response.aclose()
+        client.cookies.clear()  # S2：每个 action 结束清 Cookie
+    return size
+
+
+async def verify_object(
+    client: httpx.AsyncClient,
+    url: str,
+    headers: dict[str, str],
+    *,
+    oid: str,
+    size: int,
+    path: str,
+) -> None:
+    """verify：POST {oid, size} 二次确认，仅 200 算成功（允许空响应）。
+
+    部分对象存储要求上传后显式确认实体已就位；Gitea 不一定返回 verify
+    action，没有就不调用（编排层决定）。成功无需进度事件——done 已由
+    PUT 阶段发出。
+    """
+    try:
+        response = await client.post(
+            url, headers=headers, json={'oid': oid, 'size': size}
+        )
+    except httpx.TimeoutException:
+        raise InmindExportTimeout('Git LFS 实体校验超时，尚未发布分支') from None
+    except httpx.HTTPError:
+        raise GiteaLfsVerifyError('Git LFS 实体验证失败', path=path) from None
+    try:
+        if response.status_code != 200 or _looks_like_html(response):
+            raise GiteaLfsVerifyError('Git LFS 实体验证失败', path=path)
+    finally:
+        await response.aclose()
+        client.cookies.clear()  # S2：每个 action 结束清 Cookie
+
+
+async def _file_chunks(
+    path: Path, chunk_size: int, on_bytes: Callable[[int], None] | None
+) -> AsyncIterator[bytes]:
+    """按块读取文件用于上传；读取在事件循环线程同步进行（C10 再优化为线程池）。"""
+    with path.open('rb') as stream:
+        while chunk := stream.read(chunk_size):
+            if on_bytes is not None:
+                on_bytes(len(chunk))
+            yield chunk
+
+
+def _looks_like_html(response: httpx.Response) -> bool:
+    """S4：text/html 一律视为错误页，不看状态码。"""
+    media_type = response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
+    return 'text/html' in media_type

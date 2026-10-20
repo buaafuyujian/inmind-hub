@@ -1,0 +1,214 @@
+"""上传编排：去重过滤、分批申请、逐对象传输（PUT/skip/verify）、进度事件。
+
+对应下载侧 ``downloader/core.py``。LfsUploader 只负责编排与状态，不直接实现
+网络细节：Batch 交互委托给 ``batch.LfsBatchRequester``，单对象传输委托给
+``transfer.put_entity`` / ``transfer.verify_object``，动作决策（校验 + 凭证）
+委托给 ``rules.decide_action``。
+
+范围说明：本模块只负责"LFS 实体就绪"；pointer 生成与分支创建/覆盖由提交器
+负责（TODO(M2)：upload_files 暂以 LFS 就绪为终点，pointer/分支由提交器里程碑
+实现）。
+
+进度语义与下载侧一致：file_start → 逐 chunk file_bytes → file_done；
+失败路径 file_failed（连同样部分字节整体剔除，保 done <= total）。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import quote
+
+from ..config import HubConfig
+from ..errors import GiteaLfsUploadError
+from ..http import create_async_client
+from ..paths import valid_relative_path
+from ..progress import TransferHandle
+from . import batch as _batch
+from . import rules as _rules
+from . import transfer as _transfer
+
+
+@dataclass(frozen=True)
+class UploadArtifact:
+    """待上传的单个文件；lfs 标志由调用方按宿主规则判定（SDK 提供 config.is_lfs_path）。"""
+
+    local_path: Path
+    path: str  # 仓库相对路径（本模块只用于进度归属与错误信息）
+    size: int
+    sha256: str
+    lfs: bool = False
+
+
+@dataclass(frozen=True)
+class UploadResult:
+    """upload() 汇总：实际 PUT 的对象数、服务端已有而跳过的数、发送字节总数。"""
+
+    uploaded: int
+    skipped: int
+    bytes_sent: int
+
+
+class LfsUploader:
+    """LFS 实体上传器；构造后须用 async with 或手动 aclose() 释放。"""
+
+    def __init__(
+        self,
+        config: HubConfig,
+        repo: str,
+        branch: str,
+        progress: TransferHandle | None = None,
+    ):
+        if not valid_relative_path(repo) or len(repo.split('/')) != 2:
+            raise GiteaLfsUploadError('仓库名必须是 owner/repo 形式')
+        if not _rules.valid_branch_name(branch):
+            raise GiteaLfsUploadError('分支名不合法')
+        if not config.base_url:
+            raise ValueError('config.base_url 不能为空（需先 resolve()）')
+        self._repo = repo
+        self._branch = branch
+        base = config.base_url.rstrip('/')
+        self._token = config.token
+        self._lfs_ua = config.lfs_user_agent or 'git-lfs/3.7.0 (inmind-hub basic transfer)'
+        self._chunk_size = config.chunk_size or 262144
+        self._batch_size = config.lfs_batch_size or 50
+        # 同源判断基准，构造时算一次。
+        self._base_origin = _rules.origin(base)
+        # 不传 progress 时自建私有句柄，多个上传器互不干扰（与下载器同一约定）。
+        self.progress = progress if progress is not None else TransferHandle()
+        self._client = create_async_client(config)
+        self._batch = _batch.LfsBatchRequester(
+            self._client,
+            base=base,
+            repo_quoted=quote(repo, safe='/'),
+            token=self._token,
+            lfs_user_agent=self._lfs_ua,
+            branch=branch,
+        )
+
+    # ---- 生命周期 ----
+
+    async def __aenter__(self) -> LfsUploader:
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    # ---- 编排 ----
+
+    @staticmethod
+    def _collect_items(artifacts: Iterable[UploadArtifact]) -> list[UploadArtifact]:
+        """去重 + 过滤（纯函数，便于单测）。
+
+        - 非 LFS 项：实体不走 LFS 对象存储，跳过（文本由提交器写进 git）。
+        - 零字节：pointer 即空文件，没有实体可传，完全不发起请求
+          （LS test_existing_object_and_zero_byte_do_not_put）。
+        - sha256 去重：同一实体重复传入只申请/上传一次，batch body 只剩一份。
+        """
+        unique = {item.sha256: item for item in artifacts if item.lfs and item.size > 0}
+        return list(unique.values())
+
+    async def upload(self, artifacts: Iterable[UploadArtifact]) -> UploadResult:
+        """上传全部 LFS 实体后才返回；同一 sha256 只传一次。"""
+        items = self._collect_items(artifacts)
+        if not items:
+            return UploadResult(uploaded=0, skipped=0, bytes_sent=0)
+        uploaded = skipped = 0
+        bytes_sent = 0
+        for offset in range(0, len(items), self._batch_size):
+            group = items[offset : offset + self._batch_size]
+            # 整批校验通过后才开始 PUT：缺失对象不能被误判为已存在。
+            for item, actions in await self._request_batch(group):
+                sent, was_skipped = await self._transfer_one(item, actions)
+                bytes_sent += sent
+                if was_skipped:
+                    skipped += 1
+                else:
+                    uploaded += 1
+        return UploadResult(uploaded=uploaded, skipped=skipped, bytes_sent=bytes_sent)
+
+    async def _transfer_one(
+        self, item: UploadArtifact, actions: dict
+    ) -> tuple[int, bool]:
+        """按 actions 组合 PUT / 跳过 / verify；返回 (发送字节数, 是否跳过)。
+
+        PUT 成功在前、verify 在后：verify 是"实体已就位"的二次确认，
+        实体都没传成功时谈 verify 没有意义。
+        """
+        if 'upload' in actions:
+            sent = await self._put(item, actions['upload'])
+        else:
+            return 0, True  # 服务端已有该对象，零流量跳过
+        if 'verify' in actions:
+            await self._verify(item, actions['verify'])
+        return sent, False
+
+    # ---- 委托：Batch 申请与单对象传输（保留方法以与下载侧结构对齐）----
+
+    async def _request_batch(
+        self, group: list[UploadArtifact]
+    ) -> list[tuple[UploadArtifact, dict]]:
+        """委托 batch.LfsBatchRequester；保留方法以与下载侧结构对齐。"""
+        return await self._batch.request_upload_actions(group)
+
+    async def _put(self, item: UploadArtifact, action: object) -> int:
+        """PUT 实体；进度生命周期 start→bytes→done/failed 由本方法维护。"""
+        plan = _rules.decide_action(
+            action,
+            item.path,
+            verify=False,
+            token=self._token,
+            base_origin=self._base_origin,
+            lfs_user_agent=self._lfs_ua,
+        )
+        self.progress.file_start(self._repo, item.path, item.size)
+        try:
+            sent = await _transfer.put_entity(
+                self._client,
+                plan.url,
+                plan.headers,
+                local_path=item.local_path,
+                size=item.size,
+                path=item.path,
+                chunk_size=self._chunk_size,
+                on_bytes=self._tick(item),
+            )
+        except Exception:
+            # 观测与传输解耦：进度条坏了不该影响上传结果，反之亦然。
+            self.progress.file_failed(self._repo, item.path)
+            raise
+        self.progress.file_done(self._repo, item.path)
+        return sent
+
+    async def _verify(self, item: UploadArtifact, action: object) -> None:
+        """verify 二次确认；无进度事件（done 已由 _put 发出）。"""
+        plan = _rules.decide_action(
+            action,
+            item.path,
+            verify=True,
+            token=self._token,
+            base_origin=self._base_origin,
+            lfs_user_agent=self._lfs_ua,
+        )
+        await _transfer.verify_object(
+            self._client,
+            plan.url,
+            plan.headers,
+            oid=item.sha256,
+            size=item.size,
+            path=item.path,
+        )
+
+    # ---- 小工具 ----
+
+    def _tick(self, item: UploadArtifact):
+        """构造逐 chunk 进度回调；PUT 的上行进度与下载的下行进度共用同一套语义。"""
+
+        def tick(count: int) -> None:
+            self.progress.file_bytes(self._repo, item.path, count)
+
+        return tick

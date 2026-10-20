@@ -29,7 +29,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
-EventKind = Literal['file_start', 'file_bytes', 'file_done']
+EventKind = Literal['file_start', 'file_bytes', 'file_done', 'file_failed']
 
 
 @dataclass(frozen=True)
@@ -238,7 +238,7 @@ class TransferHandle:
             self._files_total -= 1
             self._bytes_total -= state.bytes_total
             del self._files[key]
-            event = self._make_event_locked('file_done', repo, path, state)
+            event = self._make_event_locked('file_failed', repo, path, state)
         self._emit(event)
 
     # ---- 内部 ----

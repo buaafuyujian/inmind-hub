@@ -1,0 +1,133 @@
+"""LFS Batch 协议客户端（上传方向）：按对象列表申请一批上传 action。
+
+与下载侧 ``downloader/batch.py`` 对位。对应官方 git-lfs 的 ``objects/batch``
+端点（Gitea 挂在 ``{base}/{owner}/{repo}.git/info/lfs/objects/batch``，
+注意不在 /api/v1 下）。方向性差异：
+
+- 下载一次只申请一个对象；上传一次申请一批（默认 50），减少往返；
+- 响应必须逐对象核对、整批拒绝（见 ``_parse_batch``）：响应与服务端真实
+  状态可能脱节，放行部分对象会让缺失对象被静默漏传——调用方拿到
+  UploadResult 以为全部就绪，实际仓库里根本没有该实体；
+- actions 原样交还编排层：upload 动作缺失（空 actions）是"服务端已有该
+  对象"的正常路径，不是错误，由 core 决定跳过。
+
+凭证策略：Batch 请求本身始终携带 Gitea Token；对象存储的授权由服务端在
+响应的 action 里给出（action 头或签名 URL，见 rules.decide_action）。
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import httpx
+
+from ..errors import GiteaLfsUploadError, InmindExportTimeout
+
+if TYPE_CHECKING:
+    from .core import UploadArtifact  # 仅类型标注，避免运行时循环导入
+
+# Batch 响应的合法 JSON 媒体类型（Gitea 正确响应固定为 git-lfs 类型）。
+_BATCH_JSON_TYPES = frozenset({'application/json', 'application/vnd.git-lfs+json'})
+
+
+class LfsBatchRequester:
+    """封装 batch 端点的请求/整批校验；串行小批次使错误归属与重试更直接。"""
+
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        base: str,
+        repo_quoted: str,
+        token: str | None,
+        lfs_user_agent: str,
+        branch: str,
+    ) -> None:
+        self._client = client
+        self._url = f'{base}/{repo_quoted}.git/info/lfs/objects/batch'
+        self._token = token
+        self._lfs_ua = lfs_user_agent
+        self._branch = branch
+
+    async def request_upload_actions(
+        self, group: list[UploadArtifact]
+    ) -> list[tuple[UploadArtifact, dict]]:
+        """申请一批对象的上传 action；返回 [(artifact, actions)]，响应全字段校验。"""
+        body = {
+            'operation': 'upload',
+            'transfers': ['basic'],
+            'ref': {'name': f'refs/heads/{self._branch}'},
+            'objects': [{'oid': item.sha256, 'size': item.size} for item in group],
+        }
+        headers = {
+            'Accept': 'application/vnd.git-lfs+json',
+            'Content-Type': 'application/vnd.git-lfs+json',
+            'User-Agent': self._lfs_ua,
+            **self._auth_headers(),
+        }
+        try:
+            response = await self._client.post(self._url, headers=headers, json=body)
+        except httpx.TimeoutException:
+            # S5：超时映射统一异常，"尚未发布分支"提示调用方可以安全重试。
+            raise InmindExportTimeout('Git LFS 对象申请超时，尚未发布分支') from None
+        except httpx.HTTPError:
+            # S5：原始异常可能携带凭证，统一映射且不携带原文。
+            raise GiteaLfsUploadError('Git LFS 对象申请失败') from None
+        try:
+            # S4：非 200 或非 JSON 媒体类型都拒绝（错误页可能伪装成 200）。
+            if response.status_code != 200 or _media_type(response) not in _BATCH_JSON_TYPES:
+                raise GiteaLfsUploadError('Git LFS 对象申请失败')
+            try:
+                payload = response.json()
+            except ValueError:
+                raise GiteaLfsUploadError('Git LFS 对象申请响应无效') from None
+        finally:
+            await response.aclose()
+            self._client.cookies.clear()  # S2：Batch 的 Cookie 不带给后续 action
+        expected = {item.sha256: item for item in group}
+        return _parse_batch(payload, expected)
+
+    def _auth_headers(self) -> dict[str, str]:
+        """Gitea 自身端点（Batch）的凭证头；token 为空则匿名访问公开仓库。"""
+        return {'Authorization': f'token {self._token}'} if self._token else {}
+
+
+def _parse_batch(
+    payload: object, expected: dict[str, UploadArtifact]
+) -> list[tuple[UploadArtifact, dict]]:
+    """逐对象核对 Batch 响应；任何不一致都整批拒绝（LS test_invalid_batch_prevents_put）。
+
+    单个字段都不信任、必校验类型再取值；服务端在对象上返回 error 时
+    message 不外泄（S5）。空 actions 是"服务端已有该对象"的 LS 语义，
+    不是错误，原样交给编排层跳过。
+    """
+    if (
+        not isinstance(payload, dict)
+        or payload.get('transfer', 'basic') != 'basic'
+        or not isinstance(payload.get('objects'), list)
+    ):
+        raise GiteaLfsUploadError('Git LFS 对象申请响应无效')
+    seen: set[str] = set()
+    actions: list[tuple[UploadArtifact, dict]] = []
+    for row in payload['objects']:
+        if not isinstance(row, dict) or not isinstance(row.get('oid'), str):
+            raise GiteaLfsUploadError('Git LFS 对象申请响应无效')
+        oid = row['oid']
+        if (
+            oid not in expected
+            or oid in seen  # 重复对象会让 size 核对失去意义，拒绝
+            or 'error' in row
+            or type(row.get('size')) is not int
+            or row['size'] != expected[oid].size  # size 不符说明申请被篡改
+            or not isinstance(row.get('actions', {}), dict)
+        ):
+            raise GiteaLfsUploadError('Git LFS 对象申请响应无效')
+        seen.add(oid)
+        actions.append((expected[oid], row.get('actions', {})))
+    if seen != set(expected):
+        raise GiteaLfsUploadError('Git LFS 对象申请不完整')
+    return actions
+
+
+def _media_type(response: httpx.Response) -> str:
+    return response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()

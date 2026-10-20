@@ -102,9 +102,13 @@ def test_callback_calling_snapshot_no_deadlock():
 
 def test_file_failed_removes_entry_and_partial_bytes():
     handle = TransferHandle()
+    events: list[ProgressEvent] = []
+    handle.on_event(events.append)
     handle.file_start('o/r', 'a.txt', 100)
     handle.file_bytes('o/r', 'a.txt', 30)
     handle.file_failed('o/r', 'a.txt')
+    # 失败必须发出 file_failed 事件，与成功路径的 file_done 可区分（回调侧据此标红）。
+    assert [e.kind for e in events] == ['file_start', 'file_bytes', 'file_failed']
     snap = handle.snapshot()
     assert snap.files_total == 0
     assert snap.bytes_total == 0
