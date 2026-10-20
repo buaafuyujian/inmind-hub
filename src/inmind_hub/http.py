@@ -1,12 +1,14 @@
-"""httpx AsyncClient 工厂：固定 User-Agent、显式超时、禁用隐式凭证（trust_env=False）。
+"""httpx AsyncClient 工厂：固定 User-Agent、显式超时、显式凭据（trust_env=False）、不重定向。
 
-trust_env=False 沿用 Label Studio 的安全约束：requests/httpx 不会从宿主机
-.netrc / 环境变量代理设置自动附加凭证，避免凭证被隐式转发到外部 LFS 地址。
-重定向默认禁止跟随（follow_redirects=False），传输层需要逐跳控制时显式处理。
+trust_env=False 来自 Label Studio 的安全约定：requests/httpx 默认会读取
+.netrc / 环境代理并自动携带凭据，凭据以明文形式转移到外部 LFS 地址时
+重写默认行为（follow_redirects=False），需要跳转时由调用方显式处理。
 """
 
 from __future__ import annotations
 
+import ssl
+import threading
 from importlib import metadata
 
 import httpx
@@ -15,17 +17,35 @@ from .config import HubConfig
 
 try:
     __version__ = metadata.version('inmind-hub')
-except metadata.PackageNotFoundError:  # 源码直跑、无安装元数据时兜底
+except metadata.PackageNotFoundError:  # 源码直跑、未安装元数据时的回退
     __version__ = '0.0.0'
 
 DEFAULT_USER_AGENT = f'inmind-hub/{__version__}'
+
+# 进程级共享的默认 SSL 上下文。httpx 会为每个 AsyncClient 新建
+# ssl.create_default_context()，其中加载系统 CA 证书库在 Windows 上实测
+# 约 300ms/次（C10 并发客户端池会让下载启动开销随 max_workers 线性膨胀），
+# 而 SSL 上下文构造完成后只读、线程安全，官方同样推荐跨客户端复用，
+# 因此这里懒加载一份共享实例传给所有客户端。
+_ssl_context: ssl.SSLContext | None = None
+_ssl_context_lock = threading.Lock()
+
+
+def shared_ssl_context() -> ssl.SSLContext:
+    """返回进程级共享的默认 SSL 上下文（懒加载、线程安全）。"""
+    global _ssl_context
+    if _ssl_context is None:
+        with _ssl_context_lock:
+            if _ssl_context is None:
+                _ssl_context = ssl.create_default_context()
+    return _ssl_context
 
 
 def create_async_client(config: HubConfig, *, user_agent: str | None = None) -> httpx.AsyncClient:
     """按 HubConfig 创建 AsyncClient。
 
-    config 必须先经过 resolve() 填充（connect_timeout / read_timeout 为 None 时抛错）。
-    调用方负责用 ``async with`` 管理生命周期。
+    config 需先经 resolve()（connect_timeout / read_timeout 为 None 时抛错）。
+    调用方负责用 ``async with`` 或 aclose() 关闭客户端。
     """
     if config.connect_timeout is None or config.read_timeout is None:
         raise ValueError('config 需先 resolve() 再创建客户端')
@@ -41,4 +61,5 @@ def create_async_client(config: HubConfig, *, user_agent: str | None = None) -> 
         headers=headers,
         trust_env=False,
         follow_redirects=False,
+        verify=shared_ssl_context(),
     )

@@ -1,29 +1,43 @@
-"""下载编排：编号落位、pointer 识别、LFS 实体替换、结果汇总。
+"""下载编排：编号落位、pointer 识别、LFS 实体替换、并发调度、结果汇总。
 
-Downloader 不直接处理网络细节，它只做四件事：
+Downloader 不直接处理网络细节，它只做五件事：
 
 1. 为每个 FileEntry 分配编号目标文件（``directory/<index>``）；
 2. 先按 REST raw 地址下载（可能是普通文件，也可能只是 LFS pointer）；
 3. 读到 pointer 时改用 LFS Batch 下载真实实体；同一 oid 只下载一次，
-   重复出现的 pointer 复用首个产物（去重表 ``objects``）；
-4. 汇总为 DownloadedFile 列表返回。
+   重复出现的 pointer 复用首个产物（并发去重表 registry）；
+4. 以 ``config.max_workers`` 个协程并发推进各文件（client 工作池限流）；
+5. 汇总为 DownloadedFile 列表返回。
 
 为什么要"先下 raw 再识别 pointer"：Gitea 的 raw 端点对 LFS 文件返回的是
 pointer 文本而不是实体，pointer 只有 100+ 字节，这一跳成本很低；而是否
 走 LFS 由仓库 .gitattributes 决定，SDK 无法也不应预先知道。
 
+并发语义（C10，相对串行版的唯一行为变化是"速度"）：
+
+- 并发度 = ``config.max_workers``（默认 4）；池化客户端互不共享
+  （transfer 每跳清 cookie jar），池大小即并发上限。
+- 任一文件失败即 fail-fast：取消其余在途任务、未开始的不再下载，
+  向上抛"序号最小"的那个失败（带 path，与串行版先撞上的错误一致）。
+- 同一 oid 的并发 pointer：owner 下载、waiter 复用（见 registry 模块）。
+- download() 自身被取消时同样取消全部任务并等待收尾，不泄漏协程。
+
 安全/可移植约定（对应 Label Studio 契约）：
+
 - 仓库路径从不用于本地拼接（只用编号），避免 Windows 保留名/盘符/大小写碰撞；
 - 返回值不含服务地址、Token 或 LFS 授权头；
-- 串行版是 C10 文件级并发的正确性基线，修改时保持纯顺序语义。
+- 既有单文件契约测试依赖 ``_client``/``_stream``/``_lfs_action`` 的委托
+  形式，新增 client 参数仅服务并发路径，默认行为不变。
 """
-
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
+
+import httpx
 
 from ..config import HubConfig
 from ..errors import GiteaDownloadError, GiteaLfsInvalidPointer, GiteaLfsInvalidResponse
@@ -33,6 +47,8 @@ from ..paths import valid_commit, valid_relative_path
 from ..progress import TransferHandle
 from ..providers.base import FileEntry, RepoProvider
 from .batch import LfsBatchRequester
+from .pool import ClientPool
+from .registry import OidRegistry
 from .transfer import stream_file_to_disk
 
 
@@ -51,7 +67,7 @@ def _raise_not_file(path: str) -> int:
 
 
 class Downloader:
-    """只读远程服务的串行下载器；构造后须用 async with 或手动 aclose() 释放。"""
+    """只读远程服务的并发下载器；构造后须用 async with 或手动 aclose() 释放。"""
 
     def __init__(
         self,
@@ -69,15 +85,19 @@ class Downloader:
             raise GiteaLfsInvalidResponse('commit 必须是完整提交哈希')
         if not config.base_url:
             raise ValueError('config.base_url 不能为空（需先 resolve()）')
+        self._config = config
         self._provider = provider
         self._repo = repo
         self._repo_quoted = quote(repo, safe='/')
         self._commit = commit
         self.directory = Path(directory)
+        # 目标目录自动创建（含父级）：同步/异步、串行/并发所有入口共用这一处
+        self.directory.mkdir(parents=True, exist_ok=True)
         self._base = config.base_url.rstrip('/')
         self._token = config.token
         self._lfs_ua = config.lfs_user_agent or 'git-lfs/3.7.0 (inmind-hub basic transfer)'
         self._chunk_size = config.chunk_size or 262144
+        self._max_workers = max(1, config.max_workers or 4)
         # progress=None 时创建私有句柄（默认隔离，多下载器并发互不干扰）；
         # 显式传入同一句柄则是调用方主动要求的聚合视图。
         self.progress = progress if progress is not None else TransferHandle()
@@ -110,10 +130,15 @@ class Downloader:
         oid: str | None = None,
         lfs: bool = False,
         on_bytes: Callable[[int], None] | None = None,
+        client: httpx.AsyncClient | None = None,
     ) -> None:
-        """委托 transfer.stream_file_to_disk；保留方法以兼容既有契约测试。"""
+        """委托 transfer.stream_file_to_disk；保留方法以兼容既有契约测试。
+
+        client 为 None（默认）时使用 self._client；并发路径传入池客户端，
+        两者互不共享（transfer 每跳清 cookie jar）。
+        """
         await stream_file_to_disk(
-            self._client,
+            client if client is not None else self._client,
             url,
             destination,
             path=path,
@@ -126,23 +151,112 @@ class Downloader:
             on_bytes=on_bytes,
         )
 
-    async def _lfs_action(self, pointer: dict, path: str) -> tuple[str, dict[str, str]]:
-        """委托 LfsBatchRequester；保留方法以兼容既有契约测试。"""
-        return await self._batch.request_download_action(pointer, path=path)
+    async def _lfs_action(
+        self,
+        pointer: dict,
+        path: str,
+        *,
+        client: httpx.AsyncClient | None = None,
+    ) -> tuple[str, dict[str, str]]:
+        """委托 LfsBatchRequester；保留方法以兼容既有契约测试。
+
+        client 为 None（默认）时复用构造期的 batch 请求器；并发路径为池
+        客户端临时构造请求器（构造只是拼 URL，无网络副作用）。
+        """
+        if client is None or client is self._client:
+            return await self._batch.request_download_action(pointer, path=path)
+        requester = LfsBatchRequester(
+            client,
+            base=self._base,
+            repo_quoted=self._repo_quoted,
+            token=self._token,
+            lfs_user_agent=self._lfs_ua,
+        )
+        return await requester.request_download_action(pointer, path=path)
 
     async def download(self, files: Iterable[FileEntry]) -> list[DownloadedFile]:
-        """完整下载所有文件后才返回；返回值不包含服务地址、Token 或 LFS 授权头。"""
+        """完整下载所有文件后才返回；返回值不包含服务地址、Token 或 LFS 授权头。
+
+        并发推进各文件，失败 fail-fast：抛序号最小的失败（带 path），
+        未开始的文件不再下载。
+        """
+        entries = list(files)
+        if not entries:
+            return []
+        # 池大小取 min(max_workers, 文件数)：小批次不空转客户端，池即限流器。
+        # max_workers=1 时池与任务调度是纯开销，直接走串行路径
+        if self._max_workers == 1:
+            return await self.download_serial(entries)
+        pool = ClientPool(self._config, min(self._max_workers, len(entries)))
+        registry = OidRegistry()
+        results: list[DownloadedFile | None] = [None] * len(entries)
+        try:
+            tasks = [
+                asyncio.ensure_future(self._run_one(index, entry, registry, pool, results))
+                for index, entry in enumerate(entries)
+            ]
+            try:
+                _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+            except BaseException:
+                # download() 自身被取消（或 wait 出现异常）：取消全部任务并
+                # 等待收尾，避免泄漏在途协程，原异常继续向上传播。
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
+            # fail-fast：取消未开始/在途的任务；已完成的成功任务不受影响。
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            # 多个任务几乎同时失败时，按文件序号取最小的那个抛出，
+            # 与串行版"先撞上的错误先抛"语义一致。
+            for task in tasks:
+                if task.cancelled():
+                    continue
+                failure = task.exception()
+                if failure is not None:
+                    raise failure
+            # 无失败时全部任务已完成；results 按下标落位，天然保序。
+            return [result for result in results if result is not None]
+        finally:
+            await pool.aclose()
+
+    async def download_serial(self, files: Iterable[FileEntry]) -> list[DownloadedFile]:
+        """串行下载：逐文件 await，与并发版共用同一套落盘/pointer/LFS 逻辑。
+
+        保留独立串行实现（而非并发池退化）的原因：
+        - 调试与限速场景需要确定性的逐文件行为；
+        - 失败语义天然与并发 fail-fast 一致（取最小序号的失败）；
+        - max_workers=1 时 download() 会自动路由到这里。
+        """
+        entries = list(files)
+        if not entries:
+            return []
+        registry = OidRegistry()
         results: list[DownloadedFile] = []
-        objects: dict[str, tuple[Path, int]] = {}
-        for index, entry in enumerate(files):
-            results.append(await self._download_one(index, entry, objects))
+        for entry in entries:
+            results.append(await self._download_one(len(results), entry, registry, self._client))
         return results
+
+    async def _run_one(
+        self,
+        index: int,
+        entry: FileEntry,
+        registry: OidRegistry,
+        pool: ClientPool,
+        results: list[DownloadedFile | None],
+    ) -> None:
+        """从池中检出客户端、下载单个文件、结果按下标落位。"""
+        async with pool.checkout() as client:
+            results[index] = await self._download_one(index, entry, registry, client)
 
     async def _download_one(
         self,
         index: int,
         entry: FileEntry,
-        objects: dict[str, tuple[Path, int]],
+        registry: OidRegistry,
+        client: httpx.AsyncClient,
     ) -> DownloadedFile:
         """下载单个条目：raw 落盘 → pointer 识别 → LFS 实体替换（或复用）。"""
         path = entry.path
@@ -159,10 +273,11 @@ class Downloader:
                 size,
                 headers={**headers, 'Accept-Encoding': 'identity'},
                 on_bytes=lambda count: self.progress.file_bytes(self._repo, path, count),
+                client=client,
             )
             pointer = await read_pointer(destination, path=path)
             if pointer:
-                destination = await self._materialize_lfs(pointer, destination, objects, path)
+                destination = await self._materialize_lfs(pointer, destination, registry, path, client)
         except Exception:
             # 观测与传输解耦：进度条坏了不该影响下载结果，反之亦然。
             self.progress.file_failed(self._repo, path)
@@ -174,36 +289,53 @@ class Downloader:
         self,
         pointer: dict,
         destination: Path,
-        objects: dict[str, tuple[Path, int]],
+        registry: OidRegistry,
         path: str,
+        client: httpx.AsyncClient,
     ) -> Path:
         """把 pointer 文件替换为真实 LFS 实体；同一 oid 只下载一次。
 
-        已下载过的 oid 直接复用首个产物并删除本 entry 的 pointer 占位文件；
-        大小声明不一致说明 pointer 被篡改，拒绝复用。
+        owner（首个登记者）唯一负责 batch + 实体下载，成功后发布产物路径；
+        waiter 等待 owner 的结果：成功则复用产物、删除本 entry 的 pointer
+        占位文件并上报 file_skip；失败则拿到同一异常上抛（owner 已注销
+        登记，后续 entry 可重试）。大小声明不一致说明 pointer 被篡改。
         """
         oid = pointer['oid']
-        if oid in objects:
-            real_file, size = objects[oid]
-            if size != pointer['size']:
+        is_owner, pending = await registry.start_or_wait(oid)
+        if not is_owner:
+            await pending.event.wait()
+            if pending.error is not None:
+                raise pending.error
+            assert pending.result is not None
+            real_file, real_size = pending.result
+            if real_size != pointer['size']:
                 raise GiteaLfsInvalidPointer('同一 LFS 对象的大小声明不一致', path=path)
-            # 重复对象零流量完成：注销进度条目，实体字节只由首个文件统计一次。
+            # 重复对象零流量完成：注销进度条目，实体字节只由 owner 统计一次。
             self.progress.file_skip(self._repo, path)
             destination.unlink()
             return real_file
         # pointer 阶段只是探路（131 字节左右）：进度目标切换为实体大小，已收
         # 的 pointer 字节不计入（可忽略开销），让 UI 显示"实体下载进度"。
         self.progress.file_resize(self._repo, path, pointer['size'])
-        href, action_headers = await self._lfs_action(pointer, path)
-        await self._stream(
-            href,
-            destination,
-            path,
-            pointer['size'],
-            headers=action_headers,
-            oid=oid,
-            lfs=True,
-            on_bytes=lambda count: self.progress.file_bytes(self._repo, path, count),
-        )
-        objects[oid] = (destination, pointer['size'])
+        href, action_headers = await self._lfs_action(pointer, path, client=client)
+        try:
+            await self._stream(
+                href,
+                destination,
+                path,
+                pointer['size'],
+                headers=action_headers,
+                oid=oid,
+                lfs=True,
+                on_bytes=lambda count: self.progress.file_bytes(self._repo, path, count),
+                client=client,
+            )
+        except BaseException as exc:
+            # 失败不缓存：注销登记让后续 entry 重试，并唤醒已在等待的 waiter。
+            await registry.release(oid)
+            pending.error = exc
+            pending.event.set()
+            raise
+        pending.result = (destination, pointer['size'])
+        pending.event.set()
         return destination

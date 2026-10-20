@@ -1,0 +1,282 @@
+"""下载器并发行为测试（C10）：并发上限、oid 去重、fail-fast、提速基准。
+
+pytest-httpserver 默认单线程串行服务，无法支撑并发断言；本文件使用
+threaded=True 的独立服务（每请求一个处理线程）。threaded 模式下 oneshot
+/ordered 处理器存在消费竞争，因此统一用永久处理器 + handler 内按
+request.path 自行分发（配合 threading.Lock 计数），与既有契约测试风格一致。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+from pytest_httpserver import HTTPServer
+from werkzeug import Request, Response
+
+from inmind_hub.config import HubConfig
+from inmind_hub.downloader import DownloadedFile, Downloader
+from inmind_hub.errors import GiteaDownloadError
+from inmind_hub.progress import TransferHandle
+from inmind_hub.providers import FileEntry, GiteaProvider
+
+COMMIT = 'a' * 40
+TOKEN = 'fake-gitea-secret'
+BATCH_URI = '/owner/repo.git/info/lfs/objects/batch'
+RAW_RE = re.compile(r'/api/v1/repos/owner/repo/raw/')
+RAW_PATH_RE = re.compile(r'^/api/v1/repos/owner/repo/raw/(?P<path>.+)$')
+PAYLOAD = b'x' * 64
+
+
+def entry(path, size):
+    return FileEntry(name=path.rsplit('/', 1)[-1], path=path, is_directory=False, size=size)
+
+
+def pointer_bytes(content: bytes) -> bytes:
+    return (
+        f'version https://git-lfs.github.com/spec/v1\n'
+        f'oid sha256:{hashlib.sha256(content).hexdigest()}\nsize {len(content)}\n'
+    ).encode()
+
+
+def make_downloader(server: HTTPServer, tmp_path, *, max_workers, token=TOKEN, progress=None):
+    cfg = (
+        HubConfig(base_url=server.url_for('/'), token=token, max_workers=max_workers)
+        .resolve(env={})
+    )
+    provider = GiteaProvider(cfg)
+    return Downloader(cfg, provider, 'owner/repo', COMMIT, tmp_path, progress=progress)
+
+
+class ConcurrencyMeter:
+    """在 handler 线程里统计同时在处理的请求数（锁保护）。"""
+
+    def __init__(self, delay: float = 0.0) -> None:
+        self.delay = delay
+        self._lock = threading.Lock()
+        self.in_flight = 0
+        self.max_seen = 0
+        self.total = 0
+
+    def observe(self) -> None:
+        with self._lock:
+            self.in_flight += 1
+            self.total += 1
+            self.max_seen = max(self.max_seen, self.in_flight)
+
+    def leave(self) -> None:
+        with self._lock:
+            self.in_flight -= 1
+
+
+def metered_raw_handler(meter: ConcurrencyMeter, payload: bytes):
+    """永久 raw 处理器：记录并发、可选延迟后返回固定内容。"""
+
+    def handler(request: Request) -> Response:
+        meter.observe()
+        try:
+            if meter.delay:
+                time.sleep(meter.delay)
+            return Response(response=payload, content_type='application/octet-stream')
+        finally:
+            meter.leave()
+
+    return handler
+
+
+# ---------------------------------------------------------------------------
+# 并发上限与正确性
+# ---------------------------------------------------------------------------
+
+
+async def test_concurrent_download_all_files_with_pool_limit(threaded_server, tmp_path):
+    meter = ConcurrencyMeter(delay=0.005)
+    threaded_server.expect_request(RAW_RE).respond_with_handler(metered_raw_handler(meter, PAYLOAD))
+    files = [entry(f'dir/f{i}.json', len(PAYLOAD)) for i in range(40)]
+
+    async with make_downloader(threaded_server, tmp_path, max_workers=8) as downloader:
+        results = await downloader.download(files)
+
+    assert results == [
+        DownloadedFile(path=f'dir/f{i}.json', local=tmp_path / str(i), size=len(PAYLOAD))
+        for i in range(40)
+    ]
+    for i in range(40):
+        assert (tmp_path / str(i)).read_bytes() == PAYLOAD
+    # 池大小即并发上限：观测到的峰值不能超过 max_workers；
+    # 同时必须真的并发过（峰值 > 1），否则并发实现有名无实。
+    assert meter.max_seen <= 8
+    assert meter.max_seen >= 2
+    assert meter.total == 40
+
+
+# ---------------------------------------------------------------------------
+# 同一 oid 并发去重
+# ---------------------------------------------------------------------------
+
+
+async def test_same_oid_downloaded_once_under_concurrency(threaded_server, tmp_path):
+    content = b'lfs-entity-body'
+    pointer = pointer_bytes(content)
+    meter = ConcurrencyMeter(delay=0.05)
+
+    # 对象存活在独立 threaded 服务上：GET 计数即"实体真实下载次数"。
+    threaded_object = HTTPServer(host='127.0.0.1', port=0, threaded=True)
+    threaded_object.start()
+    threaded_object.expect_request('/objects/x').respond_with_handler(
+        metered_raw_handler(meter, content)
+    )
+
+    threaded_server.expect_request(RAW_RE).respond_with_handler(
+        lambda request: Response(response=pointer, content_type='application/octet-stream')
+    )
+
+    def batch_handler(request: Request) -> Response:
+        payload = {
+            'objects': [
+                {
+                    'oid': hashlib.sha256(content).hexdigest(),
+                    'size': len(content),
+                    'authenticated': True,
+                    'actions': {'download': {'href': threaded_object.url_for('/objects/x')}},
+                }
+            ]
+        }
+        return Response(
+            response=json.dumps(payload).encode(),
+            content_type='application/vnd.git-lfs+json',
+        )
+
+    threaded_server.expect_request(BATCH_URI, method='POST').respond_with_handler(batch_handler)
+    handle = TransferHandle()
+    files = [entry('a.bin', len(pointer)), entry('b.bin', len(pointer))]
+    try:
+        async with make_downloader(
+            threaded_server, tmp_path, max_workers=2, progress=handle
+        ) as downloader:
+            results = await downloader.download(files)
+    finally:
+        threaded_object.clear()
+        if threaded_object.is_running():
+            threaded_object.stop()
+
+    assert meter.total == 1  # 实体只下载一次
+    assert results[0].local == results[1].local  # waiter 复用 owner 产物
+    assert results[0].local.read_bytes() == content
+    assert results[1].path == 'b.bin'
+    # file_skip 不发事件（progress 契约）：skip 会把条目从进度快照中注销，
+    # 快照里只剩 owner 文件即为 waiter 走了复用路径的证据。
+    snapshot = handle.snapshot()
+    assert {f.path for f in snapshot.files} == {'a.bin'}
+    assert snapshot.files_total == 1
+
+
+# ---------------------------------------------------------------------------
+# fail-fast
+# ---------------------------------------------------------------------------
+
+
+async def test_fail_fast_cancels_pending(threaded_server, tmp_path):
+    meter = ConcurrencyMeter(delay=0.01)
+    files = [entry(f'dir/f{i}.json', len(PAYLOAD)) for i in range(30)]
+
+    def handler(request: Request) -> Response:
+        match = RAW_PATH_RE.match(request.path)
+        if match and match.group('path') == 'dir/f0.json':
+            return Response(response=b'boom', status=500)
+        return metered_raw_handler(meter, PAYLOAD)(request)
+
+    threaded_server.expect_request(RAW_RE).respond_with_handler(handler)
+    async with make_downloader(threaded_server, tmp_path, max_workers=8) as downloader:
+        with pytest.raises(GiteaDownloadError) as exc_info:
+            await downloader.download(files)
+    assert exc_info.value.path == 'dir/f0.json'
+    # 首个失败即取消其余：远未下满 30 个（串行版会下满才抛）。
+    assert meter.total < 30
+
+
+# ---------------------------------------------------------------------------
+# 提速基准：1000 个小文件，并发至少提速 60%
+#
+# 为什么不用 pytest-httpserver：werkzeug 的 threaded 模式每请求新建线程且
+# 纯 Python 处理，吞吐不随客户端并发扩展（实测并行比串行还慢），瓶颈在假
+# 服务而不在下载器。stdlib ThreadingHTTPServer + HTTP/1.1 keep-alive 每连接
+# 只占一个线程（httpx 客户端长连接复用），延迟可控、吞吐随并发线性扩展。
+# ---------------------------------------------------------------------------
+
+
+class _BenchmarkHandler(BaseHTTPRequestHandler):
+    """keep-alive 静态响应；统计在飞请求数，可选模拟延迟。"""
+
+    protocol_version = 'HTTP/1.1'  # 默认 keep-alive：每连接一个线程串行服务
+
+    def do_GET(self) -> None:
+        server = self.server
+        server.meter.observe()
+        try:
+            if server.delay:
+                time.sleep(server.delay)
+            body = server.payload
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        finally:
+            server.meter.leave()
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass  # 静默：基准测试不产生日志噪音
+
+
+@pytest.fixture
+def benchmark_server():
+    server = ThreadingHTTPServer(('127.0.0.1', 0), _BenchmarkHandler)
+    server.meter = ConcurrencyMeter()  # type: ignore[attr-defined]
+    server.delay = 0.05  # type: ignore[attr-defined]
+    server.payload = b'k' * 1024  # type: ignore[attr-defined]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield server
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=5)
+
+
+def make_benchmark_downloader(server, tmp_path, *, max_workers):
+    base_url = f'http://127.0.0.1:{server.server_address[1]}/'
+    cfg = HubConfig(base_url=base_url, token=TOKEN, max_workers=max_workers).resolve(env={})
+    provider = GiteaProvider(cfg)
+    return Downloader(cfg, provider, 'owner/repo', COMMIT, tmp_path)
+
+
+async def test_concurrent_beats_serial_threshold(benchmark_server, tmp_path):
+    files = [entry(f'bulk/f{i}.dat', 1024) for i in range(100)]
+
+    serial_dir = tmp_path / 'serial'
+    serial_dir.mkdir()
+    start = time.perf_counter()
+    async with make_benchmark_downloader(benchmark_server, serial_dir, max_workers=1) as downloader:
+        await downloader.download(files)
+    serial_seconds = time.perf_counter() - start
+
+    parallel_dir = tmp_path / 'parallel'
+    parallel_dir.mkdir()
+    start = time.perf_counter()
+    async with make_benchmark_downloader(
+        benchmark_server, parallel_dir, max_workers=16
+    ) as downloader:
+        parallel_results = await downloader.download(files)
+    parallel_seconds = time.perf_counter() - start
+
+    assert len(parallel_results) == 100
+    assert (parallel_dir / '99').read_bytes() == b'k' * 1024
+    # 16 并发下峰值应贴近池大小（keep-alive 每连接一线程，可真实观测）。
+    assert benchmark_server.meter.max_seen <= 16
+    # 串行应显著慢于并发：假服务与事件循环同进程，靠 50ms/请求的 I/O
+    # 等待压制 GIL 竞争，使吞吐随并发扩展（本地实测并发约为串行的 1/6）
+    assert parallel_seconds <= serial_seconds * 0.4

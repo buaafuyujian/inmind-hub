@@ -1,8 +1,10 @@
-"""串行下载器子包：普通文件 raw 下载 + LFS 实体下载（行为平移 Label Studio downloader.py）。
+"""下载器子包：普通文件 raw 下载 + LFS 实体下载（行为平移 Label Studio downloader.py）。
 
-下载一条文件要先后经过四个阶段，本包按阶段拆成四个模块：
+下载一条文件要先后经过四个阶段，本包按阶段拆成模块：
 
-    core.Downloader.download()            编排：编号落位、pointer 去重、汇总结果
+    core.Downloader.download()            编排：编号落位、并发调度、pointer 去重、汇总结果
+      └─ pool.ClientPool                  限流：max_workers 个长驻客户端的检出/归还
+      └─ registry.OidRegistry             去重：同一 LFS oid 的 owner/waiter 协作
       └─ transfer.stream_file_to_disk()   阶段一：raw 内容流式落盘（REST 下载）
       └─ lfs.read_pointer()               阶段二：识别 LFS pointer（lfs 模块）
       └─ batch.LfsBatchRequester          阶段三：按 LFS Batch 协议申请对象地址
@@ -13,7 +15,13 @@
 - ``rules``    —— 纯函数安全规则（URL / 请求头校验），无副作用，可独立单测；
 - ``transfer`` —— 单文件传输的全部网络行为（重定向、凭证、Cookie、.part 原子替换）；
 - ``batch``    —— LFS Batch 协议交互（请求、响应校验、凭证回退策略）；
-- ``core``     —— 只负责编排与状态（去重表、编号），不直接碰网络细节。
+- ``pool``     —— 并发客户端池（池大小即并发上限，互不共享避免 cookie 竞争）；
+- ``registry`` —— LFS oid 并发去重（owner 下载、waiter 复用、失败不缓存）；
+- ``core``     —— 只负责编排与状态，不直接碰网络细节。
+
+并发语义（C10）：并发度 = config.max_workers（默认 4）；任一文件失败即
+fail-fast（取消在途、未开始不再下载、抛序号最小的失败）。除此之外与串行
+版行为完全一致——返回值、进度事件、错误归属都不变。
 
 安全约束总览（逐条对应 LS 下载契约测试，细节见各模块 docstring）：
 
@@ -22,13 +30,14 @@
   HTTPS 来源不允许降级为 HTTP。
 - 跨源（scheme/host/port）时丢弃 action 中的全部自定义凭证头，只保留
   Accept-Encoding: identity 与 LFS User-Agent，避免授权信息泄露。
-- 响应 Cookie 不跨文件或重定向传播（httpx 客户端 cookie jar 每跳清空）。
+- 响应 Cookie 不跨文件或重定向传播（httpx 客户端 cookie jar 每跳清空）；
+  并发客户端池保证协程之间也不共享客户端。
 - LFS 实体逐 chunk 校验 SHA-256；下载字节数与声明不一致即失败。
 - 先写 .part，校验通过后原子替换；中断、截断、校验失败均不留可用文件。
 - 本地文件名使用编号而非仓库路径，避免 Windows 保留名、盘符及大小写碰撞。
+- 同一 LFS oid 只下载一次；并发 waiter 复用 owner 产物，失败不缓存可重试。
 - Token 不进入返回值、异常信息或文件名；网络异常不外抛原始请求/响应。
 """
-
 from .core import DownloadedFile, Downloader
 
 __all__ = ['DownloadedFile', 'Downloader']
