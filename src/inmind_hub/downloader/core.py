@@ -131,11 +131,13 @@ class Downloader:
         lfs: bool = False,
         on_bytes: Callable[[int], None] | None = None,
         client: httpx.AsyncClient | None = None,
+        part_suffix: str = '.part',
     ) -> None:
         """委托 transfer.stream_file_to_disk；保留方法以兼容既有契约测试。
 
         client 为 None（默认）时使用 self._client；并发路径传入池客户端，
-        两者互不共享（transfer 每跳清 cookie jar）。
+        两者互不共享（transfer 每跳清 cookie jar）。part_suffix 见
+        transfer 的同名参数：LFS 实体用 ``.lfs.part`` 与 pointer 阶段隔离。
         """
         await stream_file_to_disk(
             client if client is not None else self._client,
@@ -149,6 +151,7 @@ class Downloader:
             lfs_user_agent=self._lfs_ua,
             chunk_size=self._chunk_size,
             on_bytes=on_bytes,
+            part_suffix=part_suffix,
         )
 
     async def _lfs_action(
@@ -329,6 +332,9 @@ class Downloader:
                 lfs=True,
                 on_bytes=lambda count: self.progress.file_bytes(self._repo, path, count),
                 client=client,
+                # 实体碎片用 .lfs.part：续传重下 pointer 时不会把已保留的
+                # 实体碎片当"残留垃圾"清掉（与 raw 阶段的 .part 并存互不干扰）
+                part_suffix='.lfs.part',
             )
         except BaseException as exc:
             # 失败不缓存：注销登记让后续 entry 重试，并唤醒已在等待的 waiter。

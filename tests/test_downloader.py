@@ -138,7 +138,7 @@ async def test_download_failures_remove_partial(httpserver, tmp_path):
 
 async def test_connection_error_mid_stream(httpserver, tmp_path):
     # 服务端中途断连（httpx RemoteProtocolError）：映射为 GiteaDownloadError，
-    # 不留 .part，异常不含原始细节。
+    # C11 起保留 .part + sidecar 供断点续传；异常不含原始细节。
     class _BrokenBody(_FakeResponse):
         async def aiter_bytes(self, chunk_size: int):
             yield b'partial'
@@ -158,7 +158,10 @@ async def test_connection_error_mid_stream(httpserver, tmp_path):
                 headers={'Authorization': f'token {TOKEN}'},
             )
         assert TOKEN not in str(error.value)
-        assert list(tmp_path.iterdir()) == []
+        # C11：连接类失败保留碎片与 sidecar，供下次断点续传
+        assert (tmp_path / '0.part').read_bytes() == b'partial'
+        assert (tmp_path / '0.part.meta').exists()
+        assert not (tmp_path / '0').exists()
 
 
 async def test_response_cookie_not_propagated(httpserver, tmp_path):
