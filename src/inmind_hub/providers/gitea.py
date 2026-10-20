@@ -182,5 +182,6 @@ class GiteaProvider:
         repository_path = self._repo_path(repo)
         if not valid_commit(commit) or not valid_relative_path(path):
             raise GiteaInvalidResponse()
-        url = f'{self._base}/api/v1/repos/{repository_path}/raw/{quote(path, safe="/")}'
+        quoted = quote(path, safe='/')
+        url = f'{self._base}/api/v1/repos/{repository_path}/raw/{quoted}?ref={commit}'
         return url, self._headers()

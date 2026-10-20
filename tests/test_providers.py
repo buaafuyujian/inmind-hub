@@ -342,7 +342,7 @@ async def test_anonymous_request_omits_authorization_header(httpserver):
 def test_file_download_url_assembly(httpserver):
     provider = GiteaProvider(make_config(httpserver, token='tk-9'))
     url, headers = provider.file_download_url(REPO, SHA, '数据/样 本#1.bin')
-    expected_path = f'{API}/raw/{quote("数据/样 本#1.bin", safe="/")}'
+    expected_path = f'{API}/raw/{quote("数据/样 本#1.bin", safe="/")}?ref={SHA}'
     assert url == httpserver.url_for(expected_path)
     assert headers == {'Authorization': 'token tk-9'}
     # 地址恒在配置的 base_url 之下（同源），凭证发送策略由 downloader 决定。

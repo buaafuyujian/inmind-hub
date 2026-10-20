@@ -1,0 +1,34 @@
+"""串行下载器子包：普通文件 raw 下载 + LFS 实体下载（行为平移 Label Studio downloader.py）。
+
+下载一条文件要先后经过四个阶段，本包按阶段拆成四个模块：
+
+    core.Downloader.download()            编排：编号落位、pointer 去重、汇总结果
+      └─ transfer.stream_file_to_disk()   阶段一：raw 内容流式落盘（REST 下载）
+      └─ lfs.read_pointer()               阶段二：识别 LFS pointer（lfs 模块）
+      └─ batch.LfsBatchRequester          阶段三：按 LFS Batch 协议申请对象地址
+      └─ transfer.stream_file_to_disk()   阶段四：LFS 实体下载（逐跳校验的重定向链）
+
+模块边界刻意与职责一一对应，方便逐条对照 Label Studio 的契约测试：
+
+- ``rules``    —— 纯函数安全规则（URL / 请求头校验），无副作用，可独立单测；
+- ``transfer`` —— 单文件传输的全部网络行为（重定向、凭证、Cookie、.part 原子替换）；
+- ``batch``    —— LFS Batch 协议交互（请求、响应校验、凭证回退策略）；
+- ``core``     —— 只负责编排与状态（去重表、编号），不直接碰网络细节。
+
+安全约束总览（逐条对应 LS 下载契约测试，细节见各模块 docstring）：
+
+- REST raw 下载禁止跟随重定向；LFS 实体可跳转，逐跳验证（最多 5 跳）。
+- 每跳校验 URL：仅允许无内嵌用户名密码的 HTTP(S)、无 fragment、无控制字符；
+  HTTPS 来源不允许降级为 HTTP。
+- 跨源（scheme/host/port）时丢弃 action 中的全部自定义凭证头，只保留
+  Accept-Encoding: identity 与 LFS User-Agent，避免授权信息泄露。
+- 响应 Cookie 不跨文件或重定向传播（httpx 客户端 cookie jar 每跳清空）。
+- LFS 实体逐 chunk 校验 SHA-256；下载字节数与声明不一致即失败。
+- 先写 .part，校验通过后原子替换；中断、截断、校验失败均不留可用文件。
+- 本地文件名使用编号而非仓库路径，避免 Windows 保留名、盘符及大小写碰撞。
+- Token 不进入返回值、异常信息或文件名；网络异常不外抛原始请求/响应。
+"""
+
+from .core import DownloadedFile, Downloader
+
+__all__ = ['DownloadedFile', 'Downloader']
