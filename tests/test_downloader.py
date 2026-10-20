@@ -68,13 +68,13 @@ def json_response(payload, status=200, headers=None):
     )
 
 
-def make_downloader(httpserver, tmp_path, token=TOKEN):
+def make_downloader(httpserver, tmp_path, token=TOKEN, progress=None):
     cfg = (
         HubConfig(base_url=httpserver.url_for('/'), token=token, chunk_size=7)
         .resolve(env={})
     )
     provider = GiteaProvider(cfg)
-    return Downloader(cfg, provider, 'owner/repo', COMMIT, tmp_path)
+    return Downloader(cfg, provider, 'owner/repo', COMMIT, tmp_path, progress=progress)
 
 
 @pytest.fixture

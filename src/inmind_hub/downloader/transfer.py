@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
@@ -48,6 +49,7 @@ async def stream_file_to_disk(
     lfs: bool = False,
     lfs_user_agent: str,
     chunk_size: int,
+    on_bytes: Callable[[int], None] | None = None,
 ) -> None:
     """把 ``url`` 的字节流写入 ``destination``，全部完整性校验通过后才返回。
 
@@ -71,6 +73,9 @@ async def stream_file_to_disk(
         LFS 请求统一使用的 User-Agent（git-lfs 伪装，对象存储按此识别）。
     chunk_size:
         流式读取的块大小（字节）。
+    on_bytes:
+        每收到一个非空 chunk 时同步调用（参数为字节数），用于进度上报；
+        在事件循环线程上执行，不得阻塞。不携带 URL、请求头或凭证。
     """
     partial = destination.with_suffix('.part')
     digest = hashlib.sha256() if oid else None
@@ -94,6 +99,8 @@ async def stream_file_to_disk(
                             if downloaded > size:
                                 raise GiteaDownloadSizeMismatch('下载文件大小不匹配', path=path)
                             output.write(chunk)
+                            if on_bytes is not None:
+                                on_bytes(len(chunk))
                             if digest is not None:
                                 digest.update(chunk)
                     if downloaded != size:
