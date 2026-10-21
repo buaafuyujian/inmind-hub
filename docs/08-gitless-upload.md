@@ -39,3 +39,40 @@ class Committer(Protocol):
 ```
 
 上传编排（LFS 去重、并发 PUT、verify）与提交器解耦，两个方案可互换。
+---
+
+## C13 spike 结论（真实环境验证，2026-10-21）
+
+spike 脚本：`spikes/c13_dulwich_gitea.py`（env 注入 token，幂等可重跑）。
+环境：Gitea 1.24.3（172.19.69.113:3001），测试仓库 `fyjuser/fyj-test`。
+
+### 结论总表
+
+| 用例 | 结果 | 说明 |
+|---|---|---|
+| A1 浅 fetch（depth=1） | ✅ | 头提交 SHA 与 REST API 一致；`porcelain.fetch` 不写入本地 refs，远端映射只在 `result.refs` |
+| A2 构造提交 push（退化场景） | ✅ | fyj-test 的 main 是根提交，父对象本地存在；服务端内容逐项验证通过（含 LFS pointer 文本、.gitattributes、子目录、父提交指向） |
+| A2b 真·缺父 push（porcelain.push） | ❌（预期） | `MissingObjectFinder._collect_ancestors` 中 `commits.add(e)` 发生在 shallow 检查之前，标记 shallow 仍会把缺失父对象列入发送集 → `store[e]` KeyError，请求到不了服务端。**porcelain.push 无法推缺父提交** |
+| **A2c 真·缺父 push（显式对象清单）** | ✅（决定性） | 底层 `client.send_pack` + 自带 `generate_pack_data`：只打包本地构造的对象（新提交 + 树 + blob），不下钻父链；服务端接受，内容交叉验证通过。**方案 A 可行，但提交器必须自定义 pack 生成器** |
+| A3 force 覆盖已存在分支 | ✅ | `porcelain.push(force=True)`；旧值非新值祖先也能覆盖 |
+| A4 保护分支拒绝报错 | ✅ | 见下方"报错映射" |
+| A5 HTTPS + token 凭证 | ✅ | username 任意非空字符串 + token 作为 password，贯穿全部传输 |
+
+### 报错映射（SDK 错误分类的原始素材）
+
+- **dulwich 对"服务端拒绝单个 ref"不抛异常**：拒绝原因在 `SendPackResult.ref_status[ref]`（None=成功，str=拒绝消息），服务端消息同时写 errstream。**调用方必须检查 ref_status，否则拒绝被静默吞掉、误判成功**（spike 曾因此被误导一次）。
+- 分支保护拒绝：`ref_status = "pre-receive hook declined"`；errstream 原文 `error: branch spike/protected is protected from force push`。
+- **Gitea 行为备忘**：仓库所有者默认可绕过保护 push；UI 中"管理员须遵守分支保护规则"仅约束 merge，不约束 push。 spike 的对照实验：git CLI 与 dulwich 走同一服务端路径，CLI force push 被正确拒绝，证明 hook 工作正常，差异只在 dulwich 不抛异常。
+- porcelain.push 非 force 时的 `DivergedBranches` 是本地预检（`check_diverged`），与服务端拒绝无关。
+
+### 实现事实（dulwich 1.2.17）
+
+- `get_transport_and_path(url, username=, password=)` → `(client, path)`；HTTPS Basic 用任意非空 username + token 作 password。
+- `client.send_pack(path.encode(), update_refs, generate_pack_data)`：`update_refs(refs)` 返回 `{ref: new_sha}`（删除给 `ZERO_SHA`），**old 由客户端从服务端通告的 refs 快照自动填入**（协议 v0 CAS）；非快进覆盖天然成立，这就是 force push 的协议层表达。
+- `dulwich.object_store.generate_unpacked_objects(store, [(oid, None), ...], ofs_delta=..., progress=...)` 生成 pack 条目迭代器；`generate_pack_data(have, want, ofs_delta, progress)` 需返回 `(count, iterator)`。
+- 显式清单收集：从 new commit 走本地 store 遍历（commit→本地存在的父才下钻、tree→iteritems），缺父自然截断；服务端对重复对象去重。
+- `Commit.author_timezone/commit_timezone` 必须是 int（秒级偏移，用 0）；`Tree.add()` 后 `iteritems()` 自动按 git 规则排序；Windows 下 pack 句柄不释放会拦临时目录清理，需显式 `Repo.close()`。
+
+### 对决策的影响
+
+方案 A（dulwich 纯 Python push）**确认可行**，提交器（C14）按 A2c 路线实现：底层 `send_pack` + 显式对象清单，不经过 `porcelain.push` 的打包器。无需回退方案 B。
