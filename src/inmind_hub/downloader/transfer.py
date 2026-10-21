@@ -19,8 +19,9 @@
 
 断点续传（C11）：
 
-- sidecar ``<目标>.part.meta`` 记录 url/size/etag/lfs，任一不匹配视为
-  残留垃圾，删除后全量重下；
+- sidecar ``<目标>.part.meta`` 记录 url/oid/size/etag/lfs：LFS 实体按
+  (oid, size) 匹配（预签名 URL 每次 Batch 都变，URL 不参与匹配），raw 按
+  (url, size) 匹配；任一不匹配视为残留垃圾，删除后全量重下；
 - 续传发 ``Range: bytes=<已有>-``（有 etag 时附 ``If-Range``），
   206 追加写、200 截断重写（内容已变或服务端忽略 Range）、416 直接校验收尾；
 - 进度只上报新增字节，续传不重报已有部分。
@@ -151,7 +152,7 @@ async def _stream_once(
     """单次传输尝试（不带重试）；参数与重试语义见 stream_file_to_disk。"""
     partial = destination.with_suffix(part_suffix)
     original_url = url
-    state, downloaded = _prepare_resume(partial, url, size, lfs)
+    state, downloaded = _prepare_resume(partial, url, size, lfs, oid)
     digest = hashlib.sha256() if oid else None
     if digest is not None and downloaded:
         # 续传：把已有字节补喂给校验器，收尾时整体比对 oid
@@ -190,6 +191,7 @@ async def _stream_once(
                             size=size,
                             etag=response.headers.get('ETag'),
                             lfs=lfs,
+                            oid=oid,
                         ),
                     )
                     mode = 'wb'
@@ -228,13 +230,19 @@ async def _stream_once(
     # MAX_REDIRECT_HOPS 层以上的重定向在 _next_hop 内抛出，走不到这里
 
 
-def _prepare_resume(partial: Path, url: str, size: int, lfs: bool) -> tuple[ResumeState | None, int]:
-    """决定续传起点；残留垃圾（不同源/超大小/无 sidecar）清空后从 0 开始。"""
+def _prepare_resume(
+    partial: Path, url: str, size: int, lfs: bool, oid: str | None,
+) -> tuple[ResumeState | None, int]:
+    """决定续传起点；残留垃圾（不同源/超大小/无 sidecar）清空后从 0 开始。
+
+    LFS 按 (oid, size) 匹配（URL 不参与，预签名 URL 每次 Batch 都变），
+    raw 按 (url, size) 匹配；正确性由收尾 SHA-256==oid 兜底。
+    """
     state = read_resume_state(partial)
     have = partial.stat().st_size if state is not None else 0
     garbage = (
         state is None  # 无 sidecar 的孤儿碎片
-        or not state.compatible_with(url, size, lfs)
+        or not state.compatible_with(url, size, lfs, oid)
         or have > size  # 碎片比期望还大，只可能是残留
     )
     if garbage:

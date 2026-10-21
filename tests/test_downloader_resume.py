@@ -248,9 +248,10 @@ async def test_pointer_redownload_keeps_lfs_fragment(httpserver, tmp_path):
     # 预置"上次实体下到一半"的现场
     entity_partial = tmp_path / '0.lfs.part'
     entity_partial.write_bytes(PAYLOAD[:CUT])
+    oid = hashlib.sha256(PAYLOAD).hexdigest()
     write_resume_state(
         entity_partial,
-        ResumeState(url=URL, size=len(PAYLOAD), etag='"v1"', lfs=True),
+        ResumeState(url=URL, size=len(PAYLOAD), etag='"v1"', lfs=True, oid=oid),
     )
     # 同时残留一份无 sidecar 的 pointer 垃圾碎片
     (tmp_path / '0.part').write_bytes(b'x' * 50)
@@ -345,6 +346,75 @@ async def test_stale_fragment_restarts_full_download(httpserver, tmp_path, stage
     async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         await _stream(downloader, tmp_path)
+        assert (tmp_path / '0').read_bytes() == PAYLOAD
+    # 全量重下：请求不带 Range 头
+    _, sent = stub.requests[0]
+    assert 'Range' not in sent
+
+async def test_lfs_resume_across_presigned_url_rotation(httpserver, tmp_path):
+    """预签名 URL 存储续传：URL 变了但 (oid, size) 一致，仍从断点续传。
+
+    回归场景：Gitea LFS 存储为 MinIO/S3 直链时，每次 Batch 返回的签名
+    URL 都不同（签名/过期时间变化）；旧 sidecar 按 URL 匹配会把碎片当
+    垃圾清掉，进程重启/重跑后续传永久退化为全量重下。
+    """
+    old_url = 'http://minio.example/signed?expiry=1'
+    new_url = 'http://minio.example/signed?expiry=2'
+    oid = hashlib.sha256(PAYLOAD).hexdigest()
+    entity_partial = tmp_path / '0.lfs.part'
+    entity_partial.write_bytes(PAYLOAD[:CUT])
+    write_resume_state(
+        entity_partial,
+        ResumeState(url=old_url, size=len(PAYLOAD), etag='"v1"', lfs=True, oid=oid),
+    )
+    rest = _ScriptedResponse(
+        206,
+        {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}'},
+        chunks=[PAYLOAD[CUT:]],
+    )
+    stub = _ScriptedClient([rest])
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        await downloader._stream(
+            new_url,
+            tmp_path / '0',
+            'a.json',
+            len(PAYLOAD),
+            headers=dict(HEADERS),
+            oid=oid,
+            lfs=True,
+            part_suffix='.lfs.part',
+        )
+        assert (tmp_path / '0').read_bytes() == PAYLOAD
+    # 续传请求发向新 URL，带 Range/If-Range 且只收剩余字节
+    url1, headers1 = stub.requests[0]
+    assert url1 == new_url
+    assert headers1['Range'] == f'bytes={CUT}-'
+    assert headers1['If-Range'] == '"v1"'
+
+
+async def test_lfs_oid_mismatch_restarts_full(httpserver, tmp_path):
+    """sidecar 的 oid 与当前任务不同：内容寻址下必然是两个对象，视为垃圾全量重下。"""
+    other_oid = hashlib.sha256(b'other-content').hexdigest()
+    partial = tmp_path / '0.lfs.part'
+    partial.write_bytes(PAYLOAD[:CUT])
+    write_resume_state(
+        partial,
+        ResumeState(url=URL, size=len(PAYLOAD), etag=None, lfs=True, oid=other_oid),
+    )
+    stub = _ScriptedClient([_ScriptedResponse(200, {'ETag': '"v1"'}, chunks=[PAYLOAD])])
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        await downloader._stream(
+            URL,
+            tmp_path / '0',
+            'a.json',
+            len(PAYLOAD),
+            headers=dict(HEADERS),
+            oid=hashlib.sha256(PAYLOAD).hexdigest(),
+            lfs=True,
+            part_suffix='.lfs.part',
+        )
         assert (tmp_path / '0').read_bytes() == PAYLOAD
     # 全量重下：请求不带 Range 头
     _, sent = stub.requests[0]
