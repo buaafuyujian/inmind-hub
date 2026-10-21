@@ -8,6 +8,10 @@ SDK 只面向 Gitea/LFS 传输，不连接 InMind 平台后端，因此后端错
 绝不携带下载 URL、token、Authorization 头等凭证；``str()`` / ``repr()`` /
 ``to_dict()`` 均不会泄露外部响应正文。
 
+可重试约定（C12）：``retryable`` 是传输调度提示，None 表示由 status_code 推导
+（429/5xx 可重试），False 为显式不可重试的永久性错误（大小/哈希校验失败、
+响应格式错误、提交构造失败等）；该属性不参与 ``to_dict()`` 序列化。
+
 未平移的代码（属于 Label Studio 业务层，留在调用方）：
 - InMind 平台后端错误：INMIND_BACKEND_*、INVALID_INMIND_TOKEN、
   INMIND_SESSION_TOKEN_MISSING（backend_client.py 直连 InMind 平台而非 Gitea）。
@@ -27,15 +31,20 @@ class InmindHubError(Exception):
     status_code = 502
     code = 'INMIND_HUB_ERROR'
     message = 'InMind Hub 操作失败'
+    # None 表示"由 status_code 推导"；False 为显式不可重试（永久性错误）。
+    retryable: bool | None = None
 
-    def __init__(self, code: str | None = None, message: str | None = None, *, path: str | None = None,
-                 status_code: int | None = None):
+    # 注意：首个位置参数是展示文案 message（与全部调用点一致），code 只能关键字传入。
+    def __init__(self, message: str | None = None, code: str | None = None, *, path: str | None = None,
+                 status_code: int | None = None, retryable: bool | None = None):
         if code is not None:
             self.code = code
         if message is not None:
             self.message = message
         if status_code is not None:
             self.status_code = status_code
+        if retryable is not None:
+            self.retryable = retryable
         self.path = path
         super().__init__(self.message)
 
@@ -108,6 +117,8 @@ class GiteaFileTypeMismatch(GiteaError):
 
 
 class GiteaInvalidResponse(GiteaError):
+    retryable = False  # 响应格式错误是确定性故障，重试不会变好
+
     code = 'GITEA_INVALID_RESPONSE'
     message = 'Gitea 返回的仓库信息格式错误'
 
@@ -126,6 +137,8 @@ class GiteaDownloadError(GiteaError):
 
 
 class GiteaDownloadSizeMismatch(GiteaError):
+    retryable = False  # 内容损坏是永久性错误，重试只会再失败
+
     code = 'GITEA_DOWNLOAD_SIZE_MISMATCH'
     message = '下载文件大小不匹配'
 
@@ -136,21 +149,29 @@ class GiteaLfsBatchError(GiteaError):
 
 
 class GiteaLfsInvalidPointer(GiteaError):
+    retryable = False  # pointer 格式错误是确定性故障
+
     code = 'GITEA_LFS_INVALID_POINTER'
     message = 'Git LFS 指针格式无效或包含尚不支持的扩展'
 
 
 class GiteaLfsInvalidResponse(GiteaError):
+    retryable = False  # 响应格式错误是确定性故障，重试不会变好
+
     code = 'GITEA_LFS_INVALID_RESPONSE'
     message = 'Git LFS 响应无效'
 
 
 class GiteaLfsObjectError(GiteaError):
+    retryable = False  # 对象缺失/不可下载是确定性状态
+
     code = 'GITEA_LFS_OBJECT_ERROR'
     message = 'Git LFS 对象不存在或不可下载'
 
 
 class GiteaLfsHashMismatch(GiteaError):
+    retryable = False  # 内容损坏是永久性错误，重试只会再失败
+
     code = 'GITEA_LFS_HASH_MISMATCH'
     message = 'Git LFS 文件 SHA-256 校验失败'
 
@@ -205,6 +226,8 @@ class InmindDefaultBranchOverwriteForbidden(GiteaError):
 class InmindGitCommitFailed(GiteaError):
     """提交生成 / 提交树校验失败（纯 Python 提交器共用）。"""
 
+    retryable = False  # 本地提交构造错误，重试无意义
+
     code = 'INMIND_GIT_COMMIT_FAILED'
     message = 'Git 提交失败'
 
@@ -219,6 +242,8 @@ class InmindExportTimeout(GiteaError):
 
 class InmindExportResultUnknown(GiteaError):
     """提交结果不确定：可能已成功，调用方凭 candidate_commit 核对。"""
+
+    retryable = False  # 结果未知时盲目重试可能产生副作用
 
     code = 'INMIND_EXPORT_RESULT_UNKNOWN'
     message = '无法确认发布结果，请核对目标分支'

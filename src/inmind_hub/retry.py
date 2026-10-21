@@ -5,6 +5,9 @@ INMIND_HUB_RETRY_EXHAUSTED 自身不可重试（防止嵌套包装）。
 429 优先使用服务端 Retry-After（由传输层以 retry_after 秒数属性挂在异常上，
 异常序列化白名单不含该属性，不会越过 API 边界）。
 耗尽时抛 InmindHubRetryExhausted(cause=原始异常)，自动继承 code/path/status_code。
+
+RetryPolicy 是传输层（下载/上传共用）的重试参数快照：from_config() 从
+HubConfig 取 max_retries/backoff_base/backoff_cap，None 字段回落模块默认。
 """
 
 from __future__ import annotations
@@ -12,8 +15,10 @@ from __future__ import annotations
 import asyncio
 import random
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import TypeVar
 
+from .config import HubConfig
 from .errors import InmindHubError, InmindHubRetryExhausted
 
 T = TypeVar('T')
@@ -22,9 +27,38 @@ T = TypeVar('T')
 RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 
 
+@dataclass(frozen=True)
+class RetryPolicy:
+    """传输层重试参数快照（下载/上传共用，C12）。
+
+    max_retries 为初始尝试之后的最大重试次数；base/cap 为指数退避的
+    起步秒数与封顶秒数。from_config() 从 HubConfig 取值，None 字段回落
+    本模块默认（与 HubConfig 的默认值保持一致）。
+    """
+
+    max_retries: int = 5
+    base: float = 0.5
+    cap: float = 8.0
+
+    @classmethod
+    def from_config(cls, config: HubConfig) -> RetryPolicy:
+        """config 中未显式指定的字段回落模块默认。"""
+        return cls(
+            max_retries=config.max_retries if config.max_retries is not None else 5,
+            base=config.backoff_base if config.backoff_base is not None else 0.5,
+            cap=config.backoff_cap if config.backoff_cap is not None else 8.0,
+        )
+
+
 def is_retryable(exc: BaseException) -> bool:
-    """该异常是否值得重试。4xx（除 429）立即上抛，不重试。"""
+    """该异常是否值得重试。4xx（除 429）立即上抛，不重试。
+
+    显式 ``retryable = False`` 的异常（大小/哈希校验失败、响应格式错误等
+    永久性故障，见 errors.py 约定）优先于 status_code 判定，直接不重试。
+    """
     if isinstance(exc, InmindHubRetryExhausted):
+        return False
+    if getattr(exc, 'retryable', None) is False:
         return False
     return getattr(exc, 'status_code', None) in RETRYABLE_STATUS_CODES
 

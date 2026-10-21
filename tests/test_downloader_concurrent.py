@@ -20,7 +20,7 @@ from werkzeug import Request, Response
 
 from inmind_hub.config import HubConfig
 from inmind_hub.downloader import DownloadedFile, Downloader
-from inmind_hub.errors import GiteaDownloadError
+from inmind_hub.errors import InmindHubRetryExhausted
 from inmind_hub.progress import TransferHandle
 from inmind_hub.providers import FileEntry, GiteaProvider
 
@@ -43,9 +43,11 @@ def pointer_bytes(content: bytes) -> bytes:
     ).encode()
 
 
-def make_downloader(server: HTTPServer, tmp_path, *, max_workers, token=TOKEN, progress=None):
+def make_downloader(server: HTTPServer, tmp_path, *, max_workers, token=TOKEN, progress=None,
+                    max_retries=None, backoff_base=None, backoff_cap=None):
     cfg = (
-        HubConfig(base_url=server.url_for('/'), token=token, max_workers=max_workers)
+        HubConfig(base_url=server.url_for('/'), token=token, max_workers=max_workers,
+                  max_retries=max_retries, backoff_base=backoff_base, backoff_cap=backoff_cap)
         .resolve(env={})
     )
     provider = GiteaProvider(cfg)
@@ -191,8 +193,9 @@ async def test_fail_fast_cancels_pending(threaded_server, tmp_path):
         return metered_raw_handler(meter, PAYLOAD)(request)
 
     threaded_server.expect_request(RAW_RE).respond_with_handler(handler)
-    async with make_downloader(threaded_server, tmp_path, max_workers=8) as downloader:
-        with pytest.raises(GiteaDownloadError) as exc_info:
+    # max_retries=0：失败立即耗尽（InmindHubRetryExhausted），fail-fast 取消语义不变
+    async with make_downloader(threaded_server, tmp_path, max_workers=8, max_retries=0) as downloader:
+        with pytest.raises(InmindHubRetryExhausted) as exc_info:
             await downloader.download(files)
     assert exc_info.value.path == 'dir/f0.json'
     # 首个失败即取消其余：远未下满 30 个（串行版会下满才抛）。

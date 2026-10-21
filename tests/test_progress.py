@@ -22,7 +22,7 @@ from test_downloader import (
 )
 from werkzeug import Request, Response
 
-from inmind_hub.errors import GiteaDownloadError
+from inmind_hub.errors import InmindHubRetryExhausted
 from inmind_hub.progress import ProgressEvent, ProgressSnapshot, TransferHandle
 
 DATA_B = b'\xff\xd8\xff\xe0fake-jpg-content' * 3
@@ -300,8 +300,8 @@ async def test_downloader_failure_marks_file_failed(httpserver, tmp_path):
     httpserver.expect_request(RAW_RE).respond_with_response(
         json_response({'message': 'boom'}, status=500)
     )
-    async with make_downloader(httpserver, tmp_path) as downloader:
-        with pytest.raises(GiteaDownloadError):
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        with pytest.raises(InmindHubRetryExhausted):
             await downloader.download([entry('a.txt', len(DATA))])
         snap = downloader.progress.snapshot()
         assert snap.files_total == 0  # 失败文件从分母剔除

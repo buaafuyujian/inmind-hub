@@ -46,6 +46,7 @@ from ..lfs import read_pointer
 from ..paths import valid_commit, valid_relative_path
 from ..progress import TransferHandle
 from ..providers.base import FileEntry, RepoProvider
+from ..retry import RetryPolicy
 from .batch import LfsBatchRequester
 from .pool import ClientPool
 from .registry import OidRegistry
@@ -63,7 +64,8 @@ class DownloadedFile:
 
 def _raise_not_file(path: str) -> int:
     """FileEntry.size 缺失（目录条目）时给出明确错误，而不是隐式写空文件。"""
-    raise GiteaDownloadError('所选条目不是可下载的普通文件', path=path)
+    # 条目类型是确定性事实，重试无意义
+    raise GiteaDownloadError('所选条目不是可下载的普通文件', path=path, retryable=False)
 
 
 class Downloader:
@@ -98,6 +100,8 @@ class Downloader:
         self._lfs_ua = config.lfs_user_agent or 'git-lfs/3.7.0 (inmind-hub basic transfer)'
         self._chunk_size = config.chunk_size or 262144
         self._max_workers = max(1, config.max_workers or 4)
+        # 重试策略快照（None 字段回落 retry 模块默认）；上传器 C15 复用同一策略
+        self._retry = RetryPolicy.from_config(config)
         # progress=None 时创建私有句柄（默认隔离，多下载器并发互不干扰）；
         # 显式传入同一句柄则是调用方主动要求的聚合视图。
         self.progress = progress if progress is not None else TransferHandle()
@@ -138,6 +142,7 @@ class Downloader:
         client 为 None（默认）时使用 self._client；并发路径传入池客户端，
         两者互不共享（transfer 每跳清 cookie jar）。part_suffix 见
         transfer 的同名参数：LFS 实体用 ``.lfs.part`` 与 pointer 阶段隔离。
+        retry 策略为构造期 config 快照（self._retry），调用方不可逐次覆盖。
         """
         await stream_file_to_disk(
             client if client is not None else self._client,
@@ -152,6 +157,7 @@ class Downloader:
             chunk_size=self._chunk_size,
             on_bytes=on_bytes,
             part_suffix=part_suffix,
+            retry=self._retry,
         )
 
     async def _lfs_action(

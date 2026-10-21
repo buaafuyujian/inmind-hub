@@ -126,6 +126,13 @@ class TestPathAndOverrides:
         assert err.status_code == 400
         assert str(err) == '自定义'
 
+    def test_positional_arg_is_message_not_code(self):
+        # 回归：首个位置参数必须是展示文案，不得覆盖类错误码
+        err = GiteaDownloadError('自定义文案', path='p/b')
+        assert err.code == 'GITEA_DOWNLOAD_ERROR'
+        assert err.message == '自定义文案'
+        assert str(err) == '自定义文案'
+
     def test_retry_exhausted_wraps_cause(self):
         cause = GiteaLfsHashMismatch(path='data/big.bin')
         err = InmindHubRetryExhausted(cause=cause, attempts=5)

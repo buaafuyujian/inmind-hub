@@ -4,15 +4,25 @@ from __future__ import annotations
 
 import pytest
 
+from inmind_hub.config import HubConfig
 from inmind_hub.errors import (
     DatasetRepositoryNotFound,
     GiteaAuthenticationError,
+    GiteaDownloadError,
+    GiteaDownloadSizeMismatch,
     GiteaError,
+    GiteaInvalidResponse,
+    GiteaLfsHashMismatch,
+    GiteaLfsInvalidPointer,
+    GiteaLfsInvalidResponse,
+    GiteaLfsObjectError,
     GiteaPermissionDenied,
+    InmindExportResultUnknown,
+    InmindGitCommitFailed,
     InmindHubError,
     InmindHubRetryExhausted,
 )
-from inmind_hub.retry import backoff_delay, is_retryable, with_retry
+from inmind_hub.retry import RetryPolicy, backoff_delay, is_retryable, with_retry
 
 
 class FakeClock:
@@ -161,3 +171,52 @@ def _raise(exc):
         raise exc
 
     return inner
+
+
+class TestRetryableAudit:
+    """C12 审计：隐式继承 status_code=502 的永久错误类必须显式声明不可重试。
+
+    这些类一旦流入 with_retry，仅靠 status_code 会被误判为可重试（5xx），
+    把确定性故障拖成 N 次无效重试；retryable=False 是显式 opt-out。
+    """
+
+    @pytest.mark.parametrize(
+        'exc_type',
+        [
+            GiteaInvalidResponse,
+            GiteaDownloadSizeMismatch,
+            GiteaLfsInvalidPointer,
+            GiteaLfsInvalidResponse,
+            GiteaLfsObjectError,
+            GiteaLfsHashMismatch,
+            InmindGitCommitFailed,
+            InmindExportResultUnknown,
+        ],
+    )
+    def test_permanent_error_classes_not_retryable(self, exc_type):
+        exc = exc_type(path='dir/a.bin')
+        assert exc.status_code == 502  # 序列化契约不变
+        assert is_retryable(exc) is False
+
+    def test_explicit_instance_opt_out(self):
+        exc = GiteaDownloadError('文件下载失败', path='a', status_code=500, retryable=False)
+        assert is_retryable(exc) is False
+
+    def test_default_still_derives_from_status(self):
+        assert is_retryable(GiteaDownloadError(path='a')) is True  # 类默认 502
+        assert is_retryable(GiteaDownloadError(path='a', status_code=404)) is False
+
+
+class TestRetryPolicy:
+    def test_defaults_match_hub_config(self):
+        policy = RetryPolicy()
+        assert (policy.max_retries, policy.base, policy.cap) == (5, 0.5, 8.0)
+
+    def test_from_config_falls_back_per_field(self):
+        policy = RetryPolicy.from_config(HubConfig())
+        assert (policy.max_retries, policy.base, policy.cap) == (5, 0.5, 8.0)
+
+    def test_from_config_uses_explicit_values(self):
+        cfg = HubConfig(max_retries=2, backoff_base=0.1, backoff_cap=1.0).resolve(env={})
+        policy = RetryPolicy.from_config(cfg)
+        assert (policy.max_retries, policy.base, policy.cap) == (2, 0.1, 1.0)

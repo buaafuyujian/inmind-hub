@@ -27,6 +27,7 @@ from inmind_hub.errors import (
     GiteaLfsInvalidResponse,
     GiteaLfsObjectError,
     GiteaPermissionDenied,
+    InmindHubRetryExhausted,
 )
 from inmind_hub.providers import FileEntry, GiteaProvider
 
@@ -68,9 +69,11 @@ def json_response(payload, status=200, headers=None):
     )
 
 
-def make_downloader(httpserver, tmp_path, token=TOKEN, progress=None):
+def make_downloader(httpserver, tmp_path, token=TOKEN, progress=None, max_retries=None,
+                    backoff_base=None, backoff_cap=None):
     cfg = (
-        HubConfig(base_url=httpserver.url_for('/'), token=token, chunk_size=7)
+        HubConfig(base_url=httpserver.url_for('/'), token=token, chunk_size=7,
+                  max_retries=max_retries, backoff_base=backoff_base, backoff_cap=backoff_cap)
         .resolve(env={})
     )
     provider = GiteaProvider(cfg)
@@ -137,7 +140,8 @@ async def test_download_failures_remove_partial(httpserver, tmp_path):
 
 
 async def test_connection_error_mid_stream(httpserver, tmp_path):
-    # 服务端中途断连（httpx RemoteProtocolError）：映射为 GiteaDownloadError，
+    # 服务端中途断连（httpx RemoteProtocolError）：映射为可重试错误；
+    # max_retries=0 时由 with_retry 立即包成 InmindHubRetryExhausted（C12），
     # C11 起保留 .part + sidecar 供断点续传；异常不含原始细节。
     class _BrokenBody(_FakeResponse):
         async def aiter_bytes(self, chunk_size: int):
@@ -147,9 +151,9 @@ async def test_connection_error_mid_stream(httpserver, tmp_path):
             raise httpx.RemoteProtocolError('connection lost mid-body')
 
     stub = _StubClient([_BrokenBody(200)])
-    async with make_downloader(httpserver, tmp_path) as downloader:
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
-        with pytest.raises(GiteaDownloadError) as error:
+        with pytest.raises(InmindHubRetryExhausted) as error:
             await downloader._stream(
                 'http://objects.example/data',
                 tmp_path / '0',

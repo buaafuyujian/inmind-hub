@@ -14,7 +14,7 @@ import pytest
 from test_downloader import TOKEN, make_downloader
 
 from inmind_hub.downloader.resume import ResumeState, meta_path, write_resume_state
-from inmind_hub.errors import GiteaDownloadError, GiteaDownloadSizeMismatch
+from inmind_hub.errors import GiteaDownloadSizeMismatch, InmindHubRetryExhausted
 
 URL = 'http://objects.example/data'
 # 16 字节，cut=7 与 make_downloader 的 chunk_size=7 对齐，便于构造首段
@@ -107,9 +107,9 @@ async def test_resume_after_interruption(httpserver, tmp_path):
         chunks=[PAYLOAD[CUT:]],
     )
     stub = _ScriptedClient([first, second])
-    async with make_downloader(httpserver, tmp_path) as downloader:
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
-        with pytest.raises(GiteaDownloadError):
+        with pytest.raises(InmindHubRetryExhausted):
             await _stream(downloader, tmp_path)
         # 中断现场：碎片与 sidecar 都保留，正式文件未产生
         assert (tmp_path / '0.part').read_bytes() == PAYLOAD[:CUT]
@@ -141,9 +141,9 @@ async def test_resume_reports_only_new_bytes(httpserver, tmp_path):
         chunks=[PAYLOAD[CUT:12], PAYLOAD[12:]],
     )
     stub = _ScriptedClient([first, second])
-    async with make_downloader(httpserver, tmp_path) as downloader:
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
-        with pytest.raises(GiteaDownloadError):
+        with pytest.raises(InmindHubRetryExhausted):
             await _stream(downloader, tmp_path, on_bytes=seen.append)
         # 首段 7 字节属于首次尝试的真实下载，计入进度；随后清空，单独观察续传
         assert seen == [7]
@@ -164,9 +164,9 @@ async def test_etag_change_restarts_full_download(httpserver, tmp_path):
     )
     second = _ScriptedResponse(200, {'ETag': '"new"'}, chunks=[new_payload])
     stub = _ScriptedClient([first, second])
-    async with make_downloader(httpserver, tmp_path) as downloader:
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
-        with pytest.raises(GiteaDownloadError):
+        with pytest.raises(InmindHubRetryExhausted):
             await _stream(downloader, tmp_path)
         await _stream(downloader, tmp_path)
         assert (tmp_path / '0').read_bytes() == new_payload
@@ -190,9 +190,9 @@ async def test_lfs_resume_verifies_oid(httpserver, tmp_path):
         chunks=[PAYLOAD[CUT:]],
     )
     stub = _ScriptedClient([first, second])
-    async with make_downloader(httpserver, tmp_path) as downloader:
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
-        with pytest.raises(GiteaDownloadError):
+        with pytest.raises(InmindHubRetryExhausted):
             await _stream(downloader, tmp_path, oid=oid)
         await _stream(downloader, tmp_path, oid=oid)
         assert (tmp_path / '0').read_bytes() == PAYLOAD
@@ -202,7 +202,7 @@ async def test_range_not_satisfiable_finalizes(httpserver, tmp_path):
     """本地碎片已完整时服务端回 416：零字节下载，校验收尾 + 原子替换。"""
     _stage_partial(tmp_path, cut=len(PAYLOAD))
     stub = _ScriptedClient([_ScriptedResponse(416)])
-    async with make_downloader(httpserver, tmp_path) as downloader:
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         await _stream(downloader, tmp_path)
         assert (tmp_path / '0').read_bytes() == PAYLOAD
@@ -214,7 +214,7 @@ async def test_range_not_satisfiable_incomplete_partial_is_corrupt(httpserver, t
     """416 但碎片不完整：视为损坏，删除碎片并抛 size mismatch。"""
     _stage_partial(tmp_path, cut=CUT)
     stub = _ScriptedClient([_ScriptedResponse(416)])
-    async with make_downloader(httpserver, tmp_path) as downloader:
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         with pytest.raises(GiteaDownloadSizeMismatch):
             await _stream(downloader, tmp_path)
@@ -229,7 +229,7 @@ async def test_resume_range_mismatch_treated_as_corrupt(httpserver, tmp_path):
     wrong = _ScriptedResponse(206, {'Content-Range': f'bytes 3-{len(PAYLOAD) - 1}/{len(PAYLOAD)}'})
     fresh = _ScriptedResponse(200, {'ETag': '"v2"'}, chunks=[PAYLOAD])
     stub = _ScriptedClient([wrong, fresh])
-    async with make_downloader(httpserver, tmp_path) as downloader:
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         with pytest.raises(GiteaDownloadSizeMismatch):
             await _stream(downloader, tmp_path)
@@ -261,7 +261,7 @@ async def test_pointer_redownload_keeps_lfs_fragment(httpserver, tmp_path):
         chunks=[PAYLOAD[CUT:]],
     )
     stub = _ScriptedClient([pointer, rest])
-    async with make_downloader(httpserver, tmp_path) as downloader:
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         # raw/pointer 阶段：清掉垃圾 pointer 碎片，但实体碎片必须原样保留
         await downloader._stream(URL, tmp_path / '0', 'a.json', 43, headers=dict(HEADERS))
@@ -304,7 +304,7 @@ async def test_lfs_entity_uses_separate_partial_suffix(httpserver, tmp_path):
         json_response(batch_dict(DATA_, href=httpserver.url_for('/lfs-object')))
     )
     seen: list[tuple[int, str]] = []
-    async with make_downloader(httpserver, tmp_path) as downloader:
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         orig = downloader._stream
 
         async def spy(url, destination, path, size, **kwargs):
@@ -342,7 +342,7 @@ async def test_stale_fragment_restarts_full_download(httpserver, tmp_path, stage
         partial.write_bytes(PAYLOAD[:CUT])
         meta_path(partial).write_text('{corrupt', encoding='utf-8')
     stub = _ScriptedClient([_ScriptedResponse(200, {'ETag': '"v1"'}, chunks=[PAYLOAD])])
-    async with make_downloader(httpserver, tmp_path) as downloader:
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         await _stream(downloader, tmp_path)
         assert (tmp_path / '0').read_bytes() == PAYLOAD

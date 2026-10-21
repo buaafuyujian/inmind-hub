@@ -24,6 +24,11 @@
 - 续传发 ``Range: bytes=<已有>-``（有 etag 时附 ``If-Range``），
   206 追加写、200 截断重写（内容已变或服务端忽略 Range）、416 直接校验收尾；
 - 进度只上报新增字节，续传不重报已有部分。
+
+重试（C12）：可重试错误（429/5xx、连接类失败）由外层 with_retry 按指数
+退避重试；每次重试重新进入传输，C11 sidecar 自动断点续传，已下载字节不
+重复传输；大小/哈希校验失败与重定向链错误是永久性错误（retryable=False），
+立即上抛，不烧重试预算。
 """
 
 from __future__ import annotations
@@ -44,6 +49,7 @@ from ..errors import (
     GiteaLfsHashMismatch,
     GiteaPermissionDenied,
 )
+from ..retry import RetryPolicy, with_retry
 from .resume import (
     ResumeState,
     clear_resume_state,
@@ -70,6 +76,7 @@ async def stream_file_to_disk(
     chunk_size: int,
     on_bytes: Callable[[int], None] | None = None,
     part_suffix: str = '.part',
+    retry: RetryPolicy | None = None,
 ) -> None:
     """从 ``url`` 流式写盘到 ``destination``，全部校验通过后才原子替换。
 
@@ -99,7 +106,49 @@ async def stream_file_to_disk(
         碎片临时文件后缀；LFS 实体用 ``.lfs.part``，与 raw/pointer 阶段的
         ``.part`` 隔离——否则续传重下 pointer 时会按"残留垃圾"清掉已保留的
         实体碎片（真实仓库 e2e 发现的 bug）
+    retry:
+        重试策略（None 取模块默认：5 次重试、0.5s 起步、8s 封顶）；只重试
+        429/5xx 与连接类失败，校验失败与重定向错误立即上抛（errors.py 的
+        retryable 约定）；每次重试重新进入传输，C11 sidecar 自动断点续传
     """
+    policy = retry if retry is not None else RetryPolicy()
+    await with_retry(
+        lambda: _stream_once(
+            client,
+            url,
+            destination,
+            path=path,
+            size=size,
+            headers=headers,
+            oid=oid,
+            lfs=lfs,
+            lfs_user_agent=lfs_user_agent,
+            chunk_size=chunk_size,
+            on_bytes=on_bytes,
+            part_suffix=part_suffix,
+        ),
+        max_retries=policy.max_retries,
+        base=policy.base,
+        cap=policy.cap,
+    )
+
+
+async def _stream_once(
+    client: httpx.AsyncClient,
+    url: str,
+    destination: Path,
+    *,
+    path: str,
+    size: int,
+    headers: dict[str, str],
+    oid: str | None = None,
+    lfs: bool = False,
+    lfs_user_agent: str,
+    chunk_size: int,
+    on_bytes: Callable[[int], None] | None = None,
+    part_suffix: str = '.part',
+) -> None:
+    """单次传输尝试（不带重试）；参数与重试语义见 stream_file_to_disk。"""
     partial = destination.with_suffix(part_suffix)
     original_url = url
     state, downloaded = _prepare_resume(partial, url, size, lfs)
@@ -248,10 +297,10 @@ def _next_hop(
     """
     location = response.headers.get('Location')
     if not location or hop == MAX_REDIRECT_HOPS:
-        raise GiteaLfsDownloadError('Git LFS 重定向链无效', path=path)
+        raise GiteaLfsDownloadError('Git LFS 重定向链无效', path=path, retryable=False)
     target = http_url(urljoin(url, location), path)
     if urlsplit(url).scheme == 'https' and urlsplit(target).scheme != 'https':
-        raise GiteaLfsDownloadError('Git LFS 下载不允许降级为 HTTP', path=path)
+        raise GiteaLfsDownloadError('Git LFS 下载不允许降级为 HTTP', path=path, retryable=False)
     range_headers = {k: v for k, v in headers.items() if k.lower() in ('range', 'if-range')}
     if origin(url) != origin(target):
         return target, {'Accept-Encoding': 'identity', 'User-Agent': lfs_user_agent, **range_headers}
@@ -259,12 +308,35 @@ def _next_hop(
 
 
 def _check_status(response: httpx.Response, path: str, lfs: bool) -> None:
-    """非 200 状态映射为相应业务异常；401/403 保留专门类型便于界面提示"""
+    """非 200 状态映射为相应业务异常；401/403 保留专门类型便于界面提示。
+
+    其余状态以真实 status_code 携带在异常上，供 with_retry 分类（429/5xx
+    重试、其余 4xx 立即上抛）；429 时把 Retry-After 秒数挂到异常属性，
+    优先于指数退避。
+    """
     if response.status_code == 401:
         raise GiteaAuthenticationError(path=path)
     if response.status_code == 403:
         raise GiteaPermissionDenied(path=path)
     if response.status_code != 200:
         if lfs:
-            raise GiteaLfsDownloadError('文件下载失败', path=path)
-        raise GiteaDownloadError('文件下载失败', path=path)
+            error: GiteaDownloadError | GiteaLfsDownloadError = GiteaLfsDownloadError(
+                '文件下载失败', path=path, status_code=response.status_code
+            )
+        else:
+            error = GiteaDownloadError('文件下载失败', path=path, status_code=response.status_code)
+        retry_after = _parse_retry_after(response.headers.get('Retry-After'))
+        if retry_after is not None:
+            error.retry_after = retry_after
+        raise error
+
+
+def _parse_retry_after(value: str | None) -> float | None:
+    """解析 Retry-After 头的秒数形式；HTTP-date 或非法值返回 None（回落退避）。"""
+    if not value:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        return None
+    return max(0.0, seconds)
