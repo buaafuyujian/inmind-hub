@@ -3,28 +3,41 @@
 对应下载侧 ``downloader/core.py``。LfsUploader 只负责编排与状态，不直接实现
 网络细节：Batch 交互委托给 ``batch.LfsBatchRequester``，单对象传输委托给
 ``transfer.put_entity`` / ``transfer.verify_object``，动作决策（校验 + 凭证）
-委托给 ``rules.decide_action``。
+委托给 ``rules.decide_action``，并发限流委托给 ``pool.ClientPool``。
 
-范围说明：本模块只负责"LFS 实体就绪"；pointer 生成与分支创建/覆盖由提交器
-负责（TODO(M2)：upload_files 暂以 LFS 就绪为终点，pointer/分支由提交器里程碑
-实现）。
+并发与重试（C15）：
 
-进度语义与下载侧一致：file_start → 逐 chunk file_bytes → file_done；
-失败路径 file_failed（连同样部分字节整体剔除，保 done <= total）。
+- ``config.max_workers == 1`` 走串行路径（逐对象 await，确定性行为，
+  调试/限速场景友好）；大于 1 时 batch 申请保持整批串行（整批校验语义
+  不变），组内各对象的 PUT/verify 用 asyncio 并发推进，失败 fail-fast
+  （取消未开始/在途任务，抛带 path 的最小序号失败，与下载侧一致）；
+- PUT/verify 接入 ``retry.with_retry``（与下载侧 C12 同一 RetryPolicy）：
+  PUT 没有 Range 续传语义，每次重试从头重发。进度上每次尝试先重新
+  file_start（句柄会回滚上一轮计数，done <= total 恒成立），
+  file_failed 只在最终失败时发一次。重试放在本模块而非 transfer 的
+  原因：进度生命周期（start 回滚）必须与重试闭包同层。
+
+范围说明：本模块只负责"LFS 实体就绪"；pointer 生成、本地文件扫描与
+分支创建/覆盖由 ``orchestrate.upload_files`` 全链路编排（C15）。
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 
+import httpx
+
 from ..config import HubConfig
 from ..errors import GiteaLfsUploadError
 from ..http import create_async_client
 from ..paths import valid_relative_path
+from ..pool import ClientPool
 from ..progress import TransferHandle
+from ..retry import RetryPolicy, with_retry
 from . import batch as _batch
 from . import rules as _rules
 from . import transfer as _transfer
@@ -66,6 +79,7 @@ class LfsUploader:
             raise GiteaLfsUploadError('分支名不合法')
         if not config.base_url:
             raise ValueError('config.base_url 不能为空（需先 resolve()）')
+        self._config = config
         self._repo = repo
         self._branch = branch
         base = config.base_url.rstrip('/')
@@ -73,6 +87,10 @@ class LfsUploader:
         self._lfs_ua = config.lfs_user_agent or 'git-lfs/3.7.0 (inmind-hub basic transfer)'
         self._chunk_size = config.chunk_size or 262144
         self._batch_size = config.lfs_batch_size or 50
+        # 并发度（C15）：1 = 串行路径；大于 1 = 组内并发，池大小即上限。
+        self._max_workers = max(1, config.max_workers or 4)
+        # 重试策略快照（None 字段回落 retry 模块默认）；与下载器同一策略（C12）。
+        self._retry = RetryPolicy.from_config(config)
         # 同源判断基准，构造时算一次。
         self._base_origin = _rules.origin(base)
         # 不传 progress 时自建私有句柄，多个上传器互不干扰（与下载器同一约定）。
@@ -113,8 +131,27 @@ class LfsUploader:
         return list(unique.values())
 
     async def upload(self, artifacts: Iterable[UploadArtifact]) -> UploadResult:
-        """上传全部 LFS 实体后才返回；同一 sha256 只传一次。"""
+        """上传全部 LFS 实体后才返回；同一 sha256 只传一次。
+
+        max_workers == 1 走串行路径；大于 1 时 batch 申请整批串行、
+        组内各对象并发传输（fail-fast，语义与下载侧一致）。
+        """
         items = self._collect_items(artifacts)
+        if not items:
+            return UploadResult(uploaded=0, skipped=0, bytes_sent=0)
+        if self._max_workers == 1:
+            return await self.upload_serial(items)
+        return await self._upload_concurrent(items)
+
+    async def upload_serial(self, artifacts: Iterable[UploadArtifact]) -> UploadResult:
+        """串行上传：逐对象 await，与并发版共用同一批申请/传输/重试逻辑。
+
+        保留独立串行实现（而非并发池退化）的原因：
+        - 调试与限速场景需要确定性的逐对象行为；
+        - 失败语义天然与并发 fail-fast 一致（先撞上的错误先抛）；
+        - max_workers=1 时 upload() 会自动路由到这里。
+        """
+        items = list(artifacts)
         if not items:
             return UploadResult(uploaded=0, skipped=0, bytes_sent=0)
         uploaded = skipped = 0
@@ -123,7 +160,7 @@ class LfsUploader:
             group = items[offset : offset + self._batch_size]
             # 整批校验通过后才开始 PUT：缺失对象不能被误判为已存在。
             for item, actions in await self._request_batch(group):
-                sent, was_skipped = await self._transfer_one(item, actions)
+                sent, was_skipped = await self._transfer_one(item, actions, self._client)
                 bytes_sent += sent
                 if was_skipped:
                     skipped += 1
@@ -131,8 +168,75 @@ class LfsUploader:
                     uploaded += 1
         return UploadResult(uploaded=uploaded, skipped=skipped, bytes_sent=bytes_sent)
 
+    async def _upload_concurrent(self, items: list[UploadArtifact]) -> UploadResult:
+        """并发上传：分批串行申请，组内对象并发传输，失败 fail-fast。"""
+        uploaded = skipped = 0
+        bytes_sent = 0
+        for offset in range(0, len(items), self._batch_size):
+            group = items[offset : offset + self._batch_size]
+            pairs = await self._request_batch(group)
+            for sent, was_skipped in await self._run_group(pairs):
+                bytes_sent += sent
+                if was_skipped:
+                    skipped += 1
+                else:
+                    uploaded += 1
+        return UploadResult(uploaded=uploaded, skipped=skipped, bytes_sent=bytes_sent)
+
+    async def _run_group(
+        self, pairs: list[tuple[UploadArtifact, dict]]
+    ) -> list[tuple[int, bool]]:
+        """组内并发传输一批对象；池大小取 min(max_workers, 对象数)。
+
+        失败 fail-fast：取消未开始/在途任务，多个任务几乎同时失败时
+        抛最小序号的那个（与串行版"先撞上的错误先抛"语义一致）。
+        """
+        pool = ClientPool(self._config, min(self._max_workers, len(pairs)))
+        results: list[tuple[int, bool] | None] = [None] * len(pairs)
+        try:
+            tasks = [
+                asyncio.ensure_future(self._run_pair(index, pair, pool, results))
+                for index, pair in enumerate(pairs)
+            ]
+            try:
+                _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+            except BaseException:
+                # upload() 自身被取消（或 wait 出现异常）：取消全部任务并
+                # 等待收尾，避免泄漏在途协程，原异常继续向上传播。
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
+            # fail-fast：取消未开始/在途的任务；已完成的成功对象不受影响。
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            for task in tasks:
+                if task.cancelled():
+                    continue
+                failure = task.exception()
+                if failure is not None:
+                    raise failure
+            # 无失败时全部任务已完成；results 按下标落位，天然保序。
+            return [result for result in results if result is not None]
+        finally:
+            await pool.aclose()
+
+    async def _run_pair(
+        self,
+        index: int,
+        pair: tuple[UploadArtifact, dict],
+        pool: ClientPool,
+        results: list[tuple[int, bool] | None],
+    ) -> None:
+        """从池中检出客户端、传输单个对象、结果按下标落位。"""
+        item, actions = pair
+        async with pool.checkout() as client:
+            results[index] = await self._transfer_one(item, actions, client)
+
     async def _transfer_one(
-        self, item: UploadArtifact, actions: dict
+        self, item: UploadArtifact, actions: dict, client: httpx.AsyncClient
     ) -> tuple[int, bool]:
         """按 actions 组合 PUT / 跳过 / verify；返回 (发送字节数, 是否跳过)。
 
@@ -140,11 +244,11 @@ class LfsUploader:
         实体都没传成功时谈 verify 没有意义。
         """
         if 'upload' in actions:
-            sent = await self._put(item, actions['upload'])
+            sent = await self._put(item, actions['upload'], client)
         else:
             return 0, True  # 服务端已有该对象，零流量跳过
         if 'verify' in actions:
-            await self._verify(item, actions['verify'])
+            await self._verify(item, actions['verify'], client)
         return sent, False
 
     # ---- 委托：Batch 申请与单对象传输（保留方法以与下载侧结构对齐）----
@@ -155,8 +259,13 @@ class LfsUploader:
         """委托 batch.LfsBatchRequester；保留方法以与下载侧结构对齐。"""
         return await self._batch.request_upload_actions(group)
 
-    async def _put(self, item: UploadArtifact, action: object) -> int:
-        """PUT 实体；进度生命周期 start→bytes→done/failed 由本方法维护。"""
+    async def _put(self, item: UploadArtifact, action: object, client: httpx.AsyncClient) -> int:
+        """PUT 实体（含退避重试）；进度生命周期 start→bytes→done/failed 由本方法维护。
+
+        重试闭包内每次尝试重新 file_start：句柄会回滚上一轮计数，重发
+        字节重新累计，done <= total 恒成立；file_failed 只在最终失败
+        （含重试耗尽）时发一次。
+        """
         plan = _rules.decide_action(
             action,
             item.path,
@@ -165,10 +274,11 @@ class LfsUploader:
             base_origin=self._base_origin,
             lfs_user_agent=self._lfs_ua,
         )
-        self.progress.file_start(self._repo, item.path, item.size)
-        try:
-            sent = await _transfer.put_entity(
-                self._client,
+
+        async def attempt() -> int:
+            self.progress.file_start(self._repo, item.path, item.size)
+            return await _transfer.put_entity(
+                client,
                 plan.url,
                 plan.headers,
                 local_path=item.local_path,
@@ -177,6 +287,14 @@ class LfsUploader:
                 chunk_size=self._chunk_size,
                 on_bytes=self._tick(item),
             )
+
+        try:
+            sent = await with_retry(
+                attempt,
+                max_retries=self._retry.max_retries,
+                base=self._retry.base,
+                cap=self._retry.cap,
+            )
         except Exception:
             # 观测与传输解耦：进度条坏了不该影响上传结果，反之亦然。
             self.progress.file_failed(self._repo, item.path)
@@ -184,8 +302,8 @@ class LfsUploader:
         self.progress.file_done(self._repo, item.path)
         return sent
 
-    async def _verify(self, item: UploadArtifact, action: object) -> None:
-        """verify 二次确认；无进度事件（done 已由 _put 发出）。"""
+    async def _verify(self, item: UploadArtifact, action: object, client: httpx.AsyncClient) -> None:
+        """verify 二次确认（含退避重试）；无进度事件（done 已由 _put 发出）。"""
         plan = _rules.decide_action(
             action,
             item.path,
@@ -194,13 +312,18 @@ class LfsUploader:
             base_origin=self._base_origin,
             lfs_user_agent=self._lfs_ua,
         )
-        await _transfer.verify_object(
-            self._client,
-            plan.url,
-            plan.headers,
-            oid=item.sha256,
-            size=item.size,
-            path=item.path,
+        await with_retry(
+            lambda: _transfer.verify_object(
+                client,
+                plan.url,
+                plan.headers,
+                oid=item.sha256,
+                size=item.size,
+                path=item.path,
+            ),
+            max_retries=self._retry.max_retries,
+            base=self._retry.base,
+            cap=self._retry.cap,
         )
 
     # ---- 小工具 ----

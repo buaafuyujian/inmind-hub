@@ -20,8 +20,8 @@ from werkzeug import Request, Response
 from inmind_hub.config import DEFAULT_LFS_USER_AGENT, HubConfig
 from inmind_hub.errors import (
     GiteaLfsUploadError,
-    GiteaLfsVerifyError,
     InmindExportTimeout,
+    InmindHubRetryExhausted,
 )
 from inmind_hub.uploader import LfsUploader, UploadArtifact, UploadResult, valid_branch_name
 
@@ -47,13 +47,17 @@ def make_artifact(tmp_path, name='a.png', content=DATA, lfs=True) -> UploadArtif
     )
 
 
-def make_uploader(httpserver, *, token=TOKEN, progress=None, read_timeout=None):
+def make_uploader(httpserver, *, token=TOKEN, progress=None, read_timeout=None, max_retries=None,
+                  backoff_base=None, backoff_cap=None):
     cfg = (
         HubConfig(
             base_url=httpserver.url_for('/'),
             token=token,
             chunk_size=7,
             read_timeout=read_timeout,
+            max_retries=max_retries,
+            backoff_base=backoff_base,
+            backoff_cap=backoff_cap,
         )
         .resolve(env={})
     )
@@ -314,11 +318,14 @@ async def test_verify_failure_status(httpserver, tmp_path):
             content_type='application/json',
         )
     )
-    httpserver.expect_oneshot_request('/put').respond_with_response(Response(status=200))
-    httpserver.expect_oneshot_request(VERIFY_URI).respond_with_response(Response(status=500))
-    async with make_uploader(httpserver) as uploader:
-        with pytest.raises(GiteaLfsVerifyError):
+    # C15 起 5xx 走退避重试；用永久 handler 承接全部重试请求。
+    httpserver.expect_request('/put').respond_with_response(Response(status=200))
+    httpserver.expect_request(VERIFY_URI).respond_with_response(Response(status=500))
+    # max_retries=2 + 近零退避：既覆盖重试后仍失败语义，又不拖慢测试。
+    async with make_uploader(httpserver, max_retries=2, backoff_base=0.001, backoff_cap=0.001) as uploader:
+        with pytest.raises(InmindHubRetryExhausted) as exc_info:
             await uploader.upload([make_artifact(tmp_path)])
+    assert exc_info.value.original_code == 'GITEA_LFS_VERIFY_ERROR'
 
 
 async def test_html_disguised_as_success_is_rejected(httpserver, tmp_path, object_server):
@@ -421,11 +428,14 @@ async def test_progress_failed_event_on_put_error(httpserver, tmp_path, object_s
             content_type='application/json',
         )
     )
+    # C15 起 5xx 走退避重试（oneshot 之后的重试命中默认 500，持续失败直至耗尽）。
     object_server.expect_oneshot_request('/obj').respond_with_response(Response(status=500))
 
-    async with make_uploader(httpserver, progress=handle) as uploader:
-        with pytest.raises(GiteaLfsUploadError):
+    async with make_uploader(httpserver, progress=handle, max_retries=2, backoff_base=0.001,
+                             backoff_cap=0.001) as uploader:
+        with pytest.raises(InmindHubRetryExhausted) as exc_info:
             await uploader.upload([make_artifact(tmp_path)])
+    assert exc_info.value.original_code == 'GITEA_LFS_UPLOAD_ERROR'
     assert events[-1].kind == 'file_failed'
     # 失败文件连同部分字节被剔除：done 不超过 total。
     snap = handle.snapshot()

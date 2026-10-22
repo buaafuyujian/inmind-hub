@@ -44,11 +44,11 @@ from ..errors import GiteaDownloadError, GiteaLfsInvalidPointer, GiteaLfsInvalid
 from ..http import create_async_client
 from ..lfs import read_pointer
 from ..paths import valid_commit, valid_relative_path
+from ..pool import ClientPool
 from ..progress import TransferHandle
 from ..providers.base import FileEntry, RepoProvider
 from ..retry import RetryPolicy
 from .batch import LfsBatchRequester
-from .pool import ClientPool
 from .registry import OidRegistry
 from .transfer import stream_file_to_disk
 
@@ -351,3 +351,4 @@ class Downloader:
         pending.result = (destination, pointer['size'])
         pending.event.set()
         return destination
+

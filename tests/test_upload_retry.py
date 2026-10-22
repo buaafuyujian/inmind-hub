@@ -1,0 +1,375 @@
+"""上传方向重试（C15）契约测试：5xx 退避重试、4xx 不重试、耗尽包装、断连重发、重试下进度不越界。
+
+与下载侧 test_downloader_retry.py 对位，覆盖上传特有的差异：
+
+- PUT 没有 Range 续传语义：每次重试从头重发整个实体（不是续传）；
+- 进度句柄按"每次尝试重新 file_start"回滚上一轮计数，
+  重试成功后 snapshot.bytes_done 必须等于文件大小（不重复累计）；
+- verify（POST 二次确认）与 PUT 共用同一重试策略。
+
+真实 HTTP 服务（pytest-httpserver）覆盖状态码路径；脚本化 stub 覆盖
+连接类异常路径（client.put 直接抛 httpx.ConnectError）。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+
+import httpx
+import pytest
+from test_upload import (
+    BATCH_URI,
+    REPO,
+    SIZE,
+    VERIFY_URI,
+    make_artifact,
+    make_uploader,
+    upload_row,
+)
+from werkzeug import Response
+
+from inmind_hub.config import HubConfig
+from inmind_hub.errors import GiteaLfsUploadError, InmindHubRetryExhausted
+from inmind_hub.progress import TransferHandle
+
+# 毫秒级退避：专注"重试了没有"，不浪费测试时间在等待上
+FAST_RETRY = {'max_retries': 5, 'backoff_base': 0.001, 'backoff_cap': 0.001}
+
+
+# ---------------------------------------------------------------------------
+# 脚本化 stub：上传方向走 client.put / client.post（非流式），
+# 响应只需 status_code / headers / aclose()。
+# ---------------------------------------------------------------------------
+
+
+class _StubResponse:
+    """put_entity / verify_object 需要的最小响应面。"""
+
+    def __init__(self, status: int):
+        self.status_code = status
+        self.headers: dict[str, str] = {}
+
+    async def aclose(self) -> None:
+        pass
+
+
+class _CookieJar:
+    def clear(self) -> None:
+        pass
+
+
+class _ScriptedClient:
+    """按序消费预编排结果（响应或异常）；记录每次 put/post 供断言。
+
+    只拦截 uploader._client（串行路径的传输客户端）；Batch 申请由
+    LfsBatchRequester 持有的原始客户端负责，不经这里。
+    """
+
+    def __init__(self, outcomes: list[object]):
+        self.outcomes = list(outcomes)
+        self.puts: list[str] = []
+        self.posts: list[str] = []
+
+    async def put(self, url: str, **kwargs: object) -> _StubResponse:
+        self.puts.append(url)
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome  # type: ignore[return-value]
+
+    async def post(self, url: str, **kwargs: object) -> _StubResponse:
+        self.posts.append(url)
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome  # type: ignore[return-value]
+
+    @property
+    def cookies(self) -> _CookieJar:
+        return _CookieJar()
+
+    async def aclose(self) -> None:
+        pass
+
+
+def _uploader_with_stub(httpserver, tmp_path, stub: _ScriptedClient, **retry_kwargs):
+    """串行路径（max_workers=1）+ 替换传输客户端为脚本化 stub 的上传器。
+
+    串行路径的 PUT/verify 直接用 uploader._client，stub 才能生效；
+    真实 HTTP 服务只承担 Batch 申请（LfsBatchRequester 持有原始客户端）。
+    """
+    cfg = (
+        HubConfig(
+            base_url=httpserver.url_for('/'),
+            token='fake-gitea-secret',
+            chunk_size=7,
+            max_workers=1,
+            **retry_kwargs,
+        )
+        .resolve(env={})
+    )
+    from inmind_hub.uploader import LfsUploader
+
+    uploader = LfsUploader(cfg, REPO, 'out')
+    uploader._client = stub  # type: ignore[assignment]
+    return uploader
+
+
+
+
+@pytest.fixture
+def object_server():
+    """独立的第二真实 HTTP 服务：模拟跨源对象存储（与 test_upload.py 同款）。"""
+    from pytest_httpserver import HTTPServer
+
+    server = HTTPServer(host='127.0.0.1', port=0)
+    server.start()
+    yield server
+    server.clear()
+    if server.is_running():
+        server.stop()
+
+# ---------------------------------------------------------------------------
+# PUT 状态码路径（真实 HTTP 服务；对象存活在 object_server 上）
+# ---------------------------------------------------------------------------
+
+
+async def test_recovers_after_transient_500_on_put(httpserver, tmp_path, object_server):
+    """PUT 前 3 次 500 后成功：重试对调用方透明，恰好 4 次 PUT。"""
+    attempts = {'n': 0}
+
+    def put_handler(request):
+        attempts['n'] += 1
+        if attempts['n'] <= 3:
+            return Response(response=b'boom', status=500)
+        return Response(status=200)
+
+    httpserver.expect_oneshot_request(re.compile(BATCH_URI)).respond_with_response(
+        Response(
+            response=json.dumps(
+                {'objects': [upload_row(href=object_server.url_for('/obj'))]}
+            ).encode(),
+            content_type='application/json',
+        )
+    )
+    object_server.expect_request('/obj').respond_with_handler(put_handler)
+
+    async with make_uploader(httpserver, **FAST_RETRY) as uploader:
+        result = await uploader.upload([make_artifact(tmp_path)])
+    assert result.uploaded == 1
+    assert result.bytes_sent == SIZE
+    assert attempts['n'] == 4
+
+
+async def test_put_client_error_not_retried(httpserver, tmp_path, object_server):
+    """400 是确定性结果：立即上抛原始错误（不包装耗尽），PUT 恰好 1 次。"""
+    attempts = {'n': 0}
+
+    def put_handler(request):
+        attempts['n'] += 1
+        return Response(response=b'nope', status=400)
+
+    httpserver.expect_oneshot_request(re.compile(BATCH_URI)).respond_with_response(
+        Response(
+            response=json.dumps(
+                {'objects': [upload_row(href=object_server.url_for('/obj'))]}
+            ).encode(),
+            content_type='application/json',
+        )
+    )
+    object_server.expect_request('/obj').respond_with_handler(put_handler)
+
+    async with make_uploader(httpserver, **FAST_RETRY) as uploader:
+        with pytest.raises(GiteaLfsUploadError) as info:
+            await uploader.upload([make_artifact(tmp_path)])
+    assert info.value.status_code == 400
+    assert attempts['n'] == 1
+
+
+async def test_retry_exhaustion_raises_wrapped(httpserver, tmp_path, object_server):
+    """永久 503：耗尽抛 InmindHubRetryExhausted，保留 code/path/status/attempts。"""
+    attempts = {'n': 0}
+
+    def put_handler(request):
+        attempts['n'] += 1
+        return Response(response=b'boom', status=503)
+
+    httpserver.expect_oneshot_request(re.compile(BATCH_URI)).respond_with_response(
+        Response(
+            response=json.dumps(
+                {'objects': [upload_row(href=object_server.url_for('/obj'))]}
+            ).encode(),
+            content_type='application/json',
+        )
+    )
+    object_server.expect_request('/obj').respond_with_handler(put_handler)
+
+    async with make_uploader(httpserver, max_retries=2, backoff_base=0.001, backoff_cap=0.001) as uploader:
+        with pytest.raises(InmindHubRetryExhausted) as info:
+            await uploader.upload([make_artifact(tmp_path)])
+    exc = info.value
+    assert exc.attempts == 3  # 1 次初始 + 2 次重试
+    assert exc.original_code == 'GITEA_LFS_UPLOAD_ERROR'
+    assert exc.status_code == 503
+    assert exc.path == 'a.png'
+    assert attempts['n'] == 3
+
+
+async def test_verify_recovers_after_transient_500(httpserver, tmp_path, object_server):
+    """verify 阶段 500 后成功：PUT 恰好 1 次，verify 恰好 2 次。"""
+    puts = {'n': 0}
+    verifies = {'n': 0}
+
+    def put_handler(request):
+        puts['n'] += 1
+        return Response(status=200)
+
+    def verify_handler(request):
+        verifies['n'] += 1
+        if verifies['n'] == 1:
+            return Response(response=b'boom', status=500)
+        return Response(status=200)
+
+    httpserver.expect_oneshot_request(re.compile(BATCH_URI)).respond_with_response(
+        Response(
+            response=json.dumps(
+                {
+                    'objects': [
+                        upload_row(
+                            href=object_server.url_for('/obj'),
+                            verify_href=httpserver.url_for(VERIFY_URI),
+                        )
+                    ]
+                }
+            ).encode(),
+            content_type='application/json',
+        )
+    )
+    object_server.expect_request('/obj').respond_with_handler(put_handler)
+    httpserver.expect_request(VERIFY_URI).respond_with_handler(verify_handler)
+
+    async with make_uploader(httpserver, **FAST_RETRY) as uploader:
+        result = await uploader.upload([make_artifact(tmp_path)])
+    assert result.uploaded == 1
+    assert puts['n'] == 1
+    assert verifies['n'] == 2
+
+
+# ---------------------------------------------------------------------------
+# 连接类异常路径（脚本化 stub；PUT 每次重试从头重发，无续传语义）
+# ---------------------------------------------------------------------------
+
+
+async def test_disconnect_retried_from_scratch(httpserver, tmp_path):
+    """PUT 中途连接重置：默认 502 可重试，重发整个实体后成功。"""
+    httpserver.expect_oneshot_request(re.compile(BATCH_URI)).respond_with_response(
+        Response(
+            response=json.dumps(
+                {'objects': [upload_row(href='http://objects.example/obj')]}
+            ).encode(),
+            content_type='application/json',
+        )
+    )
+    stub = _ScriptedClient([
+        httpx.ConnectError('connection reset'),
+        httpx.ConnectError('connection reset'),
+        _StubResponse(200),
+    ])
+    async with _uploader_with_stub(httpserver, tmp_path, stub, **FAST_RETRY) as uploader:
+        result = await uploader.upload([make_artifact(tmp_path)])
+    assert result.uploaded == 1
+    assert result.bytes_sent == SIZE
+    # 3 次尝试 = 初始 1 次 + 重试 2 次；每次都是完整重发（PUT 无续传）
+    assert len(stub.puts) == 3
+
+
+async def test_timeout_retried(httpserver, tmp_path):
+    """写超时映射 InmindExportTimeout（504，可重试），随后成功。"""
+    httpserver.expect_oneshot_request(re.compile(BATCH_URI)).respond_with_response(
+        Response(
+            response=json.dumps(
+                {'objects': [upload_row(href='http://objects.example/obj')]}
+            ).encode(),
+            content_type='application/json',
+        )
+    )
+    stub = _ScriptedClient([
+        httpx.WriteTimeout('send timed out'),
+        _StubResponse(200),
+    ])
+    async with _uploader_with_stub(httpserver, tmp_path, stub, **FAST_RETRY) as uploader:
+        result = await uploader.upload([make_artifact(tmp_path)])
+    assert result.uploaded == 1
+    assert len(stub.puts) == 2
+
+
+# ---------------------------------------------------------------------------
+# 重试下的进度语义：回滚后重新累计，done <= total 恒成立
+# ---------------------------------------------------------------------------
+
+
+async def test_progress_not_inflated_by_retry(httpserver, tmp_path, object_server):
+    """PUT 失败重试成功：重发字节不重复累计，最终 snapshot.bytes_done == SIZE。"""
+    attempts = {'n': 0}
+
+    def put_handler(request):
+        attempts['n'] += 1
+        if attempts['n'] == 1:
+            return Response(response=b'boom', status=500)
+        return Response(status=200)
+
+    httpserver.expect_oneshot_request(re.compile(BATCH_URI)).respond_with_response(
+        Response(
+            response=json.dumps(
+                {'objects': [upload_row(href=object_server.url_for('/obj'))]}
+            ).encode(),
+            content_type='application/json',
+        )
+    )
+    object_server.expect_request('/obj').respond_with_handler(put_handler)
+
+    handle = TransferHandle()
+    events: list = []
+    handle.on_event(events.append)
+
+    async with make_uploader(httpserver, progress=handle, **FAST_RETRY) as uploader:
+        result = await uploader.upload([make_artifact(tmp_path)])
+    assert result.uploaded == 1
+
+    snap = handle.snapshot()
+    # 关键不变量：重试重发的字节被上一轮 file_start 回滚，绝不重复累计。
+    assert snap.bytes_done == SIZE
+    assert snap.bytes_done <= snap.bytes_total
+    assert snap.files_done == 1
+    # 每次尝试各发一次 file_start（回滚语义），最终恰好一次 file_done。
+    assert [e.kind for e in events].count('file_start') == 2
+    assert [e.kind for e in events].count('file_done') == 1
+    assert [e.kind for e in events].count('file_failed') == 0
+
+
+async def test_progress_failed_once_after_exhaustion(httpserver, tmp_path, object_server):
+    """重试耗尽：file_failed 恰好一次（非每次尝试一次）。"""
+    httpserver.expect_oneshot_request(re.compile(BATCH_URI)).respond_with_response(
+        Response(
+            response=json.dumps(
+                {'objects': [upload_row(href=object_server.url_for('/obj'))]}
+            ).encode(),
+            content_type='application/json',
+        )
+    )
+    object_server.expect_request('/obj').respond_with_response(Response(response=b'boom', status=503))
+
+    handle = TransferHandle()
+    events: list = []
+    handle.on_event(events.append)
+
+    async with make_uploader(
+        httpserver, progress=handle, max_retries=2, backoff_base=0.001, backoff_cap=0.001
+    ) as uploader:
+        with pytest.raises(InmindHubRetryExhausted):
+            await uploader.upload([make_artifact(tmp_path)])
+    assert [e.kind for e in events].count('file_failed') == 1
+    snap = handle.snapshot()
+    # 失败文件连同部分字节被剔除：done 不超过 total。
+    assert snap.bytes_done <= snap.bytes_total

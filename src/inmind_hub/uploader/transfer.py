@@ -79,7 +79,8 @@ async def put_entity(
     try:
         # S4：成功码白名单 + text/html 拒绝（错误页可能伪装 200）。
         if response.status_code not in _PUT_OK or _looks_like_html(response):
-            raise GiteaLfsUploadError('Git LFS 实体上传失败', path=path)
+            # 携带真实状态码：4xx/3xx 不烧重试预算立即上抛（C15 重试分类依据）。
+            raise GiteaLfsUploadError('Git LFS 实体上传失败', path=path, status_code=response.status_code)
     finally:
         await response.aclose()
         client.cookies.clear()  # S2：每个 action 结束清 Cookie
@@ -111,7 +112,8 @@ async def verify_object(
         raise GiteaLfsVerifyError('Git LFS 实体验证失败', path=path) from None
     try:
         if response.status_code != 200 or _looks_like_html(response):
-            raise GiteaLfsVerifyError('Git LFS 实体验证失败', path=path)
+            # 携带真实状态码：4xx/3xx 不烧重试预算立即上抛（C15 重试分类依据）。
+            raise GiteaLfsVerifyError('Git LFS 实体验证失败', path=path, status_code=response.status_code)
     finally:
         await response.aclose()
         client.cookies.clear()  # S2：每个 action 结束清 Cookie
@@ -132,3 +134,4 @@ def _looks_like_html(response: httpx.Response) -> bool:
     """S4：text/html 一律视为错误页，不看状态码。"""
     media_type = response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
     return 'text/html' in media_type
+
