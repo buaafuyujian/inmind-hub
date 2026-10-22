@@ -7,7 +7,9 @@
   普通失败（断网/取消/超时）保留 .part + sidecar 供断点续传（C11），
   只有 size/hash 校验失败（真损坏）才删除碎片全量重下；
 - REST raw 禁止重定向（Gitea raw 端点不发跳转，跳转变为异常）；
-  LFS 实体允许跳转，重定向时校验目标 URL（禁止 MAX_REDIRECT_HOPS 层以上）
+  LFS 实体允许跳转，重定向时校验目标 URL（跳数上限由 max_redirect_hops 控制，
+  默认 MAX_REDIRECT_HOPS，C18 起可由配置覆盖；lfs_follow_redirects=False 时
+  重定向即确定性失败）
 - 跨源时只携带"最小"凭据：跨源时替换为 ``Accept-Encoding: identity + LFS UA``
   最小头（签名 URL 与 action header 自带授权，SDK 不主动外发 Gitea Token），
   Range/If-Range 续传头一并保留
@@ -78,6 +80,8 @@ async def stream_file_to_disk(
     on_bytes: Callable[[int], None] | None = None,
     part_suffix: str = '.part',
     retry: RetryPolicy | None = None,
+    follow_lfs_redirects: bool = True,
+    max_redirect_hops: int = MAX_REDIRECT_HOPS,
 ) -> None:
     """从 ``url`` 流式写盘到 ``destination``，全部校验通过后才原子替换。
 
@@ -111,6 +115,11 @@ async def stream_file_to_disk(
         重试策略（None 取模块默认：5 次重试、0.5s 起步、8s 封顶）；只重试
         429/5xx 与连接类失败，校验失败与重定向错误立即上抛（errors.py 的
         retryable 约定）；每次重试重新进入传输，C11 sidecar 自动断点续传
+    follow_lfs_redirects:
+        C18：LFS 实体是否跟随 3xx 重定向（默认 True）；False 时遇重定向抛
+        ``GiteaLfsDownloadError(retryable=False)``，供网关存储不跳转/安全审计场景
+    max_redirect_hops:
+        C18：重定向链最多允许的总跳数（默认 ``rules.MAX_REDIRECT_HOPS``=5）
     """
     policy = retry if retry is not None else RetryPolicy()
     await with_retry(
@@ -127,6 +136,8 @@ async def stream_file_to_disk(
             chunk_size=chunk_size,
             on_bytes=on_bytes,
             part_suffix=part_suffix,
+            follow_lfs_redirects=follow_lfs_redirects,
+            max_redirect_hops=max_redirect_hops,
         ),
         max_retries=policy.max_retries,
         base=policy.base,
@@ -148,6 +159,8 @@ async def _stream_once(
     chunk_size: int,
     on_bytes: Callable[[int], None] | None = None,
     part_suffix: str = '.part',
+    follow_lfs_redirects: bool = True,
+    max_redirect_hops: int = MAX_REDIRECT_HOPS,
 ) -> None:
     """单次传输尝试（不带重试）；参数与重试语义见 stream_file_to_disk。"""
     partial = destination.with_suffix(part_suffix)
@@ -167,7 +180,14 @@ async def _stream_once(
         try:
             async with client.stream('GET', url, headers=request_headers) as response:
                 if lfs and response.status_code in REDIRECT_STATUSES:
-                    url, request_headers = _next_hop(response, hop, url, path, lfs_user_agent, request_headers)
+                    # C18：配置禁跳时重定向是确定性结果，不烧重试预算。
+                    if not follow_lfs_redirects:
+                        raise GiteaLfsDownloadError(
+                            'Git LFS 重定向已被配置禁用', path=path, retryable=False
+                        )
+                    url, request_headers = _next_hop(
+                        response, hop, url, path, lfs_user_agent, request_headers, max_redirect_hops
+                    )
                     continue
                 if state is not None and response.status_code == 416:
                     # Range 不可满足：本地碎片应已完整，只做校验 + 原子替换
@@ -294,6 +314,7 @@ def _next_hop(
     path: str,
     lfs_user_agent: str,
     headers: dict[str, str],
+    max_redirect_hops: int = MAX_REDIRECT_HOPS,
 ) -> tuple[str, dict[str, str]]:
     """解析下一跳 LFS 重定向（Location），必要时收窄凭据头；返回 (url, headers)。
 
@@ -304,7 +325,7 @@ def _next_hop(
     服务端回 200 即可，由调用方截断重写兜底。
     """
     location = response.headers.get('Location')
-    if not location or hop == MAX_REDIRECT_HOPS:
+    if not location or hop == max_redirect_hops:
         raise GiteaLfsDownloadError('Git LFS 重定向链无效', path=path, retryable=False)
     target = http_url(urljoin(url, location), path)
     if urlsplit(url).scheme == 'https' and urlsplit(target).scheme != 'https':

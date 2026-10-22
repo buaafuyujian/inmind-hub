@@ -70,10 +70,12 @@ def json_response(payload, status=200, headers=None):
 
 
 def make_downloader(httpserver, tmp_path, token=TOKEN, progress=None, max_retries=None,
-                    backoff_base=None, backoff_cap=None):
+                    backoff_base=None, backoff_cap=None, lfs_follow_redirects=None,
+                    max_redirect_hops=None):
     cfg = (
         HubConfig(base_url=httpserver.url_for('/'), token=token, chunk_size=7,
-                  max_retries=max_retries, backoff_base=backoff_base, backoff_cap=backoff_cap)
+                  max_retries=max_retries, backoff_base=backoff_base, backoff_cap=backoff_cap,
+                  lfs_follow_redirects=lfs_follow_redirects, max_redirect_hops=max_redirect_hops)
         .resolve(env={})
     )
     provider = GiteaProvider(cfg)

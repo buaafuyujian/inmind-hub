@@ -35,11 +35,26 @@ class RepoProvider(Protocol):
 
 LFS Batch 端点按 `<remote>.git/info/lfs` 约定发现，传输层不感知宿主差异。
 
+> **C17 修订（已搁置）**：当前无 GitLab 对接需求，GitLab 适配器暂缓实现。
+> `providers/gitlab.py` 保留占位骨架（方法体抛 `NotImplementedError`，
+> docstring 记录实现要点：API 前缀、PRIVATE-TOKEN 认证、tree 不带 size
+> 需回改 downloader 容忍 `FileEntry.size=None` 等）；`RepoProvider` Protocol
+> 即预留扩展点，届时按上表实现并把契约测试参数化到两个 Provider。
+
 ## 网关特性的配置化
 
-- `lfs_user_agent`：InMind 网关按 UA 分流是网关行为而非 Gitea 行为。默认保留 git-lfs UA（对标准服务端无害），配置可覆盖（INMIND_HUB_LFS_USER_AGENT）。
-- base_url 组合：统一由配置注入完整地址，SDK 内部不拼接服务发现逻辑。
-- 凭证：只接受显式参数，不读环境变量。
+C18 收口状态（已完成项勾选）：
+
+- [x] `lfs_user_agent`：InMind 网关按 UA 分流是网关行为而非 Gitea 行为。默认保留 git-lfs UA（对标准服务端无害），配置可覆盖（INMIND_HUB_LFS_USER_AGENT）。已贯穿下载/上传全链路并有契约测试。
+- [x] base_url 组合：统一由配置注入完整地址，SDK 内部不拼接服务发现逻辑。
+- [x] 凭证（D7 修订，本文件早期"不读环境变量"结论已废弃）：显式参数 > `INMIND_HUB_*` 环境变量 > 默认值；注意环境变量对同机其他进程可见，生产环境建议显式传参。
+- [x] 重定向行为（C18 新增配置项）：
+
+  | 场景 | 行为 | 配置项 |
+  |---|---|---|
+  | LFS 实体下载 3xx | 默认跟随，逐跳校验（跨源收窄凭据、禁 HTTPS→HTTP 降级） | `lfs_follow_redirects`（env `INMIND_HUB_LFS_FOLLOW_REDIRECTS`，默认 true）、`max_redirect_hops`（env `INMIND_HUB_MAX_REDIRECT_HOPS`，默认 5，范围 1–10） |
+  | 普通 raw 文件 3xx | 固定报错（raw 端点语义上不跳转，跳转变为异常） | 不开关（设计决定） |
+  | 上传 PUT 3xx | 固定报错（S1 安全不变量：防敏感头外发、防 PUT 被改写成 GET） | 不开关（设计决定） |
 
 ## GitNativeProvider（兜底，本阶段不实现）
 

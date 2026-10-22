@@ -50,6 +50,7 @@ from ..providers.base import FileEntry, RepoProvider
 from ..retry import RetryPolicy
 from .batch import LfsBatchRequester
 from .registry import OidRegistry
+from .rules import MAX_REDIRECT_HOPS
 from .transfer import stream_file_to_disk
 
 
@@ -99,6 +100,11 @@ class Downloader:
         self._token = config.token
         self._lfs_ua = config.lfs_user_agent or 'git-lfs/3.7.0 (inmind-hub basic transfer)'
         self._chunk_size = config.chunk_size or 262144
+        # C18 重定向行为配置化：显式 False 必须用 is not None 判定（or 会把 False 吞成 True）
+        self._follow_lfs_redirects = (
+            True if config.lfs_follow_redirects is None else config.lfs_follow_redirects
+        )
+        self._max_redirect_hops = config.max_redirect_hops or MAX_REDIRECT_HOPS
         self._max_workers = max(1, config.max_workers or 4)
         # 重试策略快照（None 字段回落 retry 模块默认）；上传器 C15 复用同一策略
         self._retry = RetryPolicy.from_config(config)
@@ -158,6 +164,8 @@ class Downloader:
             on_bytes=on_bytes,
             part_suffix=part_suffix,
             retry=self._retry,
+            follow_lfs_redirects=self._follow_lfs_redirects,
+            max_redirect_hops=self._max_redirect_hops,
         )
 
     async def _lfs_action(

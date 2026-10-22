@@ -84,10 +84,15 @@ _DEFAULTS: dict[str, object] = {
     'lfs_batch_size': 50,
     'lfs_threshold': DEFAULT_LFS_THRESHOLD,
     'lfs_user_agent': DEFAULT_LFS_USER_AGENT,
+    # C18：LFS 实体下载重定向行为配置化（上传 PUT 禁跳是 S1 安全不变量，不开关）
+    'lfs_follow_redirects': True,
+    'max_redirect_hops': 5,
 }
 
-_INT_FIELDS = {'max_workers', 'max_retries', 'chunk_size', 'lfs_batch_size', 'lfs_threshold'}
+_INT_FIELDS = {'max_workers', 'max_retries', 'chunk_size', 'lfs_batch_size', 'lfs_threshold',
+               'max_redirect_hops'}
 _FLOAT_FIELDS = {'connect_timeout', 'read_timeout', 'backoff_base', 'backoff_cap'}
+_BOOL_FIELDS = {'lfs_follow_redirects'}
 
 # 凭证字段也有环境变量默认值（D7 修订）：显式参数 > env > None，空白 env 视为未设置
 _ENV_VARS: dict[str, str] = {
@@ -103,6 +108,8 @@ _ENV_VARS: dict[str, str] = {
     'lfs_batch_size': 'INMIND_HUB_LFS_BATCH_SIZE',
     'lfs_threshold': 'INMIND_HUB_LFS_THRESHOLD',
     'lfs_user_agent': 'INMIND_HUB_LFS_USER_AGENT',
+    'lfs_follow_redirects': 'INMIND_HUB_LFS_FOLLOW_REDIRECTS',
+    'max_redirect_hops': 'INMIND_HUB_MAX_REDIRECT_HOPS',
 }
 
 _MIN_VALUES = {
@@ -115,6 +122,11 @@ _MIN_VALUES = {
     'chunk_size': 1,
     'lfs_batch_size': 1,
     'lfs_threshold': 0,
+    'max_redirect_hops': 1,
+}
+# 上界校验（C18）：重定向跳数防配置笔误造成无限跟随
+_MAX_VALUES = {
+    'max_redirect_hops': 10,
 }
 
 
@@ -140,6 +152,8 @@ class HubConfig:
     lfs_batch_size: int | None = None
     lfs_threshold: int | None = None
     lfs_user_agent: str | None = None
+    lfs_follow_redirects: bool | None = None  # C18：None=默认跟随
+    max_redirect_hops: int | None = None  # C18：None=默认 5 跳
 
     lfs_patterns: tuple[str, ...] | None = None
 
@@ -180,6 +194,14 @@ def _parse_env(var: str, raw: str, name: str) -> object:
             return int(text)
         if name in _FLOAT_FIELDS:
             return float(text)
+        if name in _BOOL_FIELDS:
+            # 与常见运维习惯对齐的宽松布尔写法；其余一律报错而不是猜。
+            lowered = text.lower()
+            if lowered in ('1', 'true', 'yes', 'on'):
+                return True
+            if lowered in ('0', 'false', 'no', 'off'):
+                return False
+            raise ValueError(f'{var} 的值无效: {raw!r}')
         return text
     except ValueError:
         raise ValueError(f'{var} 的值无效: {raw!r}') from None
@@ -189,6 +211,9 @@ def _validate(name: str, value: object) -> None:
     minimum = _MIN_VALUES[name]
     if isinstance(value, (int, float)) and value < minimum:
         raise ValueError(f'{name} 不能小于 {minimum}，当前值: {value!r}')
+    maximum = _MAX_VALUES.get(name)
+    if maximum is not None and isinstance(value, (int, float)) and value > maximum:
+        raise ValueError(f'{name} 不能大于 {maximum}，当前值: {value!r}')
     if name == 'lfs_user_agent' and not str(value).strip():
         raise ValueError('lfs_user_agent 不能为空')
 
