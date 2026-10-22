@@ -1,0 +1,562 @@
+"""提交器单元测试（不联网）：FakeApi + FakeTransport 注入验证全部决策路径。
+
+对应 docs/09 C14：
+- 树/提交构造白盒直测（dulwich MemoryRepo，验证排序/模式位/时区 int/缺父截断）；
+- .gitattributes 三策略（AUTO 渲染覆盖、CUSTOM 覆盖、NONE 保留调用方内容）；
+- 推送 CAS 冲突 → GiteaBaseBranchChanged(retryable)；
+- ref_status 拒绝 → GiteaPushRejected（固定文案，不携带服务端原文）；
+- 网络异常 → InmindExportResultUnknown(candidate_commit=40 位 hex)；
+- REST 快照的状态码映射（pytest-httpserver 本地服务，不经外网）。
+
+dulwich 1.x 表示约定（实测）：对象 id 一律是 40 字节 ASCII hex（bytes），
+commit() 对外返回时 decode() 为 40 位字符串（valid_commit 兼容）。
+"""
+
+from __future__ import annotations
+
+import pytest
+import urllib3.exceptions
+from dulwich.client import HTTPUnauthorized, SendPackResult
+from dulwich.repo import MemoryRepo
+
+from inmind_hub.committer import (
+    CommitRequest,
+    DulwichCommitter,
+    GitattributesPolicy,
+    RepoSnapshot,
+    TreeFile,
+)
+from inmind_hub.committer.dulwich_git import (
+    _merge_gitattributes,
+    _render_gitattributes,
+    _RestRepoApi,
+    build_commit,
+    build_tree,
+    collect_local_objects,
+)
+from inmind_hub.config import HubConfig
+from inmind_hub.errors import (
+    DatasetRepositoryNotFound,
+    GiteaAuthenticationError,
+    GiteaBaseBranchChanged,
+    GiteaDefaultBranchUnavailable,
+    GiteaInvalidResponse,
+    GiteaPermissionDenied,
+    GiteaPushRejected,
+    InmindDefaultBranchOverwriteForbidden,
+    InmindExportResultUnknown,
+    InmindExportTimeout,
+    InmindGitCommitFailed,
+)
+from inmind_hub.paths import valid_commit
+
+MAIN_HEAD = 'a' * 40
+OLD_HEAD = 'b' * 40
+REF = b'refs/heads/dataset/v1'
+
+
+# ---------------------------------------------------------------------------
+# 测试替身
+# ---------------------------------------------------------------------------
+
+
+class FakeApi:
+    """RepoApi 替身：返回固定快照并记录调用。"""
+
+    def __init__(self, snapshot: RepoSnapshot):
+        self._snapshot = snapshot
+        self.calls: list[tuple[str, str]] = []
+
+    def snapshot(self, repo: str, branch: str) -> RepoSnapshot:
+        self.calls.append((repo, branch))
+        return self._snapshot
+
+
+class FakeTransport:
+    """dulwich client 替身：记录 send_pack 全参数，可编排返回/异常。
+
+    advertised 非 None 时模拟真实 dulwich 行为：先调 update_refs（CAS
+    校验因此真实生效，不一致会抛 GiteaBaseBranchChanged），再生成 pack
+    并记录产物 sha 列表。这样测试覆盖的是 commit() 真实代码路径。
+    """
+
+    def __init__(self, result: SendPackResult | None = None, error: Exception | None = None,
+                 advertised: dict | None = None):
+        self.result = result
+        self.error = error
+        self.advertised = advertised
+        self.pack_calls: list[tuple] = []
+        self.produced_shas: list[bytes] = []
+
+    def send_pack(self, path, update_refs, generate_pack_data):
+        self.pack_calls.append((path, update_refs, generate_pack_data))
+        if self.error is not None:
+            raise self.error
+        if self.advertised is not None:
+            update_refs(self.advertised)
+            count, iterator = generate_pack_data([], [], ofs_delta=False)
+            # UnpackedObject.sha 是方法（返回 20 字节原始 sha），_sha 是缓存字段
+            self.produced_shas = [item.sha() for item in iterator]
+            assert count == len(self.produced_shas)
+        return self.result
+
+
+def _snapshot_new() -> RepoSnapshot:
+    return RepoSnapshot(default_branch='main', base_commit=MAIN_HEAD,
+                        target_exists=False, target_head=None)
+
+
+def _snapshot_existing() -> RepoSnapshot:
+    return RepoSnapshot(default_branch='main', base_commit=MAIN_HEAD,
+                        target_exists=True, target_head=OLD_HEAD)
+
+
+def _config(base_url: str = 'http://gitea.local') -> HubConfig:
+    return HubConfig(base_url=base_url, token='tk',
+                      connect_timeout=1.0, read_timeout=1.0)
+
+
+def _committer(snapshot: RepoSnapshot, transport: FakeTransport,
+               base_url: str = 'http://gitea.local') -> DulwichCommitter:
+    return DulwichCommitter(
+        _config(base_url),
+        api=FakeApi(snapshot),
+        transport_factory=lambda repo: (transport, f'/{repo}'),
+    )
+
+
+def _request(**kwargs) -> CommitRequest:
+    defaults = dict(
+        repo='fyjuser/fyj-test',
+        branch='dataset/v1',
+        files=(TreeFile('data/labels.json', b'{"ok": true}\n'),),
+        message='upload dataset',
+        author_name='tester',
+        author_email='tester@example.com',
+    )
+    defaults.update(kwargs)
+    return CommitRequest(**defaults)
+
+
+def _ok_result() -> SendPackResult:
+    return SendPackResult({}, ref_status={REF: None})
+
+
+# ---------------------------------------------------------------------------
+# 端到端（假快照 + 假传输）：主流程
+# ---------------------------------------------------------------------------
+
+
+def test_commit_creates_new_branch():
+    transport = FakeTransport(result=_ok_result(), advertised={REF: None})
+    outcome = _committer(_snapshot_new(), transport).commit(_request())
+
+    assert outcome.created is True
+    assert outcome.base_commit == MAIN_HEAD
+    assert valid_commit(outcome.commit_sha)
+
+    # 传输层收到的路径与新提交进入显式对象清单逐一核对
+    path, update_refs, _gen = transport.pack_calls[0]
+    assert path == b'/fyjuser/fyj-test'
+    assert bytes.fromhex(outcome.commit_sha) in transport.produced_shas
+
+    # CAS 语义：新分支通告 None → 允许创建；通告任何已存在值 → 中止
+    assert update_refs({REF: None}) == {REF: outcome.commit_sha.encode()}
+    with pytest.raises(GiteaBaseBranchChanged):
+        update_refs({REF: b'c' * 40})
+
+
+def test_commit_force_overwrites_existing_branch():
+    transport = FakeTransport(result=_ok_result(), advertised={REF: OLD_HEAD.encode()})
+    outcome = _committer(_snapshot_existing(), transport).commit(_request())
+
+    assert outcome.created is False
+    assert bytes.fromhex(outcome.commit_sha) in transport.produced_shas
+    _path, update_refs, _gen = transport.pack_calls[0]
+    # 快照头与服务端通告一致 → 非快进覆盖成立（force 的协议层表达）
+    assert update_refs({REF: OLD_HEAD.encode()}) == {REF: outcome.commit_sha.encode()}
+
+
+def test_commit_aborts_when_branch_head_changed():
+    # 快照说目标分支头是 OLD_HEAD，服务端通告却已变成别的值 → 乐观锁中止
+    transport = FakeTransport(result=_ok_result(), advertised={REF: b'd' * 40})
+    committer = _committer(_snapshot_existing(), transport)
+
+    with pytest.raises(GiteaBaseBranchChanged) as exc_info:
+        committer.commit(_request())
+    assert exc_info.value.retryable is True
+    assert len(transport.pack_calls) == 1
+
+
+def test_commit_aborts_when_branch_created_concurrently():
+    # 快照说目标分支不存在，服务端通告却已有该分支（他人抢先创建）→ 同样中止
+    transport = FakeTransport(result=_ok_result(), advertised={REF: OLD_HEAD.encode()})
+    committer = _committer(_snapshot_new(), transport)
+
+    with pytest.raises(GiteaBaseBranchChanged):
+        committer.commit(_request())
+
+
+def test_commit_refused_by_server_maps_push_rejected():
+    result = SendPackResult({}, ref_status={REF: 'pre-receive hook declined'})
+    transport = FakeTransport(result=result)
+    committer = _committer(_snapshot_new(), transport)
+
+    with pytest.raises(GiteaPushRejected) as exc_info:
+        committer.commit(_request())
+    # 安全约束：异常文案固定，不携带服务端拒绝原文
+    assert 'pre-receive' not in str(exc_info.value)
+
+
+@pytest.mark.parametrize('error', [ConnectionError('reset by peer'), OSError('broken pipe')])
+def test_network_error_maps_result_unknown(error):
+    transport = FakeTransport(error=error)
+    committer = _committer(_snapshot_new(), transport)
+
+    with pytest.raises(InmindExportResultUnknown) as exc_info:
+        committer.commit(_request())
+    # candidate_commit 契约：调用方凭该 SHA 核对服务端是否实际落地
+    assert valid_commit(exc_info.value.candidate_commit)
+    assert exc_info.value.retryable is False
+
+
+@pytest.mark.parametrize('error', [TimeoutError(), urllib3.exceptions.TimeoutError()])
+def test_timeout_maps_export_timeout(error):
+    transport = FakeTransport(error=error)
+    committer = _committer(_snapshot_new(), transport)
+
+    with pytest.raises(InmindExportTimeout):
+        committer.commit(_request())
+
+
+def test_unauthorized_maps_auth_error():
+    transport = FakeTransport(error=HTTPUnauthorized(None, 'http://gitea.local/fyjuser/fyj-test'))
+    committer = _committer(_snapshot_new(), transport)
+
+    with pytest.raises(GiteaAuthenticationError):
+        committer.commit(_request())
+
+
+def test_default_branch_overwrite_forbidden():
+    snapshot = _snapshot_existing()
+    transport = FakeTransport(result=_ok_result())
+    committer = _committer(snapshot, transport)
+
+    with pytest.raises(InmindDefaultBranchOverwriteForbidden):
+        committer.commit(_request(branch=snapshot.default_branch))
+    # 守卫在推送前生效：不应产生任何 send_pack
+    assert transport.pack_calls == []
+
+
+def test_snapshot_requested_before_push():
+    snapshot = _snapshot_new()
+    api = FakeApi(snapshot)
+    transport = FakeTransport(result=_ok_result())
+    committer = DulwichCommitter(_config(), api=api,
+                                 transport_factory=lambda repo: (transport, f'/{repo}'))
+    committer.commit(_request())
+    assert api.calls == [('fyjuser/fyj-test', 'dataset/v1')]
+
+
+# ---------------------------------------------------------------------------
+# 树/提交构造（白盒：dulwich MemoryRepo）
+# ---------------------------------------------------------------------------
+
+
+def test_build_tree_nested_modes_and_order():
+    store = MemoryRepo().object_store
+    files = (
+        ('z.txt', b'z', 0o100644),
+        ('dir/a.txt', b'a', 0o100644),
+        ('dir/sub/b.bin', b'b', 0o100755),
+        ('m.txt', b'm', 0o100644),
+    )
+    tree_id = build_tree(store, files)
+    tree = store[tree_id]
+
+    # iteritems 顺序即序列化顺序：必须符合 git 树排序规则（dulwich 自动排序）
+    names = [name for name, _mode, _sha in tree.iteritems()]
+    assert names == sorted(names)
+    # 模式位原样保留
+    assert tree[b'z.txt'][0] == 0o100644
+    assert tree[b'm.txt'][0] == 0o100644
+    # 子树递归构造，可寻址到最深层
+    dir_tree = store[tree[b'dir'][1]]
+    assert dir_tree[b'a.txt'][0] == 0o100644
+    sub_tree = store[dir_tree[b'sub'][1]]
+    assert sub_tree[b'b.bin'][0] == 0o100755
+
+
+def test_build_tree_rejects_file_dir_conflict():
+    store = MemoryRepo().object_store
+    with pytest.raises(InmindGitCommitFailed):
+        build_tree(store, (('a', b'x', 0o100644), ('a/b', b'y', 0o100644)))
+
+
+def test_build_tree_empty_is_valid():
+    store = MemoryRepo().object_store
+    tree_id = build_tree(store, ())
+    assert len(store[tree_id].items()) == 0
+
+
+def test_build_commit_metadata_and_missing_parent():
+    store = MemoryRepo().object_store
+    tree_id = build_tree(store, (('a.txt', b'a', 0o100644),))
+    # parent 必须是 40 字节 ASCII hex；缺失（服务端持有）是合法场景
+    missing_parent = ('11' * 20).encode()
+    commit_id = build_commit(store, tree_id, [missing_parent], 'msg', b'Tester <t@example.com>')
+    commit = store[commit_id]
+
+    assert commit.tree == tree_id
+    assert commit.parents == [missing_parent]      # 缺父允许：服务端持有
+    assert commit.author == b'Tester <t@example.com>'
+    assert commit.committer == commit.author
+    assert commit.message == b'msg'
+    assert commit.encoding == b'UTF-8'
+    # spike 结论 4：时区必须是 int 秒偏移
+    assert isinstance(commit.author_timezone, int)
+    assert commit.author_timezone == 0
+
+
+def test_collect_local_objects_truncates_missing_parent():
+    store = MemoryRepo().object_store
+    parent_id = build_commit(store, build_tree(store, (('p.txt', b'p', 0o100644),)),
+                             [], 'parent', b'T <t@e>')
+    missing = ('22' * 20).encode()  # 缺失父：40 字节 hex，对象本体服务端持有
+    child_id = build_commit(store, build_tree(store, (('c.txt', b'c', 0o100644),)),
+                            [parent_id, missing], 'child', b'T <t@e>')
+
+    objects = collect_local_objects(store, child_id)
+    # 本地持有的：child、两个树、blob x2、parent（本地存在才下钻）
+    assert parent_id in objects
+    assert child_id in objects
+    # 清单总数 = child + parent + 2 trees + 2 blobs
+    assert len(objects) == 6
+    # 缺失父对象不在清单中：不会触发 porcelain 的 KeyError 路径
+    assert missing not in objects
+    assert all(oid in store for oid in objects)
+
+
+def test_build_commit_parent_must_be_hex_not_raw_binary():
+    """C14 线上事故回归：parent 误传 bytes.fromhex() 的 20 字节原始 SHA 时，
+    dulwich 会把二进制原样写进 pack 的 parent 行（序列化是 b"parent " + p），
+    服务端 receive-pack 的 fsck/connectivity 检查报 missing necessary objects。
+    build_commit 必须在入口拦截这种编程错误。
+    """
+    store = MemoryRepo().object_store
+    tree_id = build_tree(store, (("a.txt", b"a", 0o100644),))
+    raw_parent = bytes.fromhex("11" * 20)
+    with pytest.raises(ValueError, match="40 字节"):
+        build_commit(store, tree_id, [raw_parent], "msg", b"T <t@e>")
+
+
+def test_build_commit_serializes_parent_line_as_ascii_hex():
+    """序列化回归：无论传入 str 还是 bytes，pack 里的 parent 行必须是
+    40 字符 ASCII hex（git 对象格式硬性要求），不允许出现非 ASCII 字节。
+    """
+    store = MemoryRepo().object_store
+    tree_id = build_tree(store, (("a.txt", b"a", 0o100644),))
+    parent_hex = "ab" * 20
+    via_str = build_commit(store, tree_id, [parent_hex], "m1", b"T <t@e>")
+    via_bytes = build_commit(store, tree_id, [parent_hex.encode()], "m2", b"T <t@e>")
+    for commit_id in (via_str, via_bytes):
+        commit = store[commit_id]
+        raw_lines = commit.as_raw_string().split(b"\n")
+        parent_lines = [ln for ln in raw_lines if ln.startswith(b"parent ")]
+        assert parent_lines == [b"parent " + parent_hex.encode()]
+        # 整行必须是可打印 ASCII（二进制乱码会直接失败）
+        assert all(32 <= byte <= 126 for line in raw_lines for byte in line)
+
+
+# ---------------------------------------------------------------------------
+# .gitattributes 三策略
+# ---------------------------------------------------------------------------
+
+
+def test_render_gitattributes_line_format():
+    content = _render_gitattributes(('*.bin', 'saved_model/**/*'))
+    assert content == b'*.bin filter=lfs diff=lfs merge=lfs -text\n' \
+                      b'saved_model/**/* filter=lfs diff=lfs merge=lfs -text\n'
+
+
+def test_merge_auto_injects_and_overrides():
+    request = _request(files=(
+        TreeFile('.gitattributes', b'custom line\n'),
+        TreeFile('data/a.json', b'{}'),
+    ))
+    entries = _merge_gitattributes(request, ('*.bin',))
+    names = [path for path, _c, _m in entries]
+    # 调用方自带的 .gitattributes 被 AUTO 生成内容覆盖（仅保留一份）
+    assert names.count('.gitattributes') == 1
+    ga = dict((p, c) for p, c, _m in entries)['.gitattributes']
+    assert ga == _render_gitattributes(('*.bin',))
+
+
+def test_merge_custom_overrides_and_none_keeps():
+    files = (TreeFile('.gitattributes', b'caller line\n'), TreeFile('a.txt', b'a'))
+    custom = _merge_gitattributes(
+        _request(files=files, policy=GitattributesPolicy.CUSTOM,
+                 gitattributes_content=b'my rules\n'),
+        ('*.bin',),
+    )
+    assert dict((p, c) for p, c, _m in custom)['.gitattributes'] == b'my rules\n'
+
+    kept = _merge_gitattributes(_request(files=files, policy=GitattributesPolicy.NONE), ('*.bin',))
+    assert dict((p, c) for p, c, _m in kept)['.gitattributes'] == b'caller line\n'
+
+    no_ga = _merge_gitattributes(_request(policy=GitattributesPolicy.NONE), ('*.bin',))
+    assert '.gitattributes' not in [p for p, _c, _m in no_ga]
+
+
+def test_auto_policy_end_to_end_in_tree():
+    """AUTO 策略真实走完 commit()：显式清单包含新提交与 .gitattributes blob。"""
+    transport = FakeTransport(result=_ok_result(), advertised={REF: None})
+    committer = _committer(_snapshot_new(), transport)
+    committer.commit(_request(files=(TreeFile('data/a.json', b'{}'),)))
+
+    # 清单构成：commit + 根 tree + data 子 tree + 2 个 blob（a.json 与 .gitattributes）
+    assert len(transport.produced_shas) == 5
+    _path, update_refs, _gen = transport.pack_calls[0]
+    new_sha = update_refs({REF: None})[REF]
+    # update_refs 返回 40 字节 hex；produced_shas 是 pack 生成器的 20 字节原始 sha
+    hex_sha = new_sha.decode() if isinstance(new_sha, bytes) else new_sha
+    assert bytes.fromhex(hex_sha) in transport.produced_shas
+
+
+# ---------------------------------------------------------------------------
+# 输入校验
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('repo', ['', 'noseparator', 'a/b/c', ' a/b', 'a//b'])
+def test_invalid_repo_rejected(repo):
+    with pytest.raises(ValueError):
+        _committer(_snapshot_new(), FakeTransport()).commit(_request(repo=repo))
+
+
+@pytest.mark.parametrize('branch', ['', '-bad', 'refs/heads/x', 'a..b', 'a b', 'x.lock'])
+def test_invalid_branch_rejected(branch):
+    with pytest.raises(ValueError):
+        _committer(_snapshot_new(), FakeTransport()).commit(_request(branch=branch))
+
+
+def test_custom_policy_requires_content():
+    with pytest.raises(ValueError):
+        _committer(_snapshot_new(), FakeTransport()).commit(
+            _request(policy=GitattributesPolicy.CUSTOM, gitattributes_content=None)
+        )
+
+
+@pytest.mark.parametrize('path', ['../x', 'a/../b', '.git/config', 'a/.git/x', 'x\\y', 'a//b'])
+def test_invalid_file_path_rejected(path):
+    files = (TreeFile(path, b'x'),)
+    with pytest.raises(ValueError):
+        _committer(_snapshot_new(), FakeTransport()).commit(_request(files=files))
+
+
+def test_duplicate_path_rejected():
+    files = (TreeFile('a.txt', b'1'), TreeFile('a.txt', b'2'))
+    with pytest.raises(ValueError):
+        _committer(_snapshot_new(), FakeTransport()).commit(_request(files=files))
+
+
+def test_invalid_mode_rejected():
+    files = (TreeFile('a.txt', b'1', mode=0o100600),)
+    with pytest.raises(ValueError):
+        _committer(_snapshot_new(), FakeTransport()).commit(_request(files=files))
+
+
+@pytest.mark.parametrize('author', [('bad\nname', 'a@b.c'), ('ok', 'bad<email>'), ('', 'a@b.c')])
+def test_invalid_author_rejected(author):
+    with pytest.raises(ValueError):
+        _committer(_snapshot_new(), FakeTransport()).commit(
+            _request(author_name=author[0], author_email=author[1])
+        )
+
+
+def test_unresolved_config_rejected():
+    with pytest.raises(ValueError):
+        DulwichCommitter(HubConfig())
+
+
+# ---------------------------------------------------------------------------
+# REST 快照（pytest-httpserver 本地服务，不经外网）
+# ---------------------------------------------------------------------------
+
+
+def _rest_api(server) -> _RestRepoApi:
+    return _RestRepoApi(_config(base_url=f'http://127.0.0.1:{server.port}'))
+
+
+def test_rest_snapshot_full(threaded_server):
+    server = threaded_server
+    server.expect_request('/api/v1/repos/fyjuser/fyj-test').respond_with_json(
+        {'default_branch': 'main', 'empty': False})
+    server.expect_request('/api/v1/repos/fyjuser/fyj-test/branches/main').respond_with_json(
+        {'commit': {'id': MAIN_HEAD}})
+    server.expect_request('/api/v1/repos/fyjuser/fyj-test/branches/dataset-v1').respond_with_json(
+        {'commit': {'id': OLD_HEAD}})
+
+    snapshot = _rest_api(server).snapshot('fyjuser/fyj-test', 'dataset-v1')
+    assert snapshot == RepoSnapshot(default_branch='main', base_commit=MAIN_HEAD,
+                                    target_exists=True, target_head=OLD_HEAD)
+
+
+def test_rest_snapshot_new_branch(threaded_server):
+    server = threaded_server
+    server.expect_request('/api/v1/repos/fyjuser/fyj-test').respond_with_json(
+        {'default_branch': 'main', 'empty': False})
+    server.expect_request('/api/v1/repos/fyjuser/fyj-test/branches/main').respond_with_json(
+        {'commit': {'id': MAIN_HEAD}})
+    server.expect_request('/api/v1/repos/fyjuser/fyj-test/branches/dataset-v1').respond_with_json(
+        {}, status=404)
+
+    snapshot = _rest_api(server).snapshot('fyjuser/fyj-test', 'dataset-v1')
+    assert snapshot.target_exists is False
+    assert snapshot.target_head is None
+
+
+def test_rest_snapshot_empty_repo(threaded_server):
+    server = threaded_server
+    server.expect_request('/api/v1/repos/fyjuser/fyj-test').respond_with_json(
+        {'default_branch': 'main', 'empty': True})
+    with pytest.raises(GiteaDefaultBranchUnavailable):
+        _rest_api(server).snapshot('fyjuser/fyj-test', 'dataset-v1')
+
+
+@pytest.mark.parametrize(
+    'status, expected',
+    [
+        (401, GiteaAuthenticationError),
+        (403, GiteaPermissionDenied),
+        (404, DatasetRepositoryNotFound),
+    ],
+)
+def test_rest_repo_error_mapping(threaded_server, status, expected):
+    server = threaded_server
+    server.expect_request('/api/v1/repos/fyjuser/fyj-test').respond_with_json({}, status=status)
+    with pytest.raises(expected):
+        _rest_api(server).snapshot('fyjuser/fyj-test', 'dataset-v1')
+
+
+def test_rest_snapshot_invalid_json(threaded_server):
+    server = threaded_server
+    server.expect_request('/api/v1/repos/fyjuser/fyj-test').respond_with_data('not json', status=200)
+    with pytest.raises(GiteaInvalidResponse):
+        _rest_api(server).snapshot('fyjuser/fyj-test', 'dataset-v1')
+
+    server.clear()
+    server.expect_request('/api/v1/repos/fyjuser/fyj-test').respond_with_json(['not', 'dict'])
+    with pytest.raises(GiteaInvalidResponse):
+        _rest_api(server).snapshot('fyjuser/fyj-test', 'dataset-v1')
+
+
+def test_rest_snapshot_bad_commit_shape(threaded_server):
+    server = threaded_server
+    server.expect_request('/api/v1/repos/fyjuser/fyj-test').respond_with_json(
+        {'default_branch': 'main', 'empty': False})
+    server.expect_request('/api/v1/repos/fyjuser/fyj-test/branches/main').respond_with_json(
+        {'commit': {'id': 'not-a-sha'}})
+    with pytest.raises(GiteaInvalidResponse):
+        _rest_api(server).snapshot('fyjuser/fyj-test', 'dataset-v1')
+

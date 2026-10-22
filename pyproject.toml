@@ -28,6 +28,7 @@ packages = ["src/inmind_hub"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+markers = ["e2e: 真实 Gitea 环境集成测试（需 env 注入凭证，默认 CI 不运行）"]
 testpaths = ["tests"]
 addopts = "--basetemp=.pytest-tmp"
 

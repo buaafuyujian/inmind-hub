@@ -1,0 +1,119 @@
+"""提交器契约：请求/结果/仓库快照/协议定义（C14）。
+
+提交器负责 git 层的最后一步：把调用方准备好的小文件（普通文本、LFS
+pointer、.gitattributes）写成一棵新提交树，基于默认分支当前头提交生成
+新提交，整体覆盖目标分支（不存在则新建、存在则强制覆盖），不保留目标
+分支旧历史。
+
+设计决策（对应 docs/08 与 C13 spike 结论）：
+
+- **无 git 二进制**：实现走 dulwich 纯 Python git 协议（方案 A），pack
+  发送用底层 ``client.send_pack`` + 显式对象清单（spike A2c 路线），
+  绕过 ``porcelain.push`` —— 后者在"本地缺失父对象"场景必然 KeyError；
+- **父提交 = 默认分支头 SHA**：只经 REST 读 SHA，不 fetch 任何 git 对象；
+  新提交在本地临时仓库构造后即推，缺失的父对象由服务端持有；
+- **candidate_commit 契约**：网络异常导致推送结果未知时抛
+  ``InmindExportResultUnknown(candidate_commit=<新提交 SHA>)``，
+  调用方凭该 SHA 向服务端核对提交是否实际落地；
+- **.gitattributes 三策略**（调用方按参数显式选择）：
+  ``AUTO``   提交器按 config 的内置 LFS pattern 模板生成；
+  ``CUSTOM`` 使用调用方给定的内容（``gitattributes_content``）；
+  ``NONE``   不注入，调用方 files 里自带则原样保留；
+  AUTO / CUSTOM 模式下提交器生成的 .gitattributes 覆盖 files 中的同名条目
+  （根 .gitattributes 是 SDK 托管的 LFS 声明，不允许被调用方内容悄悄替换）；
+- 提交器是**同步实现**（dulwich 传输同步阻塞）；异步编排由调用方
+  （C16 门面）以 ``asyncio.to_thread`` 包装，这里不内置异步变体。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+from typing import Protocol
+
+
+class GitattributesPolicy(Enum):
+    """根 .gitattributes 的生成策略（调用方显式选择，无隐式魔法）。"""
+
+    AUTO = 'auto'      # 按 HubConfig 的内置 LFS pattern 模板生成
+    CUSTOM = 'custom'  # 使用 CommitRequest.gitattributes_content
+    NONE = 'none'      # 不注入；files 自带 .gitattributes 则原样保留
+
+
+@dataclass(frozen=True)
+class TreeFile:
+    """待写入提交树的一个文件。
+
+    path 为仓库相对路径；content 为完整文件内容（LFS 实体对应的 pointer
+    文本由调用方用 ``lfs.build_pointer`` 生成）；mode 只允许常规文件
+    0o100644 与可执行文件 0o100755（git 树条目的两种 blob 模式位）。
+    """
+
+    path: str
+    content: bytes
+    mode: int = 0o100644
+
+
+@dataclass(frozen=True)
+class CommitRequest:
+    """一次提交的全部输入。
+
+    repo 为 owner/repo；branch 为目标分支（不允许是仓库默认分支——
+    覆盖默认分支会被 ``InmindDefaultBranchOverwriteForbidden`` 拦截）；
+    files 是整棵树的**完整内容**（语义为整体覆盖：不合并、不保留目标
+    分支旧文件，旧历史也不保留）；message / author_name / author_email
+    原样写入提交对象。
+    """
+
+    repo: str
+    branch: str
+    files: tuple[TreeFile, ...]
+    message: str
+    author_name: str
+    author_email: str
+    policy: GitattributesPolicy = GitattributesPolicy.AUTO
+    gitattributes_content: bytes | None = None  # 仅 policy=CUSTOM 时读取
+
+
+@dataclass(frozen=True)
+class CommitOutcome:
+    """commit() 成功后的汇总。
+
+    commit_sha 是新提交 SHA，也是 candidate_commit 契约的同值；
+    base_commit 是父提交（推送前一刻的默认分支头）；
+    created 为 True 表示目标分支原本不存在、本次新建。
+    """
+
+    commit_sha: str
+    base_commit: str
+    created: bool
+
+
+@dataclass(frozen=True)
+class RepoSnapshot:
+    """推送前从服务端读取的仓库状态快照（推送 CAS 校验的基准）。"""
+
+    default_branch: str      # 仓库默认分支名
+    base_commit: str         # 默认分支头 SHA（新提交的父提交）
+    target_exists: bool      # 目标分支是否已存在
+    target_head: str | None  # 目标分支头 SHA（不存在时为 None）
+
+
+class RepoApi(Protocol):
+    """读取 RepoSnapshot 的最小接口（默认实现走 Gitea REST）。
+
+    抽象成 Protocol 是为了可测试：单测注入 FakeApi 即可完全离线验证
+    提交器的全部决策路径，不经任何网络。
+    """
+
+    def snapshot(self, repo: str, branch: str) -> RepoSnapshot:
+        """读取仓库快照；仓库为空（无有效提交）时抛 GiteaDefaultBranchUnavailable。"""
+        ...
+
+
+class Committer(Protocol):
+    """提交器协议：整体覆盖目标分支，返回新提交。"""
+
+    def commit(self, request: CommitRequest) -> CommitOutcome:
+        """执行一次提交；推送结果未知时抛 InmindExportResultUnknown。"""
+        ...

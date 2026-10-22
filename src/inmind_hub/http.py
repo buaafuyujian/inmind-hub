@@ -63,3 +63,24 @@ def create_async_client(config: HubConfig, *, user_agent: str | None = None) -> 
         follow_redirects=False,
         verify=shared_ssl_context(),
     )
+def create_sync_client(config: HubConfig, *, user_agent: str | None = None) -> httpx.Client:
+    """按 HubConfig 创建同步 Client（与 create_async_client 同一组约定）。
+
+    供同步组件使用（提交器的 REST 快照等）；调用方负责用 with 或 close() 关闭。
+    """
+    if config.connect_timeout is None or config.read_timeout is None:
+        raise ValueError('config 需先 resolve() 再创建客户端')
+    timeout = httpx.Timeout(
+        connect=config.connect_timeout,
+        read=config.read_timeout,
+        write=config.read_timeout,
+        pool=config.connect_timeout,
+    )
+    headers = {'User-Agent': user_agent or DEFAULT_USER_AGENT}
+    return httpx.Client(
+        timeout=timeout,
+        headers=headers,
+        trust_env=False,
+        follow_redirects=False,
+        verify=shared_ssl_context(),
+    )
