@@ -18,6 +18,8 @@
 
 以 Hugging Face Hub 模型仓库默认 .gitattributes 模板为基线，对照 ModelScope 默认 LFS 列表取并集，形成 SDK 内置模板；HubConfig 允许追加自定义 pattern。实现 M0 时把最终清单列入代码评审，沿用现有"路径模式、不按后缀简化"的语义。
 
+阈值兜底声明（任务 A）：未命中任何 pattern 但因大小 >= lfs_threshold 被判 LFS 的文件，上传编排会为每个路径生成根锚定字面模式（`/` 前缀 + glob 元字符反斜杠转义 + C 风格引号包裹，`config.literal_lfs_pattern`），随 CommitRequest.extra_lfs_patterns 交给提交器追加进 AUTO 策略渲染的根 .gitattributes。这保证"判定为 LFS"与"声明为 LFS"始终一致，git clone 不会拉到 pointer 文本。
+
 ## M2 新增：并发 PUT
 
 - Batch 分组保持 50；组内 PUT 用 asyncio.Semaphore 并发（默认 4，可用 INMIND_HUB_MAX_WORKERS 调整）。

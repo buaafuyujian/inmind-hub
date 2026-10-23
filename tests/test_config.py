@@ -10,6 +10,7 @@ from inmind_hub.config import (
     DEFAULT_LFS_USER_AGENT,
     HubConfig,
     is_lfs_path,
+    literal_lfs_pattern,
     matches_pattern,
 )
 
@@ -155,6 +156,18 @@ class TestPatternMatching:
         assert matches_pattern('weird[1]/f.bin', '/weird\\[1\\]/f\\.bin')
         assert not matches_pattern('weirdX1/f.bin', '/weird\\[1\\]/f\\.bin')
 
+    def test_quoted_pattern_unquoted_before_match(self):
+        # C 风格双引号是 git 对含空白 pattern 的规定写法：先反转义再匹配
+        assert matches_pattern('my dir/f.bin', '"/my dir/f.bin"')
+        assert not matches_pattern('other/f.bin', '"/my dir/f.bin"')
+        # 引号未闭合/不完整时按字面字符处理（确定性，不抛异常）
+        assert not matches_pattern('a.bin', '"broken/a.bin')
+
+    def test_quoted_pattern_with_anchor_inside(self):
+        # 引号在锚定符之外：解析顺序是先剥引号再判 '/'
+        assert matches_pattern('data/x.bin', '"/data/*.bin"')
+        assert not matches_pattern('other/data/x.bin', '"/data/*.bin"')
+
     def test_backslash_path_normalized(self):
         assert matches_pattern('a\\b\\c.bin', '*.bin')
 
@@ -181,3 +194,37 @@ class TestPatternMatching:
         env = {'INMIND_HUB_TOKEN': '   '}
         cfg = HubConfig().resolve(env=env)
         assert cfg.token is None
+
+
+class TestLiteralLfsPattern:
+    """阈值兜底字面模式：生成（config.literal_lfs_pattern）与匹配往返一致。
+
+    同一字符串有两个消费者：自家匹配器（matches_pattern）与真实 git
+    （clone 时解析 .gitattributes），往返一致是本特性的核心断言。
+    """
+
+    @pytest.mark.parametrize(
+        'path',
+        [
+            'raw/big.dat',                    # 普通路径
+            'my dir/f[1]*?.bin',              # 空白 + 全部 glob 元字符
+            'weird#name"q".dat',              # '#' 与双引号
+            'a\tb.dat',                       # 制表符
+            'deep/nested/dir/big.file',       # 深层路径锚定
+        ],
+    )
+    def test_round_trip(self, path):
+        literal = literal_lfs_pattern(path)
+        assert literal.startswith('"/') and literal.endswith('"')  # 恒引号包裹（LS 同款）
+        assert matches_pattern(path, literal)
+
+    def test_no_cross_path_false_positive(self):
+        literal = literal_lfs_pattern('raw/big.dat')
+        assert not matches_pattern('other/big.dat', literal)   # 锚定根目录
+        assert not matches_pattern('raw/bigXdat', literal)     # 字面匹配，不含通配
+
+    def test_metachars_are_literal_not_glob(self):
+        # f[1]*.dat 的 pattern 不得命中 f[1]X.dat 以外的相似名
+        literal = literal_lfs_pattern('raw/f[1].dat')
+        assert not matches_pattern('raw/f1.dat', literal)
+        assert matches_pattern('raw/f[1].dat', literal)

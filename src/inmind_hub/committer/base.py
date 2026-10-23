@@ -63,6 +63,13 @@ class CommitRequest:
     files 是整棵树的**完整内容**（语义为整体覆盖：不合并、不保留目标
     分支旧文件，旧历史也不保留）；message / author_name / author_email
     原样写入提交对象。
+
+    extra_lfs_patterns 是阈值兜底的产物：编排层把"大小达到 lfs_threshold
+    但未命中任何内置/自定义 pattern"的文件转成根锚定字面模式（
+    ``config.literal_lfs_pattern``）放在这里；AUTO 策略渲染 .gitattributes
+    时追加在内置模板之后，保证"判定为 LFS"与"声明为 LFS"一致——否则
+    pointer 进了树而 .gitattributes 没有声明，git clone 会拉到 pointer
+    文本本身。CUSTOM / NONE 策略下声明完全由调用方负责，该字段被忽略。
     """
 
     repo: str
@@ -73,6 +80,7 @@ class CommitRequest:
     author_email: str
     policy: GitattributesPolicy = GitattributesPolicy.AUTO
     gitattributes_content: bytes | None = None  # 仅 policy=CUSTOM 时读取
+    extra_lfs_patterns: tuple[str, ...] = ()    # 仅 policy=AUTO 时追加渲染
 
 
 @dataclass(frozen=True)

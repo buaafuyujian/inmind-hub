@@ -3,8 +3,10 @@
 ``upload_files()`` 把三个已就位的模块串成一次完整发布：
 
 1. 扫描：本地文件清单 → UploadArtifact（流式算 SHA-256；按内置 LFS
-   pattern 或超过 lfs_threshold 判定实体走 LFS，判定只依据路径与大小，
-   与 .gitattributes 声明无关——AUTO 策略下两者天然一致）；
+   pattern 或超过 lfs_threshold 判定实体走 LFS）；阈值兜底命中的文件
+   额外生成根锚定字面模式（``_threshold_literal_patterns``），随
+   CommitRequest.extra_lfs_patterns 交给提交器追加进 AUTO 渲染的
+   .gitattributes——保证"判定为 LFS"与"声明为 LFS"始终一致；
 2. 实体：``core.LfsUploader.upload()`` 去重 + 并发/重试上传全部 LFS
    实体（服务端已有对象零流量跳过）；
 3. 建树：LFS 实体写 pointer 文本（``lfs.build_pointer``，零字节即空
@@ -45,7 +47,7 @@ from ..committer.base import (
     GitattributesPolicy,
     TreeFile,
 )
-from ..config import DEFAULT_LFS_THRESHOLD, HubConfig, is_lfs_path
+from ..config import DEFAULT_LFS_THRESHOLD, HubConfig, is_lfs_path, literal_lfs_pattern, matches_pattern
 from ..errors import GiteaBaseBranchChanged, InmindExportResultUnknown, InmindHubError
 from ..http import create_async_client
 from ..lfs import build_pointer
@@ -113,6 +115,10 @@ async def upload_files(
     threshold = config.lfs_threshold if config.lfs_threshold is not None else DEFAULT_LFS_THRESHOLD
     # 扫描在事件循环外执行（本地磁盘 IO），大文件不占事件循环线程。
     artifacts = [await asyncio.to_thread(_scan_one, path, local, patterns, threshold) for path, local in pairs]
+    # 阈值兜底：未命中任何 pattern 却因大小被判 LFS 的文件，必须有对应的
+    # .gitattributes 声明行，否则 pointer 进树而声明缺失，git clone 会拉到
+    # pointer 文本本身（AUTO 策略下由提交器追加渲染这些字面模式）。
+    extra_patterns = _threshold_literal_patterns(artifacts, patterns)
 
     async with LfsUploader(config, repo, branch, progress=progress) as uploader:
         transfer = await uploader.upload(artifacts)
@@ -127,6 +133,7 @@ async def upload_files(
         author_email=author_email,
         policy=policy,
         gitattributes_content=gitattributes_content,
+        extra_lfs_patterns=extra_patterns,
     )
     if committer is None:
         # 延迟导入：模块级导入 DulwichCommitter 会与 committer 包形成循环
@@ -198,6 +205,25 @@ def _scan_one(path: str, local: Path, patterns: tuple[str, ...], threshold: int)
         sha256=digest.hexdigest(),
         lfs=lfs,
     )
+
+
+def _threshold_literal_patterns(
+    artifacts: list[UploadArtifact], patterns: tuple[str, ...]
+) -> tuple[str, ...]:
+    """为"阈值命中但未命中任何 pattern"的 LFS 文件生成根锚定字面模式。
+
+    零字节文件不判 LFS（_scan_one 已保证 lfs=True 时 size>0），这里无需再判。
+    生成的字面模式逐条过自家匹配器自校验：转义/引号语义一旦与匹配器脱节，
+    说明是编程错误，立刻暴露而不是把不一致的 .gitattributes 推上去。
+    """
+    extras: list[str] = []
+    for item in artifacts:
+        if item.lfs and not is_lfs_path(item.path, patterns):
+            literal = literal_lfs_pattern(item.path)
+            if not matches_pattern(item.path, literal):
+                raise InmindHubError(f'LFS 字面模式自校验失败: {item.path!r}')
+            extras.append(literal)
+    return tuple(extras)
 
 
 def _build_tree_file(item: UploadArtifact) -> TreeFile:

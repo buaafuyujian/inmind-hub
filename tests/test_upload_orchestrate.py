@@ -24,7 +24,7 @@ from pytest_httpserver import HTTPServer
 from werkzeug import Request, Response
 
 from inmind_hub.committer.base import CommitOutcome, CommitRequest
-from inmind_hub.config import HubConfig
+from inmind_hub.config import HubConfig, is_lfs_path, literal_lfs_pattern
 from inmind_hub.errors import (
     GiteaBaseBranchChanged,
     GiteaPushRejected,
@@ -314,7 +314,11 @@ async def test_tree_building_pointer_raw_zero_and_threshold(httpserver, object_s
     note = write(tmp_path, 'doc/note.txt', b'plain')           # 普通文件（5B < 阈值 12）→ 原文
     zero = write(tmp_path, 'img/zero.png', b'')                # 零字节 → 空文件、无实体
     big = write(tmp_path, 'raw/big.dat', b'0123456789' * 2)    # 20B >= 阈值 12 → 强制 LFS
-    files = {'img/a.png': png, 'doc/note.txt': note, 'img/zero.png': zero, 'raw/big.dat': big}
+    meta = write(tmp_path, 'raw/f[1].dat', b'META' * 5)        # 20B 同上，文件名含 glob 元字符
+    files = {
+        'img/a.png': png, 'doc/note.txt': note, 'img/zero.png': zero,
+        'raw/big.dat': big, 'raw/f[1].dat': meta,
+    }
     counter = serve_lfs(httpserver, object_server)
 
     committer = FakeCommitter([CommitOutcome(commit_sha=CANDIDATE, base_commit=BASE, created=True)])
@@ -325,10 +329,10 @@ async def test_tree_building_pointer_raw_zero_and_threshold(httpserver, object_s
         probe=FakeProbe(landed=False),
     )
 
-    # 实体侧：png + big 两个实体各传一次（zero 不传），共 2 次 PUT。
-    assert outcome.uploaded == 2
-    assert outcome.bytes_sent == len(b'PNG-DATA') + 20
-    assert counter['put'] == 2
+    # 实体侧：png + big + meta 三个实体各传一次（zero 不传），共 3 次 PUT。
+    assert outcome.uploaded == 3
+    assert outcome.bytes_sent == len(b'PNG-DATA') + 20 + 20
+    assert counter['put'] == 3
 
     # 树侧：逐路径校验内容。
     tree = {tf.path: tf.content for tf in committer.requests[0].files}
@@ -336,6 +340,21 @@ async def test_tree_building_pointer_raw_zero_and_threshold(httpserver, object_s
     assert tree['doc/note.txt'] == b'plain'
     assert tree['img/zero.png'] == b''
     assert tree['raw/big.dat'] == build_pointer(hashlib.sha256(b'0123456789' * 2).hexdigest(), 20)
+    assert tree['raw/f[1].dat'] == build_pointer(hashlib.sha256(b'META' * 5).hexdigest(), 20)
+
+    # 阈值兜底声明：big/meta 均未命中任何内置 pattern，必须随 CommitRequest
+    # 携带根锚定字面模式（AUTO 策略下由提交器追加进 .gitattributes）。
+    # 顺序与扫描顺序一致；元字符文件名验证转义 + 引号包裹链路。
+    extras = committer.requests[0].extra_lfs_patterns
+    assert extras[0] == '"/raw/big.dat"'
+    assert extras[1] == literal_lfs_pattern('raw/f[1].dat')
+    # 钉死转义形态：glob 元字符反斜杠转义后经 JSON 转义，反斜杠在值中成双。
+    assert extras[1] == '"/raw/f\\\\[1\\\\].dat"'
+    # 自校验同款：字面模式必须能回匹配原路径（与编排层 _threshold_literal_patterns 一致）。
+    assert is_lfs_path('raw/big.dat', extras)
+    assert is_lfs_path('raw/f[1].dat', extras)
+    # 锚定语义：其他目录的同名文件不被误伤。
+    assert not is_lfs_path('other/big.dat', extras)
 
 
 async def test_same_content_two_paths_uploads_entity_once(httpserver, object_server, tmp_path):

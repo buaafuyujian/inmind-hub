@@ -392,6 +392,38 @@ def test_merge_auto_injects_and_overrides():
     assert ga == _render_gitattributes(('*.bin',))
 
 
+def test_merge_auto_appends_extra_patterns():
+    """阈值兜底字面模式追加在内置模板之后；与模板重复时去重保序。"""
+    request = _request(extra_lfs_patterns=('"/raw/big.dat"', '*.bin'))
+    entries = _merge_gitattributes(request, ('*.bin',))
+    ga = dict((p, c) for p, c, _m in entries)['.gitattributes']
+    # '*.bin' 与 extras 重复 → 只出现一次；字面模式追加在后
+    assert ga == _render_gitattributes(('*.bin', '"/raw/big.dat"'))
+
+
+def test_extra_patterns_ignored_under_custom_and_none():
+    """CUSTOM / NONE 策略下声明由调用方全权负责，extra_lfs_patterns 被忽略。"""
+    custom = _merge_gitattributes(
+        _request(
+            policy=GitattributesPolicy.CUSTOM,
+            gitattributes_content=b'mine\n',
+            extra_lfs_patterns=('"/raw/big.dat"',),
+        ),
+        ('*.bin',),
+    )
+    assert dict((p, c) for p, c, _m in custom)['.gitattributes'] == b'mine\n'
+
+    kept = _merge_gitattributes(
+        _request(
+            files=(TreeFile('.gitattributes', b'caller\n'),),
+            policy=GitattributesPolicy.NONE,
+            extra_lfs_patterns=('"/raw/big.dat"',),
+        ),
+        ('*.bin',),
+    )
+    assert dict((p, c) for p, c, _m in kept)['.gitattributes'] == b'caller\n'
+
+
 def test_merge_custom_overrides_and_none_keeps():
     files = (TreeFile('.gitattributes', b'caller line\n'), TreeFile('a.txt', b'a'))
     custom = _merge_gitattributes(

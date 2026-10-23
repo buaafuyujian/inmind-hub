@@ -126,11 +126,16 @@ def _merge_gitattributes(request: CommitRequest, patterns: tuple[str, ...]) -> t
 
     AUTO / CUSTOM 模式下提交器生成的条目覆盖 files 中的同名条目；
     NONE 模式完全不注入，files 自带则原样保留。
+
+    AUTO 渲染 = 内置/自定义模板 + request.extra_lfs_patterns（阈值兜底
+    字面模式，去重保序追加在后）——后者保证"判定为 LFS 的文件"在
+    .gitattributes 里必有声明行，与编排层的 LFS 判定保持一致。
     """
     entries: list[TreeEntry] = [(item.path, item.content, item.mode) for item in request.files]
     if request.policy is GitattributesPolicy.AUTO:
         entries = [entry for entry in entries if entry[0] != '.gitattributes']
-        entries.append(('.gitattributes', _render_gitattributes(patterns), 0o100644))
+        merged = tuple(dict.fromkeys((*patterns, *request.extra_lfs_patterns)))
+        entries.append(('.gitattributes', _render_gitattributes(merged), 0o100644))
     elif request.policy is GitattributesPolicy.CUSTOM:
         entries = [entry for entry in entries if entry[0] != '.gitattributes']
         # 校验已保证 CUSTOM 时 content 非 None；这里防御空白内容按空文件写入
