@@ -12,7 +12,7 @@ from urllib.parse import quote
 import pytest
 from werkzeug import Request, Response
 
-from inmind_hub.config import HubConfig
+from inmind_hub.config import DEFAULT_RAW_USER_AGENT, HubConfig
 from inmind_hub.errors import (
     DatasetRepositoryNotFound,
     GiteaAuthenticationError,
@@ -30,8 +30,8 @@ REPO = 'owner/repo'
 API = '/api/v1/repos/owner/repo'
 
 
-def make_config(httpserver, token='secret-token'):
-    return HubConfig(base_url=httpserver.url_for('/'), token=token).resolve(env={})
+def make_config(httpserver, token='secret-token', **kwargs):
+    return HubConfig(base_url=httpserver.url_for('/'), token=token, **kwargs).resolve(env={})
 
 
 def branch_row(name, sha=SHA):
@@ -344,14 +344,23 @@ def test_file_download_url_assembly(httpserver):
     url, headers = provider.file_download_url(REPO, SHA, '数据/样 本#1.bin')
     expected_path = f'{API}/raw/{quote("数据/样 本#1.bin", safe="/")}?ref={SHA}'
     assert url == httpserver.url_for(expected_path)
-    assert headers == {'Authorization': 'token tk-9'}
+    # raw 下载头：凭证 + raw_user_agent（网关按 UA 分流，默认 git/ 前缀）。
+    assert headers == {'Authorization': 'token tk-9', 'User-Agent': DEFAULT_RAW_USER_AGENT}
     # 地址恒在配置的 base_url 之下（同源），凭证发送策略由 downloader 决定。
 
 
 def test_file_download_url_anonymous(httpserver):
     provider = GiteaProvider(make_config(httpserver, token=None))
     _, headers = provider.file_download_url(REPO, SHA, 'a.txt')
-    assert headers == {}
+    # 匿名访问不携带凭证，但 UA 始终携带（网关分流与是否认证无关）。
+    assert headers == {'User-Agent': DEFAULT_RAW_USER_AGENT}
+
+
+def test_file_download_url_custom_user_agent(httpserver):
+    # raw_user_agent 配置化：网关策略变化时无需改代码。
+    provider = GiteaProvider(make_config(httpserver, raw_user_agent='git/9.9.9 (custom)'))
+    _, headers = provider.file_download_url(REPO, SHA, 'a.txt')
+    assert headers['User-Agent'] == 'git/9.9.9 (custom)'
 
 
 def test_file_download_url_validates_arguments(httpserver):

@@ -72,6 +72,9 @@ DEFAULT_LFS_PATTERNS: tuple[str, ...] = (
 )
 
 DEFAULT_LFS_USER_AGENT = 'git-lfs/3.7.0 (inmind-hub basic transfer)'
+# raw 文件下载经 InMind 网关时按 UA 分流（与 LFS 的 S3 同款网关行为）：
+# 伪装成 git 客户端才能被路由到正确的后端，默认保留 git/ 前缀。
+DEFAULT_RAW_USER_AGENT = 'git/2.40.0 (inmind-hub)'
 DEFAULT_LFS_THRESHOLD = 10 * 1024 * 1024  # 10 MiB，D9 沿用
 
 _DEFAULTS: dict[str, object] = {
@@ -85,6 +88,7 @@ _DEFAULTS: dict[str, object] = {
     'lfs_batch_size': 50,
     'lfs_threshold': DEFAULT_LFS_THRESHOLD,
     'lfs_user_agent': DEFAULT_LFS_USER_AGENT,
+    'raw_user_agent': DEFAULT_RAW_USER_AGENT,
     # C18：LFS 实体下载重定向行为配置化（上传 PUT 禁跳是 S1 安全不变量，不开关）
     'lfs_follow_redirects': True,
     'max_redirect_hops': 5,
@@ -109,6 +113,7 @@ _ENV_VARS: dict[str, str] = {
     'lfs_batch_size': 'INMIND_HUB_LFS_BATCH_SIZE',
     'lfs_threshold': 'INMIND_HUB_LFS_THRESHOLD',
     'lfs_user_agent': 'INMIND_HUB_LFS_USER_AGENT',
+    'raw_user_agent': 'INMIND_HUB_RAW_USER_AGENT',
     'lfs_follow_redirects': 'INMIND_HUB_LFS_FOLLOW_REDIRECTS',
     'max_redirect_hops': 'INMIND_HUB_MAX_REDIRECT_HOPS',
 }
@@ -129,6 +134,8 @@ _MIN_VALUES = {
 _MAX_VALUES = {
     'max_redirect_hops': 10,
 }
+# 不允许空白的字符串字段（UA 为空会让网关路由异常，且 httpx 会退化成默认 UA）
+_NONEMPTY_FIELDS = {'lfs_user_agent', 'raw_user_agent'}
 
 
 @dataclass(frozen=True)
@@ -153,6 +160,7 @@ class HubConfig:
     lfs_batch_size: int | None = None
     lfs_threshold: int | None = None
     lfs_user_agent: str | None = None
+    raw_user_agent: str | None = None  # raw 下载请求 UA（网关分流，S3 同款）
     lfs_follow_redirects: bool | None = None  # C18：None=默认跟随
     max_redirect_hops: int | None = None  # C18：None=默认 5 跳
 
@@ -182,7 +190,7 @@ class HubConfig:
                     value = _parse_env(_ENV_VARS[name], raw, name)
             if value is None:
                 value = _DEFAULTS.get(name)
-            if value is not None and name in _MIN_VALUES:
+            if value is not None and (name in _MIN_VALUES or name in _NONEMPTY_FIELDS):
                 _validate(name, value)
             updates[name] = value
         return replace(self, **updates)
@@ -209,14 +217,17 @@ def _parse_env(var: str, raw: str, name: str) -> object:
 
 
 def _validate(name: str, value: object) -> None:
-    minimum = _MIN_VALUES[name]
-    if isinstance(value, (int, float)) and value < minimum:
-        raise ValueError(f'{name} 不能小于 {minimum}，当前值: {value!r}')
-    maximum = _MAX_VALUES.get(name)
-    if maximum is not None and isinstance(value, (int, float)) and value > maximum:
-        raise ValueError(f'{name} 不能大于 {maximum}，当前值: {value!r}')
-    if name == 'lfs_user_agent' and not str(value).strip():
-        raise ValueError('lfs_user_agent 不能为空')
+    # 数值上下界（仅 _MIN_VALUES 登记的字段）
+    if name in _MIN_VALUES:
+        minimum = _MIN_VALUES[name]
+        if isinstance(value, (int, float)) and value < minimum:
+            raise ValueError(f'{name} 不能小于 {minimum}，当前值: {value!r}')
+        maximum = _MAX_VALUES.get(name)
+        if maximum is not None and isinstance(value, (int, float)) and value > maximum:
+            raise ValueError(f'{name} 不能大于 {maximum}，当前值: {value!r}')
+    # 非空白字符串（UA 类字段；空串会让网关路由异常）
+    if name in _NONEMPTY_FIELDS and not str(value).strip():
+        raise ValueError(f'{name} 不能为空')
 
 
 # ---------------------------------------------------------------------------

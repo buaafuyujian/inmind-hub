@@ -81,6 +81,7 @@ inmind_hub/
 | INMIND_HUB_MAX_RETRIES | max_retries | 5 |
 | INMIND_HUB_CHUNK_SIZE | chunk_size | 262144 |
 | INMIND_HUB_LFS_USER_AGENT | lfs_user_agent | git-lfs/3.7.0 (inmind-hub basic transfer) |
+| INMIND_HUB_RAW_USER_AGENT | raw_user_agent | git/2.40.0 (inmind-hub) |
 
 凭证为 base_url / token（username 已移除：Gitea 1.24.3 实测 `Authorization: token` 头在 API、
 LFS batch、LFS 对象传输全链路可用），支持环境变量默认值（INMIND_HUB_BASE_URL / INMIND_HUB_TOKEN），

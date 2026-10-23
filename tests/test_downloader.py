@@ -14,7 +14,7 @@ import pytest
 from pytest_httpserver import HTTPServer
 from werkzeug import Request, Response
 
-from inmind_hub.config import DEFAULT_LFS_USER_AGENT, HubConfig
+from inmind_hub.config import DEFAULT_LFS_USER_AGENT, DEFAULT_RAW_USER_AGENT, HubConfig
 from inmind_hub.downloader import DownloadedFile, Downloader
 from inmind_hub.errors import (
     GiteaAuthenticationError,
@@ -71,11 +71,12 @@ def json_response(payload, status=200, headers=None):
 
 def make_downloader(httpserver, tmp_path, token=TOKEN, progress=None, max_retries=None,
                     backoff_base=None, backoff_cap=None, lfs_follow_redirects=None,
-                    max_redirect_hops=None):
+                    max_redirect_hops=None, raw_user_agent=None):
     cfg = (
         HubConfig(base_url=httpserver.url_for('/'), token=token, chunk_size=7,
                   max_retries=max_retries, backoff_base=backoff_base, backoff_cap=backoff_cap,
-                  lfs_follow_redirects=lfs_follow_redirects, max_redirect_hops=max_redirect_hops)
+                  lfs_follow_redirects=lfs_follow_redirects, max_redirect_hops=max_redirect_hops,
+                  raw_user_agent=raw_user_agent)
         .resolve(env={})
     )
     provider = GiteaProvider(cfg)
@@ -105,6 +106,7 @@ async def test_ordinary_stream_and_fixed_commit(httpserver, tmp_path):
         seen['query'] = request.query_string.decode()
         seen['auth'] = request.headers.get('Authorization')
         seen['encoding'] = request.headers.get('Accept-Encoding')
+        seen['ua'] = request.headers.get('User-Agent')
         # 小 chunk 覆盖跨 chunk 的字节数累计，禁止实现回退到整读。
         return Response(response=DATA, content_type='application/octet-stream')
 
@@ -117,8 +119,24 @@ async def test_ordinary_stream_and_fixed_commit(httpserver, tmp_path):
     assert seen['query'] == f'ref={COMMIT}'
     assert seen['auth'] == f'token {TOKEN}'
     assert seen['encoding'] == 'identity'
+    # raw 下载携带 raw_user_agent（网关按 UA 分流，S3 同款约束）。
+    assert seen['ua'] == DEFAULT_RAW_USER_AGENT
     # .part 已替换，目录里只剩编号产物。
     assert list(tmp_path.iterdir()) == [tmp_path / '0']
+
+
+async def test_raw_request_carries_configured_user_agent(httpserver, tmp_path):
+    # raw_user_agent 配置化全链路：provider 组装 → downloader 发送 → 服务端可见。
+    seen: dict[str, object] = {}
+
+    def handler(request: Request) -> Response:
+        seen['ua'] = request.headers.get('User-Agent')
+        return Response(response=DATA, content_type='application/octet-stream')
+
+    httpserver.expect_oneshot_request(RAW_RE).respond_with_handler(handler)
+    async with make_downloader(httpserver, tmp_path, raw_user_agent='git/9.9.9 (custom)') as d:
+        await d.download([entry('a.json', len(DATA))])
+    assert seen['ua'] == 'git/9.9.9 (custom)'
 
 
 async def test_rest_redirect_is_not_followed(httpserver, tmp_path):

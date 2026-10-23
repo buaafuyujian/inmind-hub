@@ -17,6 +17,7 @@ file_download_url (Provider)
 
 - REST 下载禁止自动跳转；LFS 实体允许重定向但逐跳验证，最多 5 跳，禁止 https→http 降级。
 - 跨源跳转时清空自定义凭证头，只保留 `Accept-Encoding: identity` 与 LFS UA。
+- raw 下载请求携带 `raw_user_agent`（默认 git/ 前缀）：InMind 网关按 UA 分流，与 LFS 的 S3 同款约束。
 - 外部 href 绝不自动附加 token；action 自带 Authorization 优先，同源才回退 Basic。
 - 每个响应结束后清空客户端 Cookie，对象存储 Cookie 不跨文件传播。
 - 超过声明长度立即停止（防无穷响应）。

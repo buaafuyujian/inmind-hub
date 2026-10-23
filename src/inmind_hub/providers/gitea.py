@@ -16,7 +16,7 @@ from urllib.parse import quote
 
 import httpx
 
-from ..config import HubConfig
+from ..config import DEFAULT_RAW_USER_AGENT, HubConfig
 from ..errors import (
     DatasetRepositoryNotFound,
     GiteaAuthenticationError,
@@ -51,6 +51,9 @@ class GiteaProvider:
             raise ValueError('config.base_url 不能为空（需先 resolve()）')
         self._base = config.base_url.rstrip('/')
         self._token = config.token
+        # raw 下载经 InMind 网关按 UA 分流（S3 同款）：伪装 git 客户端。
+        # or 兜底防御未 resolve 的 config（Provider 约定先 resolve，双保险）。
+        self._raw_ua = config.raw_user_agent or DEFAULT_RAW_USER_AGENT
         self._client = create_async_client(config)
 
     async def __aenter__(self) -> GiteaProvider:
@@ -178,10 +181,12 @@ class GiteaProvider:
         """组装 raw 下载地址与请求头。
 
         地址恒在配置的 base_url 之下；调用方（downloader）对跨源地址不发送这些头。
+        请求头携带 raw_user_agent（默认 git/2.40.0 前缀）：InMind 网关按 UA
+        分流，非 git 客户端 UA 可能被路由到错误后端（与 LFS 的 S3 同款约束）。
         """
         repository_path = self._repo_path(repo)
         if not valid_commit(commit) or not valid_relative_path(path):
             raise GiteaInvalidResponse()
         quoted = quote(path, safe='/')
         url = f'{self._base}/api/v1/repos/{repository_path}/raw/{quoted}?ref={commit}'
-        return url, self._headers()
+        return url, {**self._headers(), 'User-Agent': self._raw_ua}

@@ -8,6 +8,7 @@ from inmind_hub.config import (
     DEFAULT_LFS_PATTERNS,
     DEFAULT_LFS_THRESHOLD,
     DEFAULT_LFS_USER_AGENT,
+    DEFAULT_RAW_USER_AGENT,
     HubConfig,
     is_lfs_path,
     literal_lfs_pattern,
@@ -28,6 +29,7 @@ class TestResolvePrecedence:
         assert cfg.lfs_batch_size == 50
         assert cfg.lfs_threshold == DEFAULT_LFS_THRESHOLD
         assert cfg.lfs_user_agent == DEFAULT_LFS_USER_AGENT
+        assert cfg.raw_user_agent == DEFAULT_RAW_USER_AGENT
         assert cfg.base_url is None
         assert cfg.token is None
 
@@ -36,12 +38,14 @@ class TestResolvePrecedence:
             'INMIND_HUB_MAX_WORKERS': '8',
             'INMIND_HUB_CONNECT_TIMEOUT': '3.5',
             'INMIND_HUB_LFS_USER_AGENT': 'custom-agent/1.0',
+            'INMIND_HUB_RAW_USER_AGENT': 'git/9.9.9 (custom)',
             'INMIND_HUB_LFS_BATCH_SIZE': '20',
         }
         cfg = HubConfig().resolve(env=env)
         assert cfg.max_workers == 8
         assert cfg.connect_timeout == 3.5
         assert cfg.lfs_user_agent == 'custom-agent/1.0'
+        assert cfg.raw_user_agent == 'git/9.9.9 (custom)'
         assert cfg.lfs_batch_size == 20
 
     def test_explicit_beats_env(self):
@@ -64,6 +68,18 @@ class TestResolvePrecedence:
         cfg = HubConfig(base_url='https://gitea.example.com', token='t').resolve(env={})
         assert cfg.base_url == 'https://gitea.example.com'
         assert cfg.token == 't'
+
+    def test_user_agent_fields_reject_blank(self):
+        # UA 为空会让网关路由异常：显式空白一律拒绝（lfs/raw 同一规则）。
+        # 注意此处同时锁定修复：原 lfs_user_agent 空串校验被数值字段门禁挡死。
+        for field in ('lfs_user_agent', 'raw_user_agent'):
+            with pytest.raises(ValueError, match='不能为空'):
+                HubConfig(**{field: '   '}).resolve(env={})
+            with pytest.raises(ValueError, match='不能为空'):
+                HubConfig(**{field: ''}).resolve(env={})
+        # 空白环境变量视为未设置，回退默认值而不是报错。
+        env = {'INMIND_HUB_RAW_USER_AGENT': '  '}
+        assert HubConfig().resolve(env=env).raw_user_agent == DEFAULT_RAW_USER_AGENT
 
     def test_resolve_is_frozen_and_non_destructive(self):
         original = HubConfig()

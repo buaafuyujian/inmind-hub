@@ -46,6 +46,7 @@ LFS Batch 端点按 `<remote>.git/info/lfs` 约定发现，传输层不感知宿
 C18 收口状态（已完成项勾选）：
 
 - [x] `lfs_user_agent`：InMind 网关按 UA 分流是网关行为而非 Gitea 行为。默认保留 git-lfs UA（对标准服务端无害），配置可覆盖（INMIND_HUB_LFS_USER_AGENT）。已贯穿下载/上传全链路并有契约测试。
+- [x] `raw_user_agent`：raw 文件下载同款网关分流（git/ 前缀），默认 `git/2.40.0 (inmind-hub)`，配置可覆盖（INMIND_HUB_RAW_USER_AGENT）。由 provider 组装请求头、downloader 全链路携带，有契约测试。
 - [x] base_url 组合：统一由配置注入完整地址，SDK 内部不拼接服务发现逻辑。
 - [x] 凭证（D7 修订，本文件早期"不读环境变量"结论已废弃）：显式参数 > `INMIND_HUB_*` 环境变量 > 默认值；注意环境变量对同机其他进程可见，生产环境建议显式传参。
 - [x] 重定向行为（C18 新增配置项）：
