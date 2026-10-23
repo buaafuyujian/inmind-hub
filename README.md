@@ -3,7 +3,7 @@
 面向 InMind 平台（Gitea 后端）的数据集上传/下载 Python SDK。
 设计参考 `huggingface_hub` 与 `modelscope` 的传输层模式：传输协议坚持标准 git + Git LFS，仅文件树元数据保留 per-provider REST 适配，换 GitLab 等后端时传输层零改动。
 
-> 当前处于早期开发阶段（M0 骨架搭建中），API 尚未冻结，暂不推荐生产使用。
+> 公开面自 C16 起冻结（只做加法演进），当前版本仍为 0.x，行为细节以 docs/ 契约文档为准。
 
 ## 特性
 
@@ -12,7 +12,7 @@
 - **零系统二进制依赖**：不依赖 git / git-lfs 可执行文件，pip 安装即用。
 - **传输性能**：文件级并发、指数退避重试、Range 断点续传（下载）、LFS 服务端去重（上传）。
 - **安全约束内建**：禁跳/逐跳重定向验证、跨源不携带凭证、SHA-256 强制校验、凭证不落盘。
-- **可移植 Provider**：Gitea 内置，GitLab 适配验证接口宽度；新后端只需实现 3 个元数据方法。
+- **可移植 Provider**：Gitea 内置；新后端只需实现 3 个元数据方法（见 `providers/base.py` 的 `RepoProvider` 协议）。
 
 ## 安装
 
@@ -31,32 +31,50 @@ pip install -e ".[dev]"
 ## 快速开始
 
 ```python
+from pathlib import Path
+
 import inmind_hub
 
 config = inmind_hub.HubConfig(
     base_url="https://gitea.example.com",
-    username="alice",
     token="<personal-access-token>",
 )
 
-# 下载（同步外观；异步版本见 inmind_hub.aio）
-handle = inmind_hub.snapshot_download(
+# 下载整个仓库到本地目录（同步外观）
+# 已有事件循环的环境（Web 服务、notebook）请改用 inmind_hub.download_async
+files = inmind_hub.download(
+    config,
     repo="owner/dataset",
-    commit="main",
-    dest_dir="./dataset",
-    config=config,
+    commit="main",          # 也可是固定 commit SHA
+    directory="./dataset",  # 不存在时自动创建
 )
-print(handle.snapshot())
+for f in files:
+    print(f.path, f.local)
 
-# 上传
-handle = inmind_hub.upload_files(
+# 上传：整体覆盖目标分支（不存在则新建，不保留旧历史）
+outcome = inmind_hub.upload(
+    config,
     repo="owner/dataset",
     branch="import-task-42",
-    files={"images/a.jpg": b"...", "labels/a.json": b"..."},
     message="import: task 42",
-    config=config,
+    author_name="Alice",
+    author_email="alice@example.com",
+    files={"images/a.jpg": Path("local/a.jpg")},  # {仓库相对路径: 本地路径}
 )
+print(outcome.commit_sha)
 ```
+
+进度观测（轮询快照或事件回调二选一）：
+
+```python
+handle = inmind_hub.TransferHandle()
+handle.on_event(lambda e: print(e.kind, e.path, e.bytes_done, "/", e.bytes_total))
+
+inmind_hub.download(config, "owner/dataset", "main", "./dataset", progress=handle)
+print(handle.snapshot())  # 不可变快照，适合 UI 轮询
+```
+
+两个入口也支持单请求对象形态（`DownloadRequest` / `UploadRequest`），与位置参数形态等价。
 
 ## 配置
 
@@ -71,9 +89,24 @@ handle = inmind_hub.upload_files(
 | `INMIND_HUB_CONNECT_TIMEOUT` | connect_timeout | 10 |
 | `INMIND_HUB_READ_TIMEOUT` | read_timeout | 60 |
 | `INMIND_HUB_MAX_RETRIES` | max_retries | 5 |
+| `INMIND_HUB_BACKOFF_BASE` | backoff_base | 0.5 |
+| `INMIND_HUB_BACKOFF_CAP` | backoff_cap | 8 |
 | `INMIND_HUB_CHUNK_SIZE` | chunk_size | 262144 |
+| `INMIND_HUB_LFS_BATCH_SIZE` | lfs_batch_size | 50 |
+| `INMIND_HUB_LFS_THRESHOLD` | lfs_threshold | 10485760（10 MiB） |
 | `INMIND_HUB_LFS_USER_AGENT` | lfs_user_agent | `git-lfs/3.7.0 (inmind-hub basic transfer)` |
+| `INMIND_HUB_RAW_USER_AGENT` | raw_user_agent | `git/2.40.0 (inmind-hub)` |
+| `INMIND_HUB_LFS_FOLLOW_REDIRECTS` | lfs_follow_redirects | `true`（仅影响 LFS 实体下载；上传 PUT 禁跳是安全不变量，不可配置） |
+| `INMIND_HUB_MAX_REDIRECT_HOPS` | max_redirect_hops | 5（上限 10） |
 | `INMIND_HUB_HTTP_LOG` | http_log | `false`（开启内建脱敏 HTTP 日志：请求/响应 filter + 传输异常中间件，DEBUG 级） |
+
+布尔环境变量接受 `1/true/yes/on` 与 `0/false/no/off`（大小写不敏感），其余取值报错；空白值视为未设置。
+
+## 错误处理
+
+所有 SDK 异常继承自 `inmind_hub.InmindHubError`，携带固定文案、错误码与仓库相对路径，
+绝不携带 URL、token 或响应正文；`to_dict()` 可跨 API 边界安全序列化。
+`retryable` 属性提示传输层是否可重试（None = 由 status_code 推导）。
 
 ## 文档
 
@@ -88,7 +121,7 @@ handle = inmind_hub.upload_files(
 | [docs/06-roadmap.md](docs/06-roadmap.md) | M0-M4 里程碑、测试策略 |
 | [docs/07-open-questions.md](docs/07-open-questions.md) | 开放问题确认状态 |
 | [docs/08-gitless-upload.md](docs/08-gitless-upload.md) | 无 git 二进制上传方案评估（dulwich vs ChangeFiles API） |
-| [docs/09-commit-plan.md](docs/09-commit-plan.md) | 提交计划（C01-C20） |
+| [docs/09-commit-plan.md](docs/09-commit-plan.md) | 提交计划（C01-C20），当前进度以该文档为准 |
 
 ## 路线图
 
