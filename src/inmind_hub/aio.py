@@ -4,6 +4,11 @@
 以 asyncio.run 包装本模块——上传/下载的组装逻辑只有这一份，同步层薄到
 只剩驱动与"运行中事件循环"守卫。
 
+每个入口支持两种等价调用形态：位置参数（原样保留），或单个请求对象
+（DownloadRequest / UploadRequest，见 requests.py）；传请求对象时不得
+再传其他参数（TypeError）。coerce_* 把两种形态折叠为唯一请求对象，
+门面以下只面对请求对象。
+
 串行 / 并发的选择沿用各子包语义：``config.max_workers = 1`` 走串行路径，
 大于 1 走并发路径。提交器是同步实现，编排层（uploader.upload_files）已用
 asyncio.to_thread 包装，事件循环不被阻塞。
@@ -19,6 +24,12 @@ from .config import HubConfig
 from .downloader import DownloadedFile, Downloader
 from .progress import TransferHandle
 from .providers import FileEntry, GiteaProvider, RepoProvider
+from .requests import (
+    DownloadRequest,
+    UploadRequest,
+    coerce_download_request,
+    coerce_upload_request,
+)
 from .uploader import UploadOutcome, upload_files
 
 
@@ -38,16 +49,19 @@ async def _walk_files(provider: RepoProvider, repo: str, commit: str, path: str 
 
 
 async def download_async(
-    config: HubConfig,
-    repo: str,
-    commit: str,
-    directory: str | Path,
+    config: HubConfig | DownloadRequest,
+    repo: str | None = None,
+    commit: str | None = None,
+    directory: str | Path | None = None,
     files: Iterable[FileEntry] | None = None,
     progress: TransferHandle | None = None,
     *,
     provider: RepoProvider | None = None,
 ) -> list[DownloadedFile]:
-    """异步下载仓库 commit 下的文件到 ``directory``，返回下载结果列表。
+    """异步下载仓库 commit 下的文件到目录，返回下载结果列表。
+
+    首参数接受 HubConfig（位置参数形态，其余必填参数随后）或
+    DownloadRequest（请求对象形态，不得再传其他参数）。
 
     ``files`` 为 None 时递归遍历仓库全部文件；显式传入时只下载给定清单。
     ``directory`` 不存在时自动创建（含父级，由 Downloader 统一负责）。
@@ -57,44 +71,51 @@ async def download_async(
     GiteaProvider 并由本函数负责关闭；显式传入时生命周期归调用方
     （本函数不关闭），换宿主后端只需传入对应适配器，门面零改动。
     """
-    if config.connect_timeout is None:
-        config = config.resolve()
+    request = coerce_download_request(config, repo, commit, directory, files, progress, provider)
+    cfg = request.config
+    if cfg.connect_timeout is None:
+        cfg = cfg.resolve()
+    provider = request.provider
     owns_provider = provider is None
     if owns_provider:
-        provider = GiteaProvider(config)
+        provider = GiteaProvider(cfg)
     try:
-        if files is None:
-            files = await _walk_files(provider, repo, commit)
-        async with Downloader(config, provider, repo, commit, directory, progress=progress) as downloader:
-            return await downloader.download(files)
+        entries = request.files
+        if entries is None:
+            entries = await _walk_files(provider, request.repo, request.commit)
+        async with Downloader(
+            cfg, provider, request.repo, request.commit, request.directory, progress=request.progress
+        ) as downloader:
+            return await downloader.download(entries)
     finally:
         if owns_provider:
             await provider.aclose()
 
 
 async def upload_async(
-    config: HubConfig,
-    repo: str,
-    branch: str,
-    message: str,
-    author_name: str,
-    author_email: str,
-    files: Mapping[str, Path] | Iterable[tuple[str, Path]],
+    config: HubConfig | UploadRequest,
+    repo: str | None = None,
+    branch: str | None = None,
+    message: str | None = None,
+    author_name: str | None = None,
+    author_email: str | None = None,
+    files: Mapping[str, Path] | Iterable[tuple[str, Path]] | None = None,
     *,
-    policy: GitattributesPolicy = GitattributesPolicy.AUTO,
+    policy: GitattributesPolicy | None = None,
     gitattributes_content: bytes | None = None,
     committer: Committer | None = None,
     progress: TransferHandle | None = None,
 ) -> UploadOutcome:
     """异步上传本地文件并整体覆盖目标分支（不存在则新建），返回发布汇总。
 
+    首参数接受 HubConfig（位置参数形态，其余必填参数随后）或
+    UploadRequest（请求对象形态，不得再传其他参数）。
+
     ``files`` 为 {仓库相对路径: 本地路径} 映射或 (路径, 本地路径) 对清单。
     目标分支为仓库默认分支时由提交器在推送前拒绝（客户端校验，零写入）。
     失败时已上传实体不回滚（幂等可重跑）。
     """
-    if config.connect_timeout is None:
-        config = config.resolve()
-    return await upload_files(
+    request = coerce_upload_request(
         config,
         repo,
         branch,
@@ -106,6 +127,22 @@ async def upload_async(
         gitattributes_content=gitattributes_content,
         committer=committer,
         progress=progress,
+    )
+    cfg = request.config
+    if cfg.connect_timeout is None:
+        cfg = cfg.resolve()
+    return await upload_files(
+        cfg,
+        request.repo,
+        request.branch,
+        request.message,
+        request.author_name,
+        request.author_email,
+        request.files,
+        policy=request.policy,
+        gitattributes_content=request.gitattributes_content,
+        committer=request.committer,
+        progress=request.progress,
     )
 
 

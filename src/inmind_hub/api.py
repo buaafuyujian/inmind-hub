@@ -3,6 +3,9 @@
 同步函数在已运行的事件循环中调用会抛 RuntimeError——此时应改用包级的
 ``upload_async`` / ``download_async``（并发模型由调用方自己驱动）。
 
+与异步层一样支持两种等价调用形态：位置参数，或单个请求对象
+（DownloadRequest / UploadRequest）；归一化只在 aio 层发生一次。
+
 串行 / 并发的选择沿用异步层语义：``config.max_workers = 1`` 走串行路径，
 大于 1 走并发路径。提交器是同步实现，编排层已用 asyncio.to_thread 包装，
 事件循环不被阻塞。
@@ -20,6 +23,7 @@ from .config import HubConfig
 from .downloader import DownloadedFile
 from .progress import TransferHandle
 from .providers import FileEntry, RepoProvider
+from .requests import DownloadRequest, UploadRequest
 from .uploader import UploadOutcome
 
 
@@ -33,16 +37,19 @@ def _ensure_no_running_loop() -> None:
 
 
 def download(
-    config: HubConfig,
-    repo: str,
-    commit: str,
-    directory: str | Path,
+    config: HubConfig | DownloadRequest,
+    repo: str | None = None,
+    commit: str | None = None,
+    directory: str | Path | None = None,
     files: Iterable[FileEntry] | None = None,
     progress: TransferHandle | None = None,
     *,
     provider: RepoProvider | None = None,
 ) -> list[DownloadedFile]:
-    """同步下载仓库 commit 下的文件到 ``directory``，返回下载结果列表。
+    """同步下载仓库 commit 下的文件到目录，返回下载结果列表。
+
+    首参数接受 HubConfig（位置参数形态，其余必填参数随后）或
+    DownloadRequest（请求对象形态，不得再传其他参数）。
 
     ``files`` 为 None 时递归遍历仓库全部文件；显式传入时只下载给定清单。
     ``directory`` 不存在时自动创建（含父级，由 Downloader 统一负责）。
@@ -55,20 +62,23 @@ def download(
 
 
 def upload(
-    config: HubConfig,
-    repo: str,
-    branch: str,
-    message: str,
-    author_name: str,
-    author_email: str,
-    files: Mapping[str, Path] | Iterable[tuple[str, Path]],
+    config: HubConfig | UploadRequest,
+    repo: str | None = None,
+    branch: str | None = None,
+    message: str | None = None,
+    author_name: str | None = None,
+    author_email: str | None = None,
+    files: Mapping[str, Path] | Iterable[tuple[str, Path]] | None = None,
     *,
-    policy: GitattributesPolicy = GitattributesPolicy.AUTO,
+    policy: GitattributesPolicy | None = None,
     gitattributes_content: bytes | None = None,
     committer: Committer | None = None,
     progress: TransferHandle | None = None,
 ) -> UploadOutcome:
     """同步上传本地文件并整体覆盖目标分支（不存在则新建），返回发布汇总。
+
+    首参数接受 HubConfig（位置参数形态，其余必填参数随后）或
+    UploadRequest（请求对象形态，不得再传其他参数）。
 
     ``files`` 为 {仓库相对路径: 本地路径} 映射或 (路径, 本地路径) 对清单。
     ``config`` 未 resolve 时在此自动 resolve。目标分支为仓库默认分支时
