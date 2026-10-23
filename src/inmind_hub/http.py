@@ -3,6 +3,9 @@
 trust_env=False 来自 Label Studio 的安全约定：requests/httpx 默认会读取
 .netrc / 环境代理并自动携带凭据，凭据以明文形式转移到外部 LFS 地址时
 重写默认行为（follow_redirects=False），需要跳转时由调用方显式处理。
+
+verify 显式落在 transport 上（而非 client 参数）：transport 由工厂始终
+显式构造，有中间件链时再经 wrap_*_transport 包装一层（见 middlewares.py）。
 """
 
 from __future__ import annotations
@@ -16,6 +19,14 @@ import httpx
 
 from .config import HubConfig
 from .filters import HttpFilter, build_filter_chain
+from .middlewares import (
+    AsyncHttpMiddleware,
+    SyncHttpMiddleware,
+    build_async_middleware_chain,
+    build_sync_middleware_chain,
+    wrap_async_transport,
+    wrap_sync_transport,
+)
 
 try:
     __version__ = metadata.version('inmind-hub')
@@ -43,57 +54,65 @@ def shared_ssl_context() -> ssl.SSLContext:
     return _ssl_context
 
 
+def _make_timeout(config: HubConfig) -> httpx.Timeout:
+    if config.connect_timeout is None or config.read_timeout is None:
+        raise ValueError('config 需先 resolve() 再创建客户端')
+    return httpx.Timeout(
+        connect=config.connect_timeout,
+        read=config.read_timeout,
+        write=config.read_timeout,
+        pool=config.connect_timeout,
+    )
+
+
 def create_async_client(config: HubConfig, *, user_agent: str | None = None,
-                        filters: Iterable[HttpFilter] = ()) -> httpx.AsyncClient:
+                        filters: Iterable[HttpFilter] = (),
+                        middlewares: Iterable[AsyncHttpMiddleware] = ()) -> httpx.AsyncClient:
     """按 HubConfig 创建 AsyncClient。
 
     config 需先经 resolve()（connect_timeout / read_timeout 为 None 时抛错）。
     调用方负责用 ``async with`` 或 aclose() 关闭客户端。
 
-    filters 为调用方追加的自定义过滤器（实现 HttpFilter 协议，观察型：
-    日志/指标），与内建脱敏日志 filter（config.http_log 开启时）组成
-    有序链，内建在前。
+    filters 为调用方追加的观察型过滤器（HttpFilter 协议：日志/指标），
+    middlewares 为调用方追加的改写型中间件（AsyncHttpMiddleware 协议：
+    改写/短路/兜底），分别与内建实现（config.http_log 开启时注入）组成
+    有序链，内建在前。中间件有改写权，只注入受信任代码。
     """
-    if config.connect_timeout is None or config.read_timeout is None:
-        raise ValueError('config 需先 resolve() 再创建客户端')
-    timeout = httpx.Timeout(
-        connect=config.connect_timeout,
-        read=config.read_timeout,
-        write=config.read_timeout,
-        pool=config.connect_timeout,
-    )
+    timeout = _make_timeout(config)
     headers = {'User-Agent': user_agent or DEFAULT_USER_AGENT}
+    transport = wrap_async_transport(
+        httpx.AsyncHTTPTransport(verify=shared_ssl_context(), trust_env=False),
+        build_async_middleware_chain(bool(config.http_log), middlewares),
+    )
     return httpx.AsyncClient(
         timeout=timeout,
         headers=headers,
         trust_env=False,
         follow_redirects=False,
-        verify=shared_ssl_context(),
+        transport=transport,
         event_hooks=build_filter_chain(bool(config.http_log), filters).async_event_hooks(),
     )
 
 
 def create_sync_client(config: HubConfig, *, user_agent: str | None = None,
-                       filters: Iterable[HttpFilter] = ()) -> httpx.Client:
+                       filters: Iterable[HttpFilter] = (),
+                       middlewares: Iterable[SyncHttpMiddleware] = ()) -> httpx.Client:
     """按 HubConfig 创建同步 Client（与 create_async_client 同一组约定）。
 
     供同步组件使用（提交器的 REST 快照等）；调用方负责用 with 或 close() 关闭。
-    filters 语义同 create_async_client（同步钩子版本）。
+    filters / middlewares 语义同 create_async_client（同步协议版本）。
     """
-    if config.connect_timeout is None or config.read_timeout is None:
-        raise ValueError('config 需先 resolve() 再创建客户端')
-    timeout = httpx.Timeout(
-        connect=config.connect_timeout,
-        read=config.read_timeout,
-        write=config.read_timeout,
-        pool=config.connect_timeout,
-    )
+    timeout = _make_timeout(config)
     headers = {'User-Agent': user_agent or DEFAULT_USER_AGENT}
+    transport = wrap_sync_transport(
+        httpx.HTTPTransport(verify=shared_ssl_context(), trust_env=False),
+        build_sync_middleware_chain(bool(config.http_log), middlewares),
+    )
     return httpx.Client(
         timeout=timeout,
         headers=headers,
         trust_env=False,
         follow_redirects=False,
-        verify=shared_ssl_context(),
+        transport=transport,
         event_hooks=build_filter_chain(bool(config.http_log), filters).sync_event_hooks(),
     )

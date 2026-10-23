@@ -51,6 +51,9 @@ inmind_hub/
 │   ├── errors.py               # 错误码体系（沿用 Label Studio 现有码）
 │   ├── retry.py                # 异步指数退避（参考 hf http_backoff 模式自实现）
 │   ├── http.py                 # httpx Client 工厂：trust_env=False、UA、超时
+│   ├── filters.py              # HTTP 过滤链（观察型）：HttpFilter 协议 + FilterChain 有序链 + 内建脱敏日志
+│   ├── middlewares.py          # HTTP transport 中间件（改写型）：Async/SyncHttpMiddleware 协议 + 内建异常脱敏日志
+│   ├── requests.py             # 请求对象（DownloadRequest/UploadRequest）+ coerce_* 归一化：公开面长参数列表的演进容器
 │   ├── progress.py             # TransferHandle：主动查询快照 + 事件回调
 │   ├── downloader.py           # 下载：流式、.part、Range 续传、SHA-256
 │   ├── lfs.py                  # LFS Batch 协议、pointer 解析、oid 去重注册表
