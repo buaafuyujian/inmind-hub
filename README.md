@@ -73,6 +73,7 @@ handle = inmind_hub.upload_files(
 | `INMIND_HUB_MAX_RETRIES` | max_retries | 5 |
 | `INMIND_HUB_CHUNK_SIZE` | chunk_size | 262144 |
 | `INMIND_HUB_LFS_USER_AGENT` | lfs_user_agent | `git-lfs/3.7.0 (inmind-hub basic transfer)` |
+| `INMIND_HUB_HTTP_LOG` | http_log | `false`（开启内建脱敏 HTTP 日志：请求/响应 filter + 传输异常中间件，DEBUG 级） |
 
 ## 文档
 

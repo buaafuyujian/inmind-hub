@@ -31,7 +31,13 @@ from urllib.parse import quote
 
 import httpx
 
-from ..config import HubConfig
+from ..config import (
+    DEFAULT_CHUNK_SIZE,
+    DEFAULT_LFS_BATCH_SIZE,
+    DEFAULT_LFS_USER_AGENT,
+    DEFAULT_MAX_WORKERS,
+    HubConfig,
+)
 from ..errors import GiteaLfsUploadError
 from ..http import create_async_client
 from ..paths import valid_relative_path
@@ -84,11 +90,12 @@ class LfsUploader:
         self._branch = branch
         base = config.base_url.rstrip('/')
         self._token = config.token
-        self._lfs_ua = config.lfs_user_agent or 'git-lfs/3.7.0 (inmind-hub basic transfer)'
-        self._chunk_size = config.chunk_size or 262144
-        self._batch_size = config.lfs_batch_size or 50
+        # or 兜底防御未 resolve 的 config（约定先 resolve，双保险），常量与 config.py 单源
+        self._lfs_ua = config.lfs_user_agent or DEFAULT_LFS_USER_AGENT
+        self._chunk_size = config.chunk_size or DEFAULT_CHUNK_SIZE
+        self._batch_size = config.lfs_batch_size or DEFAULT_LFS_BATCH_SIZE
         # 并发度（C15）：1 = 串行路径；大于 1 = 组内并发，池大小即上限。
-        self._max_workers = max(1, config.max_workers or 4)
+        self._max_workers = max(1, config.max_workers or DEFAULT_MAX_WORKERS)
         # 重试策略快照（None 字段回落 retry 模块默认）；与下载器同一策略（C12）。
         self._retry = RetryPolicy.from_config(config)
         # 同源判断基准，构造时算一次。

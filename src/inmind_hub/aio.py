@@ -18,11 +18,11 @@ from .committer import Committer, GitattributesPolicy
 from .config import HubConfig
 from .downloader import DownloadedFile, Downloader
 from .progress import TransferHandle
-from .providers import FileEntry, GiteaProvider
+from .providers import FileEntry, GiteaProvider, RepoProvider
 from .uploader import UploadOutcome, upload_files
 
 
-async def _walk_files(provider: GiteaProvider, repo: str, commit: str, path: str = '') -> list[FileEntry]:
+async def _walk_files(provider: RepoProvider, repo: str, commit: str, path: str = '') -> list[FileEntry]:
     """递归列出 commit 下的全部文件（目录不入结果）。
 
     ``list_files`` 只返回单级目录，这里逐层展开。
@@ -44,20 +44,32 @@ async def download_async(
     directory: str | Path,
     files: Iterable[FileEntry] | None = None,
     progress: TransferHandle | None = None,
+    *,
+    provider: RepoProvider | None = None,
 ) -> list[DownloadedFile]:
     """异步下载仓库 commit 下的文件到 ``directory``，返回下载结果列表。
 
     ``files`` 为 None 时递归遍历仓库全部文件；显式传入时只下载给定清单。
     ``directory`` 不存在时自动创建（含父级，由 Downloader 统一负责）。
     ``config`` 未 resolve 时在此自动 resolve（显式参数 > 环境变量 > 默认值）。
+
+    ``provider`` 为元数据适配器注入点（RepoProvider 协议）：缺省创建
+    GiteaProvider 并由本函数负责关闭；显式传入时生命周期归调用方
+    （本函数不关闭），换宿主后端只需传入对应适配器，门面零改动。
     """
     if config.connect_timeout is None:
         config = config.resolve()
-    provider = GiteaProvider(config)
-    if files is None:
-        files = await _walk_files(provider, repo, commit)
-    async with Downloader(config, provider, repo, commit, directory, progress=progress) as downloader:
-        return await downloader.download(files)
+    owns_provider = provider is None
+    if owns_provider:
+        provider = GiteaProvider(config)
+    try:
+        if files is None:
+            files = await _walk_files(provider, repo, commit)
+        async with Downloader(config, provider, repo, commit, directory, progress=progress) as downloader:
+            return await downloader.download(files)
+    finally:
+        if owns_provider:
+            await provider.aclose()
 
 
 async def upload_async(

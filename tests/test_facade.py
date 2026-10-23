@@ -17,7 +17,7 @@ import inmind_hub
 from inmind_hub import aio, api
 from inmind_hub.committer.base import CommitOutcome
 from inmind_hub.config import HubConfig
-from inmind_hub.providers import FileEntry
+from inmind_hub.providers import FileEntry, GiteaProvider
 
 COMMIT = 'a' * 40
 TOKEN = 'fake-gitea-secret'
@@ -156,3 +156,72 @@ async def test_sync_facade_rejects_running_loop(httpserver, tmp_path):
         inmind_hub.upload(cfg, 'owner/repo', 'out', 'msg', AUTHOR[0], AUTHOR[1], {'note.txt': local})
     with pytest.raises(RuntimeError, match='事件循环'):
         inmind_hub.download(cfg, 'owner/repo', COMMIT, tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# Provider 注入点与生命周期（RepoProvider 协议；缺省 GiteaProvider 由门面关闭）
+# ---------------------------------------------------------------------------
+
+
+class CloseSpyProvider(GiteaProvider):
+    def __init__(self, config: HubConfig) -> None:
+        super().__init__(config)
+        self.closed = False
+
+    async def aclose(self) -> None:
+        self.closed = True
+        await super().aclose()
+
+
+async def test_default_provider_created_and_closed(httpserver, tmp_path, monkeypatch):
+    """缺省路径：门面自建 GiteaProvider，结束时负责关闭（防连接池泄漏回归）。"""
+    httpserver.expect_request(RAW_RE).respond_with_data(PAYLOAD)
+    created: list[CloseSpyProvider] = []
+
+    def factory(config: HubConfig) -> CloseSpyProvider:
+        provider = CloseSpyProvider(config)
+        created.append(provider)
+        return provider
+
+    monkeypatch.setattr(aio, 'GiteaProvider', factory)
+
+    results = await inmind_hub.download_async(
+        make_config(httpserver), 'owner/repo', COMMIT, tmp_path, files=[entry('f.json', len(PAYLOAD))]
+    )
+
+    assert len(created) == 1
+    assert created[0].closed is True
+    assert results[0].path == 'f.json'
+
+
+async def test_injected_provider_used_and_not_closed(httpserver, tmp_path):
+    """注入路径：调用方持有 provider 生命周期，门面不得关闭。"""
+    httpserver.expect_request(RAW_RE).respond_with_data(PAYLOAD)
+    provider = CloseSpyProvider(make_config(httpserver))
+
+    results = await inmind_hub.download_async(
+        make_config(httpserver), 'owner/repo', COMMIT, tmp_path,
+        files=[entry('f.json', len(PAYLOAD))], provider=provider,
+    )
+
+    assert results[0].path == 'f.json'
+    assert provider.closed is False
+    await provider.aclose()  # 调用方自行收尾
+    assert provider.closed is True
+
+
+def test_sync_facade_accepts_provider(httpserver, tmp_path):
+    """同步门面透传 provider 注入点。"""
+    httpserver.expect_request(RAW_RE).respond_with_data(PAYLOAD)
+    provider = CloseSpyProvider(make_config(httpserver))
+
+    results = inmind_hub.download(
+        make_config(httpserver), 'owner/repo', COMMIT, tmp_path,
+        files=[entry('f.json', len(PAYLOAD))], provider=provider,
+    )
+
+    assert results[0].path == 'f.json'
+    assert provider.closed is False
+    import asyncio
+
+    asyncio.run(provider.aclose())

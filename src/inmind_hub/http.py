@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import ssl
 import threading
+from collections.abc import Iterable
 from importlib import metadata
 
 import httpx
 
 from .config import HubConfig
+from .filters import HttpFilter, build_filter_chain
 
 try:
     __version__ = metadata.version('inmind-hub')
@@ -41,11 +43,16 @@ def shared_ssl_context() -> ssl.SSLContext:
     return _ssl_context
 
 
-def create_async_client(config: HubConfig, *, user_agent: str | None = None) -> httpx.AsyncClient:
+def create_async_client(config: HubConfig, *, user_agent: str | None = None,
+                        filters: Iterable[HttpFilter] = ()) -> httpx.AsyncClient:
     """按 HubConfig 创建 AsyncClient。
 
     config 需先经 resolve()（connect_timeout / read_timeout 为 None 时抛错）。
     调用方负责用 ``async with`` 或 aclose() 关闭客户端。
+
+    filters 为调用方追加的自定义过滤器（实现 HttpFilter 协议，观察型：
+    日志/指标），与内建脱敏日志 filter（config.http_log 开启时）组成
+    有序链，内建在前。
     """
     if config.connect_timeout is None or config.read_timeout is None:
         raise ValueError('config 需先 resolve() 再创建客户端')
@@ -62,11 +69,16 @@ def create_async_client(config: HubConfig, *, user_agent: str | None = None) -> 
         trust_env=False,
         follow_redirects=False,
         verify=shared_ssl_context(),
+        event_hooks=build_filter_chain(bool(config.http_log), filters).async_event_hooks(),
     )
-def create_sync_client(config: HubConfig, *, user_agent: str | None = None) -> httpx.Client:
+
+
+def create_sync_client(config: HubConfig, *, user_agent: str | None = None,
+                       filters: Iterable[HttpFilter] = ()) -> httpx.Client:
     """按 HubConfig 创建同步 Client（与 create_async_client 同一组约定）。
 
     供同步组件使用（提交器的 REST 快照等）；调用方负责用 with 或 close() 关闭。
+    filters 语义同 create_async_client（同步钩子版本）。
     """
     if config.connect_timeout is None or config.read_timeout is None:
         raise ValueError('config 需先 resolve() 再创建客户端')
@@ -83,4 +95,5 @@ def create_sync_client(config: HubConfig, *, user_agent: str | None = None) -> h
         trust_env=False,
         follow_redirects=False,
         verify=shared_ssl_context(),
+        event_hooks=build_filter_chain(bool(config.http_log), filters).sync_event_hooks(),
     )

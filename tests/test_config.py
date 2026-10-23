@@ -244,3 +244,33 @@ class TestLiteralLfsPattern:
         literal = literal_lfs_pattern('raw/f[1].dat')
         assert not matches_pattern('raw/f1.dat', literal)
         assert matches_pattern('raw/f[1].dat', literal)
+
+
+class TestFieldRegistrationInvariant:
+    """登记不变量：HubConfig 新增字段时的全部登记点由本类守住。
+
+    resolve() 依赖模块级登记表（_ENV_VARS / _DEFAULTS / 类型分桶），漏登记
+    会以 KeyError 或静默走 string 分支的形式爆发——这里失败即提示登记位置。
+    """
+
+    def test_every_field_has_env_var_and_default_or_credential(self):
+        from dataclasses import fields
+
+        from inmind_hub import config as config_mod
+
+        names = {f.name for f in fields(HubConfig)} - {'lfs_patterns'}
+        assert names == set(config_mod._ENV_VARS), '字段与 _ENV_VARS 登记不一致'
+        for name in names:
+            is_credential = name in ('base_url', 'token')  # 凭证无默认值
+            assert is_credential or name in config_mod._DEFAULTS, f'{name} 未在 _DEFAULTS 登记'
+
+    def test_type_buckets_disjoint_and_complete(self):
+        from inmind_hub import config as config_mod
+
+        typed = config_mod._INT_FIELDS | config_mod._FLOAT_FIELDS | config_mod._BOOL_FIELDS
+        assert config_mod._INT_FIELDS.isdisjoint(config_mod._FLOAT_FIELDS)
+        assert config_mod._INT_FIELDS.isdisjoint(config_mod._BOOL_FIELDS)
+        assert config_mod._FLOAT_FIELDS.isdisjoint(config_mod._BOOL_FIELDS)
+        strings = set(config_mod._ENV_VARS) - typed
+        assert strings == {'base_url', 'token', 'lfs_user_agent', 'raw_user_agent'}, \
+            '新增 string 字段请显式加入本断言集合（静默走 string 分支的护栏）'

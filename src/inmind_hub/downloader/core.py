@@ -39,7 +39,7 @@ from urllib.parse import quote
 
 import httpx
 
-from ..config import HubConfig
+from ..config import DEFAULT_CHUNK_SIZE, DEFAULT_LFS_USER_AGENT, DEFAULT_MAX_WORKERS, HubConfig
 from ..errors import GiteaDownloadError, GiteaLfsInvalidPointer, GiteaLfsInvalidResponse
 from ..http import create_async_client
 from ..lfs import read_pointer
@@ -98,14 +98,15 @@ class Downloader:
         self.directory.mkdir(parents=True, exist_ok=True)
         self._base = config.base_url.rstrip('/')
         self._token = config.token
-        self._lfs_ua = config.lfs_user_agent or 'git-lfs/3.7.0 (inmind-hub basic transfer)'
-        self._chunk_size = config.chunk_size or 262144
+        # or 兜底防御未 resolve 的 config（约定先 resolve，双保险），常量与 config.py 单源
+        self._lfs_ua = config.lfs_user_agent or DEFAULT_LFS_USER_AGENT
+        self._chunk_size = config.chunk_size or DEFAULT_CHUNK_SIZE
         # C18 重定向行为配置化：显式 False 必须用 is not None 判定（or 会把 False 吞成 True）
         self._follow_lfs_redirects = (
             True if config.lfs_follow_redirects is None else config.lfs_follow_redirects
         )
         self._max_redirect_hops = config.max_redirect_hops or MAX_REDIRECT_HOPS
-        self._max_workers = max(1, config.max_workers or 4)
+        self._max_workers = max(1, config.max_workers or DEFAULT_MAX_WORKERS)
         # 重试策略快照（None 字段回落 retry 模块默认）；上传器 C15 复用同一策略
         self._retry = RetryPolicy.from_config(config)
         # progress=None 时创建私有句柄（默认隔离，多下载器并发互不干扰）；

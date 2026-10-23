@@ -76,28 +76,33 @@ DEFAULT_LFS_USER_AGENT = 'git-lfs/3.7.0 (inmind-hub basic transfer)'
 # 伪装成 git 客户端才能被路由到正确的后端，默认保留 git/ 前缀。
 DEFAULT_RAW_USER_AGENT = 'git/2.40.0 (inmind-hub)'
 DEFAULT_LFS_THRESHOLD = 10 * 1024 * 1024  # 10 MiB，D9 沿用
+DEFAULT_CHUNK_SIZE = 262144  # 流式读写块大小（256 KiB）
+DEFAULT_MAX_WORKERS = 4  # 文件级并发度
+DEFAULT_LFS_BATCH_SIZE = 50  # LFS Batch 协议单批对象数
 
 _DEFAULTS: dict[str, object] = {
-    'max_workers': 4,
+    'max_workers': DEFAULT_MAX_WORKERS,
     'connect_timeout': 10.0,
     'read_timeout': 60.0,
     'max_retries': 5,
     'backoff_base': 0.5,
     'backoff_cap': 8.0,
-    'chunk_size': 262144,
-    'lfs_batch_size': 50,
+    'chunk_size': DEFAULT_CHUNK_SIZE,
+    'lfs_batch_size': DEFAULT_LFS_BATCH_SIZE,
     'lfs_threshold': DEFAULT_LFS_THRESHOLD,
     'lfs_user_agent': DEFAULT_LFS_USER_AGENT,
     'raw_user_agent': DEFAULT_RAW_USER_AGENT,
     # C18：LFS 实体下载重定向行为配置化（上传 PUT 禁跳是 S1 安全不变量，不开关）
     'lfs_follow_redirects': True,
     'max_redirect_hops': 5,
+    # 内建脱敏 HTTP 日志 filter（filters.py）：默认关闭，开启后走 logging DEBUG 级
+    'http_log': False,
 }
 
 _INT_FIELDS = {'max_workers', 'max_retries', 'chunk_size', 'lfs_batch_size', 'lfs_threshold',
                'max_redirect_hops'}
 _FLOAT_FIELDS = {'connect_timeout', 'read_timeout', 'backoff_base', 'backoff_cap'}
-_BOOL_FIELDS = {'lfs_follow_redirects'}
+_BOOL_FIELDS = {'lfs_follow_redirects', 'http_log'}
 
 # 凭证字段也有环境变量默认值（D7 修订）：显式参数 > env > None，空白 env 视为未设置
 _ENV_VARS: dict[str, str] = {
@@ -116,6 +121,7 @@ _ENV_VARS: dict[str, str] = {
     'raw_user_agent': 'INMIND_HUB_RAW_USER_AGENT',
     'lfs_follow_redirects': 'INMIND_HUB_LFS_FOLLOW_REDIRECTS',
     'max_redirect_hops': 'INMIND_HUB_MAX_REDIRECT_HOPS',
+    'http_log': 'INMIND_HUB_HTTP_LOG',
 }
 
 _MIN_VALUES = {
@@ -163,6 +169,7 @@ class HubConfig:
     raw_user_agent: str | None = None  # raw 下载请求 UA（网关分流，S3 同款）
     lfs_follow_redirects: bool | None = None  # C18：None=默认跟随
     max_redirect_hops: int | None = None  # C18：None=默认 5 跳
+    http_log: bool | None = None  # 内建脱敏 HTTP 日志 filter，None=默认关闭
 
     lfs_patterns: tuple[str, ...] | None = None
 
