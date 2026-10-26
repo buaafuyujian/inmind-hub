@@ -1,17 +1,17 @@
 """重定向行为配置化（C18）契约测试：config 解析 + 传输层开关行为。
 
 配置解析覆盖 env 布尔变体、上下界校验、显式参数覆盖 env；
-传输层用 stub 客户端（复用 test_downloader 的 _StubClient/_FakeResponse）
+传输层用 stub 客户端（复用 test_downloader 的 StubClient/FakeResponse）
 精确控制 3xx 序列，验证 lfs_follow_redirects 开关与 max_redirect_hops 上限。
 """
 
 from __future__ import annotations
 
 import pytest
-from test_downloader import _FakeResponse, _StubClient, make_downloader
 
 from inmind_hub.config import HubConfig
 from inmind_hub.errors import GiteaLfsDownloadError
+from tests.downloader.support import FakeResponse, StubClient, make_downloader
 
 # ---------------------------------------------------------------------------
 # HubConfig：新配置项解析
@@ -83,7 +83,7 @@ async def _lfs_stream(downloader, tmp_path, stub):
 
 async def test_follow_disabled_rejects_redirect(httpserver, tmp_path):
     """lfs_follow_redirects=False：首个 3xx 即确定性失败，不重试、不再请求。"""
-    stub = _StubClient([_FakeResponse(302, {'Location': 'http://elsewhere.example/x'})])
+    stub = StubClient([FakeResponse(302, {'Location': 'http://elsewhere.example/x'})])
     async with make_downloader(httpserver, tmp_path, lfs_follow_redirects=False) as downloader:
         with pytest.raises(GiteaLfsDownloadError) as error:
             await _lfs_stream(downloader, tmp_path, stub)
@@ -96,10 +96,10 @@ async def test_follow_enabled_follows_redirect(httpserver, tmp_path):
     # 绝对 Location 跳到模拟服务器（等效跨源对象存储）；
     # 相对 Location 以当前 URL 为基准解析，已由 test_redirect_relative_location_resolved 覆盖。
     target = httpserver.url_for('/next')
-    stub = _StubClient(
+    stub = StubClient(
         [
-            _FakeResponse(302, {'Location': target}),
-            _FakeResponse(200),
+            FakeResponse(302, {'Location': target}),
+            FakeResponse(200),
         ]
     )
     async with make_downloader(httpserver, tmp_path, lfs_follow_redirects=True) as downloader:
@@ -109,8 +109,8 @@ async def test_follow_enabled_follows_redirect(httpserver, tmp_path):
 
 async def test_hops_limit_from_config(httpserver, tmp_path):
     """max_redirect_hops=2：第 3 跳仍 3xx 即报错，请求数恰好 3。"""
-    responses = [_FakeResponse(302, {'Location': f'/r{i}'}) for i in range(4)]
-    stub = _StubClient(responses)
+    responses = [FakeResponse(302, {'Location': f'/r{i}'}) for i in range(4)]
+    stub = StubClient(responses)
     async with make_downloader(httpserver, tmp_path, max_redirect_hops=2) as downloader:
         with pytest.raises(GiteaLfsDownloadError):
             await _lfs_stream(downloader, tmp_path, stub)

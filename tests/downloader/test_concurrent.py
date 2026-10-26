@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,73 +21,20 @@ from inmind_hub.config import HubConfig
 from inmind_hub.downloader import DownloadedFile, Downloader
 from inmind_hub.errors import InmindHubRetryExhausted
 from inmind_hub.progress import TransferHandle
-from inmind_hub.providers import FileEntry, GiteaProvider
-
-COMMIT = 'a' * 40
-TOKEN = 'fake-gitea-secret'
-BATCH_URI = '/owner/repo.git/info/lfs/objects/batch'
-RAW_RE = re.compile(r'/api/v1/repos/owner/repo/raw/')
-RAW_PATH_RE = re.compile(r'^/api/v1/repos/owner/repo/raw/(?P<path>.+)$')
-PAYLOAD = b'x' * 64
-
-
-def entry(path, size):
-    return FileEntry(name=path.rsplit('/', 1)[-1], path=path, is_directory=False, size=size)
-
-
-def pointer_bytes(content: bytes) -> bytes:
-    return (
-        f'version https://git-lfs.github.com/spec/v1\n'
-        f'oid sha256:{hashlib.sha256(content).hexdigest()}\nsize {len(content)}\n'
-    ).encode()
-
-
-def make_downloader(server: HTTPServer, tmp_path, *, max_workers, token=TOKEN, progress=None,
-                    max_retries=None, backoff_base=None, backoff_cap=None):
-    cfg = (
-        HubConfig(base_url=server.url_for('/'), token=token, max_workers=max_workers,
-                  max_retries=max_retries, backoff_base=backoff_base, backoff_cap=backoff_cap)
-        .resolve(env={})
-    )
-    provider = GiteaProvider(cfg)
-    return Downloader(cfg, provider, 'owner/repo', COMMIT, tmp_path, progress=progress)
-
-
-class ConcurrencyMeter:
-    """在 handler 线程里统计同时在处理的请求数（锁保护）。"""
-
-    def __init__(self, delay: float = 0.0) -> None:
-        self.delay = delay
-        self._lock = threading.Lock()
-        self.in_flight = 0
-        self.max_seen = 0
-        self.total = 0
-
-    def observe(self) -> None:
-        with self._lock:
-            self.in_flight += 1
-            self.total += 1
-            self.max_seen = max(self.max_seen, self.in_flight)
-
-    def leave(self) -> None:
-        with self._lock:
-            self.in_flight -= 1
-
-
-def metered_raw_handler(meter: ConcurrencyMeter, payload: bytes):
-    """永久 raw 处理器：记录并发、可选延迟后返回固定内容。"""
-
-    def handler(request: Request) -> Response:
-        meter.observe()
-        try:
-            if meter.delay:
-                time.sleep(meter.delay)
-            return Response(response=payload, content_type='application/octet-stream')
-        finally:
-            meter.leave()
-
-    return handler
-
+from inmind_hub.providers import GiteaProvider
+from tests.downloader.support import (
+    BATCH_URI,
+    COMMIT,
+    PAYLOAD,
+    RAW_PATH_RE,
+    RAW_RE,
+    TOKEN,
+    ConcurrencyMeter,
+    entry,
+    make_concurrent_downloader,
+    metered_raw_handler,
+    pointer_bytes,
+)
 
 # ---------------------------------------------------------------------------
 # 并发上限与正确性
@@ -100,7 +46,7 @@ async def test_concurrent_download_all_files_with_pool_limit(threaded_server, tm
     threaded_server.expect_request(RAW_RE).respond_with_handler(metered_raw_handler(meter, PAYLOAD))
     files = [entry(f'dir/f{i}.json', len(PAYLOAD)) for i in range(40)]
 
-    async with make_downloader(threaded_server, tmp_path, max_workers=8) as downloader:
+    async with make_concurrent_downloader(threaded_server, tmp_path, max_workers=8) as downloader:
         results = await downloader.download(files)
 
     assert results == [
@@ -157,7 +103,7 @@ async def test_same_oid_downloaded_once_under_concurrency(threaded_server, tmp_p
     handle = TransferHandle()
     files = [entry('a.bin', len(pointer)), entry('b.bin', len(pointer))]
     try:
-        async with make_downloader(
+        async with make_concurrent_downloader(
             threaded_server, tmp_path, max_workers=2, progress=handle
         ) as downloader:
             results = await downloader.download(files)
@@ -194,7 +140,7 @@ async def test_fail_fast_cancels_pending(threaded_server, tmp_path):
 
     threaded_server.expect_request(RAW_RE).respond_with_handler(handler)
     # max_retries=0：失败立即耗尽（InmindHubRetryExhausted），fail-fast 取消语义不变
-    async with make_downloader(threaded_server, tmp_path, max_workers=8, max_retries=0) as downloader:
+    async with make_concurrent_downloader(threaded_server, tmp_path, max_workers=8, max_retries=0) as downloader:
         with pytest.raises(InmindHubRetryExhausted) as exc_info:
             await downloader.download(files)
     assert exc_info.value.path == 'dir/f0.json'

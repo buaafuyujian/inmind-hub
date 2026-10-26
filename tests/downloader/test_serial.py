@@ -8,18 +8,18 @@
 from __future__ import annotations
 
 import pytest
-from test_downloader_concurrent import (
+
+from inmind_hub.downloader import DownloadedFile
+from inmind_hub.errors import InmindHubRetryExhausted
+from tests.downloader.support import (
     PAYLOAD,
     RAW_PATH_RE,
     RAW_RE,
     ConcurrencyMeter,
     entry,
-    make_downloader,
+    make_concurrent_downloader,
     metered_raw_handler,
 )
-
-from inmind_hub.downloader import DownloadedFile
-from inmind_hub.errors import InmindHubRetryExhausted
 
 
 async def test_download_serial_order_and_content(threaded_server, tmp_path):
@@ -27,7 +27,7 @@ async def test_download_serial_order_and_content(threaded_server, tmp_path):
     threaded_server.expect_request(RAW_RE).respond_with_handler(metered_raw_handler(meter, PAYLOAD))
     files = [entry(f'dir/f{i}.json', len(PAYLOAD)) for i in range(20)]
 
-    async with make_downloader(threaded_server, tmp_path, max_workers=4) as downloader:
+    async with make_concurrent_downloader(threaded_server, tmp_path, max_workers=4) as downloader:
         results = await downloader.download_serial(files)
 
     assert results == [
@@ -46,7 +46,7 @@ async def test_download_routes_to_serial_when_single_worker(threaded_server, tmp
     threaded_server.expect_request(RAW_RE).respond_with_handler(metered_raw_handler(meter, PAYLOAD))
     files = [entry(f'dir/f{i}.json', len(PAYLOAD)) for i in range(5)]
 
-    async with make_downloader(threaded_server, tmp_path, max_workers=1) as downloader:
+    async with make_concurrent_downloader(threaded_server, tmp_path, max_workers=1) as downloader:
         calls = []
         original = downloader.download_serial
 
@@ -76,7 +76,7 @@ async def test_download_serial_fail_fast_raises_first_failure(threaded_server, t
 
     threaded_server.expect_request(RAW_RE).respond_with_handler(handler)
     # max_retries=0：失败立即耗尽（InmindHubRetryExhausted），fail-fast 语义不变
-    async with make_downloader(threaded_server, tmp_path, max_workers=4, max_retries=0) as downloader:
+    async with make_concurrent_downloader(threaded_server, tmp_path, max_workers=4, max_retries=0) as downloader:
         with pytest.raises(InmindHubRetryExhausted) as exc_info:
             await downloader.download_serial(files)
     assert exc_info.value.path == 'dir/f3.json'
@@ -87,7 +87,7 @@ async def test_download_creates_missing_target_directory(threaded_server, tmp_pa
     nested = tmp_path / 'not' / 'exist' / 'yet'
     assert not nested.exists()
 
-    async with make_downloader(threaded_server, nested, max_workers=4) as downloader:
+    async with make_concurrent_downloader(threaded_server, nested, max_workers=4) as downloader:
         results = await downloader.download([entry('a.json', len(PAYLOAD))])
 
     assert len(results) == 1

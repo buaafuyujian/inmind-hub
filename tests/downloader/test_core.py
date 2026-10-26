@@ -8,14 +8,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 
 import pytest
 from pytest_httpserver import HTTPServer
 from werkzeug import Request, Response
 
-from inmind_hub.config import DEFAULT_LFS_USER_AGENT, DEFAULT_RAW_USER_AGENT, HubConfig
-from inmind_hub.downloader import DownloadedFile, Downloader
+from inmind_hub.config import DEFAULT_LFS_USER_AGENT, DEFAULT_RAW_USER_AGENT
+from inmind_hub.downloader import DownloadedFile
 from inmind_hub.errors import (
     GiteaAuthenticationError,
     GiteaDownloadError,
@@ -29,58 +28,21 @@ from inmind_hub.errors import (
     GiteaPermissionDenied,
     InmindHubRetryExhausted,
 )
-from inmind_hub.providers import FileEntry, GiteaProvider
-
-COMMIT = 'a' * 40
-TOKEN = 'fake-gitea-secret'
-DATA = b'[{"data":{"text":"first"}},{"data":{"text":"second"}}]'
-BATCH_URI = '/owner/repo.git/info/lfs/objects/batch'
-RAW_RE = re.compile(r'/api/v1/repos/owner/repo/raw/')
-
-
-def entry(path, size):
-    return FileEntry(name=path.rsplit('/', 1)[-1], path=path, is_directory=False, size=size)
-
-
-def pointer_bytes(content: bytes) -> bytes:
-    return (
-        f'version https://git-lfs.github.com/spec/v1\n'
-        f'oid sha256:{hashlib.sha256(content).hexdigest()}\nsize {len(content)}\n'
-    ).encode()
-
-
-def batch_dict(content, *, href, headers=None, authenticated=True):
-    obj = {
-        'oid': hashlib.sha256(content).hexdigest(),
-        'size': len(content),
-        'actions': {'download': {'href': href, 'header': headers or {}}},
-    }
-    if authenticated:
-        obj['authenticated'] = True
-    return {'objects': [obj]}
-
-
-def json_response(payload, status=200, headers=None):
-    return Response(
-        response=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
-        status=status,
-        content_type='application/json; charset=utf-8',
-        headers=headers,
-    )
-
-
-def make_downloader(httpserver, tmp_path, token=TOKEN, progress=None, max_retries=None,
-                    backoff_base=None, backoff_cap=None, lfs_follow_redirects=None,
-                    max_redirect_hops=None, raw_user_agent=None):
-    cfg = (
-        HubConfig(base_url=httpserver.url_for('/'), token=token, chunk_size=7,
-                  max_retries=max_retries, backoff_base=backoff_base, backoff_cap=backoff_cap,
-                  lfs_follow_redirects=lfs_follow_redirects, max_redirect_hops=max_redirect_hops,
-                  raw_user_agent=raw_user_agent)
-        .resolve(env={})
-    )
-    provider = GiteaProvider(cfg)
-    return Downloader(cfg, provider, 'owner/repo', COMMIT, tmp_path, progress=progress)
+from tests.downloader.support import (
+    BATCH_URI,
+    COMMIT,
+    DATA,
+    RAW_RE,
+    TOKEN,
+    FakeResponse,
+    StubClient,
+    batch_dict,
+    entry,
+    json_response,
+    make_downloader,
+    pointer_bytes,
+    register_pointer_then_object,
+)
 
 
 @pytest.fixture
@@ -163,14 +125,14 @@ async def test_connection_error_mid_stream(httpserver, tmp_path):
     # 服务端中途断连（httpx RemoteProtocolError）：映射为可重试错误；
     # max_retries=0 时由 with_retry 立即包成 InmindHubRetryExhausted（C12），
     # C11 起保留 .part + sidecar 供断点续传；异常不含原始细节。
-    class _BrokenBody(_FakeResponse):
+    class _BrokenBody(FakeResponse):
         async def aiter_bytes(self, chunk_size: int):
             yield b'partial'
             import httpx
 
             raise httpx.RemoteProtocolError('connection lost mid-body')
 
-    stub = _StubClient([_BrokenBody(200)])
+    stub = StubClient([_BrokenBody(200)])
     async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         with pytest.raises(InmindHubRetryExhausted) as error:
@@ -220,16 +182,6 @@ async def test_401_403_mapping(httpserver, tmp_path):
 # ---------------------------------------------------------------------------
 # LFS 下载
 # ---------------------------------------------------------------------------
-
-
-def register_pointer_then_object(httpserver, ptr, object_payload, *, object_headers=None):
-    """raw GET 返回 pointer，随后 LFS 实体 GET 返回 object_payload。"""
-    httpserver.expect_oneshot_request(RAW_RE).respond_with_response(
-        Response(response=ptr, content_type='application/octet-stream')
-    )
-    httpserver.expect_oneshot_request(re.compile(r'/lfs-object')).respond_with_response(
-        Response(response=object_payload, headers=object_headers or {})
-    )
 
 
 async def test_mixed_lfs_and_repeated_oid_downloaded_once(httpserver, tmp_path):
@@ -502,46 +454,8 @@ async def test_batch_error_status_rejected(httpserver, tmp_path):
 # ---------------------------------------------------------------------------
 
 
-class _FakeResponse:
-    def __init__(self, status: int, headers: dict[str, str] | None = None):
-        self.status_code = status
-        self.headers = headers or {}
-
-    async def __aenter__(self) -> _FakeResponse:
-        return self
-
-    async def __aexit__(self, *exc_info: object) -> bool:
-        return False
-
-    async def aiter_bytes(self, chunk_size: int):
-        # 默认空实体。
-        if False:
-            yield b''
-
-
-class _CookieJar:
-    def clear(self) -> None:
-        pass
-
-
-class _StubClient:
-    """只服务重定向验证：按序返回 FakeResponse，记录每次请求的 url 与 headers。"""
-
-    def __init__(self, responses: list[_FakeResponse]):
-        self.responses = list(responses)
-        self.requests: list[tuple[str, dict[str, str]]] = []
-        self.cookies = _CookieJar()
-
-    def stream(self, method: str, url: str, headers: dict[str, str] | None = None):
-        self.requests.append((url, headers or {}))
-        return self.responses.pop(0)
-
-    async def aclose(self) -> None:
-        pass
-
-
 async def test_redirect_https_downgrade_rejected(httpserver, tmp_path):
-    stub = _StubClient([_FakeResponse(302, {'Location': 'http://insecure.example/x'})])
+    stub = StubClient([FakeResponse(302, {'Location': 'http://insecure.example/x'})])
     async with make_downloader(httpserver, tmp_path) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         with pytest.raises(GiteaLfsDownloadError):
@@ -554,10 +468,10 @@ async def test_redirect_https_downgrade_rejected(httpserver, tmp_path):
 
 async def test_redirect_relative_location_resolved(httpserver, tmp_path):
     # 相对 Location 以当前 URL 为基准解析；同源重定向保留凭证头。
-    stub = _StubClient(
+    stub = StubClient(
         [
-            _FakeResponse(302, {'Location': '/next'}),
-            _FakeResponse(200),
+            FakeResponse(302, {'Location': '/next'}),
+            FakeResponse(200),
         ]
     )
     async with make_downloader(httpserver, tmp_path) as downloader:
@@ -577,8 +491,8 @@ async def test_redirect_relative_location_resolved(httpserver, tmp_path):
 
 async def test_redirect_limit_enforced(httpserver, tmp_path):
     # 5 跳后仍重定向 → 报错，不再继续。
-    responses = [_FakeResponse(302, {'Location': f'/r{i}'}) for i in range(6)]
-    stub = _StubClient(responses)
+    responses = [FakeResponse(302, {'Location': f'/r{i}'}) for i in range(6)]
+    stub = StubClient(responses)
     async with make_downloader(httpserver, tmp_path) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         with pytest.raises(GiteaLfsDownloadError):

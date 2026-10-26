@@ -11,65 +11,16 @@ import hashlib
 
 import httpx
 import pytest
-from test_downloader import TOKEN, make_downloader
 
 from inmind_hub.downloader.resume import ResumeState, meta_path, write_resume_state
 from inmind_hub.errors import GiteaDownloadSizeMismatch, InmindHubRetryExhausted
+from tests.downloader.support import TOKEN, ScriptedClient, ScriptedResponse, make_downloader
 
 URL = 'http://objects.example/data'
 # 16 字节，cut=7 与 make_downloader 的 chunk_size=7 对齐，便于构造首段
 PAYLOAD = b'0123456789abcdef'
 CUT = 7
 HEADERS = {'Authorization': f'token {TOKEN}'}
-
-
-class _ScriptedResponse:
-    """预编排的流式响应：按序吐出字节块，可选在块间抛出连接类异常。"""
-
-    def __init__(
-        self,
-        status: int,
-        headers: dict[str, str] | None = None,
-        chunks: list[bytes] | None = None,
-        error: Exception | None = None,
-    ):
-        self.status_code = status
-        self.headers = headers or {}
-        self._chunks = chunks or []
-        self._error = error
-
-    async def __aenter__(self) -> _ScriptedResponse:
-        return self
-
-    async def __aexit__(self, *exc_info: object) -> bool:
-        return False
-
-    async def aiter_bytes(self, chunk_size: int):
-        for chunk in self._chunks:
-            yield chunk
-        if self._error is not None:
-            raise self._error
-
-
-class _CookieJar:
-    def clear(self) -> None:
-        pass
-
-
-class _ScriptedClient:
-    """按序返回预编排响应；记录每次请求的 url 与 headers 供断言。"""
-
-    def __init__(self, responses: list[_ScriptedResponse]):
-        self.responses = list(responses)
-        self.requests: list[tuple[str, dict[str, str]]] = []
-        self.cookies = _CookieJar()
-
-    def stream(self, method: str, url: str, headers: dict[str, str] | None = None):
-        self.requests.append((url, headers or {}))
-        return self.responses.pop(0)
-
-    async def aclose(self) -> None:
-        pass
 
 
 def _stage_partial(tmp_path, cut: int = CUT) -> None:
@@ -95,18 +46,18 @@ async def _stream(downloader, tmp_path, **kwargs):
 
 async def test_resume_after_interruption(httpserver, tmp_path):
     """中断保留 .part + sidecar；续传只请求剩余字节，一次成功收尾。"""
-    first = _ScriptedResponse(
+    first = ScriptedResponse(
         200,
         {'ETag': '"v1"'},
         chunks=[PAYLOAD[:CUT]],
         error=httpx.RemoteProtocolError('connection lost mid-body'),
     )
-    second = _ScriptedResponse(
+    second = ScriptedResponse(
         206,
         {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}'},
         chunks=[PAYLOAD[CUT:]],
     )
-    stub = _ScriptedClient([first, second])
+    stub = ScriptedClient([first, second])
     async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         with pytest.raises(InmindHubRetryExhausted):
@@ -129,18 +80,18 @@ async def test_resume_after_interruption(httpserver, tmp_path):
 async def test_resume_reports_only_new_bytes(httpserver, tmp_path):
     """进度回调只统计续传新增字节，不重报已有部分。"""
     seen: list[int] = []
-    first = _ScriptedResponse(
+    first = ScriptedResponse(
         200,
         {'ETag': '"v1"'},
         chunks=[PAYLOAD[:CUT]],
         error=httpx.RemoteProtocolError('lost'),
     )
-    second = _ScriptedResponse(
+    second = ScriptedResponse(
         206,
         {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}'},
         chunks=[PAYLOAD[CUT:12], PAYLOAD[12:]],
     )
-    stub = _ScriptedClient([first, second])
+    stub = ScriptedClient([first, second])
     async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         with pytest.raises(InmindHubRetryExhausted):
@@ -156,14 +107,14 @@ async def test_resume_reports_only_new_bytes(httpserver, tmp_path):
 async def test_etag_change_restarts_full_download(httpserver, tmp_path):
     """If-Range 失效（服务端回 200 + 新 ETag）：截断全量重写。"""
     new_payload = b'X' * len(PAYLOAD)
-    first = _ScriptedResponse(
+    first = ScriptedResponse(
         200,
         {'ETag': '"old"'},
         chunks=[PAYLOAD[:CUT]],
         error=httpx.RemoteProtocolError('lost'),
     )
-    second = _ScriptedResponse(200, {'ETag': '"new"'}, chunks=[new_payload])
-    stub = _ScriptedClient([first, second])
+    second = ScriptedResponse(200, {'ETag': '"new"'}, chunks=[new_payload])
+    stub = ScriptedClient([first, second])
     async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         with pytest.raises(InmindHubRetryExhausted):
@@ -178,18 +129,18 @@ async def test_etag_change_restarts_full_download(httpserver, tmp_path):
 async def test_lfs_resume_verifies_oid(httpserver, tmp_path):
     """LFS 实体续传：已有字节补喂 SHA-256，收尾整体比对 oid 通过。"""
     oid = hashlib.sha256(PAYLOAD).hexdigest()
-    first = _ScriptedResponse(
+    first = ScriptedResponse(
         200,
         {'ETag': '"v1"'},
         chunks=[PAYLOAD[:CUT]],
         error=httpx.RemoteProtocolError('lost'),
     )
-    second = _ScriptedResponse(
+    second = ScriptedResponse(
         206,
         {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}'},
         chunks=[PAYLOAD[CUT:]],
     )
-    stub = _ScriptedClient([first, second])
+    stub = ScriptedClient([first, second])
     async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         with pytest.raises(InmindHubRetryExhausted):
@@ -201,7 +152,7 @@ async def test_lfs_resume_verifies_oid(httpserver, tmp_path):
 async def test_range_not_satisfiable_finalizes(httpserver, tmp_path):
     """本地碎片已完整时服务端回 416：零字节下载，校验收尾 + 原子替换。"""
     _stage_partial(tmp_path, cut=len(PAYLOAD))
-    stub = _ScriptedClient([_ScriptedResponse(416)])
+    stub = ScriptedClient([ScriptedResponse(416)])
     async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         await _stream(downloader, tmp_path)
@@ -213,7 +164,7 @@ async def test_range_not_satisfiable_finalizes(httpserver, tmp_path):
 async def test_range_not_satisfiable_incomplete_partial_is_corrupt(httpserver, tmp_path):
     """416 但碎片不完整：视为损坏，删除碎片并抛 size mismatch。"""
     _stage_partial(tmp_path, cut=CUT)
-    stub = _ScriptedClient([_ScriptedResponse(416)])
+    stub = ScriptedClient([ScriptedResponse(416)])
     async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         with pytest.raises(GiteaDownloadSizeMismatch):
@@ -226,9 +177,9 @@ async def test_range_not_satisfiable_incomplete_partial_is_corrupt(httpserver, t
 async def test_resume_range_mismatch_treated_as_corrupt(httpserver, tmp_path):
     """续传响应起点与本地碎片不一致（Content-Range 对不上）：损坏，全量重下。"""
     _stage_partial(tmp_path, cut=CUT)
-    wrong = _ScriptedResponse(206, {'Content-Range': f'bytes 3-{len(PAYLOAD) - 1}/{len(PAYLOAD)}'})
-    fresh = _ScriptedResponse(200, {'ETag': '"v2"'}, chunks=[PAYLOAD])
-    stub = _ScriptedClient([wrong, fresh])
+    wrong = ScriptedResponse(206, {'Content-Range': f'bytes 3-{len(PAYLOAD) - 1}/{len(PAYLOAD)}'})
+    fresh = ScriptedResponse(200, {'ETag': '"v2"'}, chunks=[PAYLOAD])
+    stub = ScriptedClient([wrong, fresh])
     async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         with pytest.raises(GiteaDownloadSizeMismatch):
@@ -255,13 +206,13 @@ async def test_pointer_redownload_keeps_lfs_fragment(httpserver, tmp_path):
     )
     # 同时残留一份无 sidecar 的 pointer 垃圾碎片
     (tmp_path / '0.part').write_bytes(b'x' * 50)
-    pointer = _ScriptedResponse(200, chunks=[b'version https://git-lfs.github.com/spec/v1\n'])
-    rest = _ScriptedResponse(
+    pointer = ScriptedResponse(200, chunks=[b'version https://git-lfs.github.com/spec/v1\n'])
+    rest = ScriptedResponse(
         206,
         {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}'},
         chunks=[PAYLOAD[CUT:]],
     )
-    stub = _ScriptedClient([pointer, rest])
+    stub = ScriptedClient([pointer, rest])
     async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         # raw/pointer 阶段：清掉垃圾 pointer 碎片，但实体碎片必须原样保留
@@ -290,7 +241,7 @@ async def test_lfs_entity_uses_separate_partial_suffix(httpserver, tmp_path):
     回归测试：补丁曾把 ``.lfs.part`` 错加到 raw 调用上、实体调用漏加，
     单文件字节级测试仍"碰巧通过"，靠真实 e2e 轮询才暴露——此测试锁死接线。
     """
-    from test_downloader import (
+    from tests.downloader.support import (
         BATCH_URI,
         batch_dict,
         entry,
@@ -342,7 +293,7 @@ async def test_stale_fragment_restarts_full_download(httpserver, tmp_path, stage
     else:  # corrupt_meta
         partial.write_bytes(PAYLOAD[:CUT])
         meta_path(partial).write_text('{corrupt', encoding='utf-8')
-    stub = _ScriptedClient([_ScriptedResponse(200, {'ETag': '"v1"'}, chunks=[PAYLOAD])])
+    stub = ScriptedClient([ScriptedResponse(200, {'ETag': '"v1"'}, chunks=[PAYLOAD])])
     async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         await _stream(downloader, tmp_path)
@@ -367,12 +318,12 @@ async def test_lfs_resume_across_presigned_url_rotation(httpserver, tmp_path):
         entity_partial,
         ResumeState(url=old_url, size=len(PAYLOAD), etag='"v1"', lfs=True, oid=oid),
     )
-    rest = _ScriptedResponse(
+    rest = ScriptedResponse(
         206,
         {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}'},
         chunks=[PAYLOAD[CUT:]],
     )
-    stub = _ScriptedClient([rest])
+    stub = ScriptedClient([rest])
     async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         await downloader._stream(
@@ -402,7 +353,7 @@ async def test_lfs_oid_mismatch_restarts_full(httpserver, tmp_path):
         partial,
         ResumeState(url=URL, size=len(PAYLOAD), etag=None, lfs=True, oid=other_oid),
     )
-    stub = _ScriptedClient([_ScriptedResponse(200, {'ETag': '"v1"'}, chunks=[PAYLOAD])])
+    stub = ScriptedClient([ScriptedResponse(200, {'ETag': '"v1"'}, chunks=[PAYLOAD])])
     async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         await downloader._stream(

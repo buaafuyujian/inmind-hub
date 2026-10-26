@@ -10,7 +10,11 @@ import hashlib
 import threading
 
 import pytest
-from test_downloader import (
+from werkzeug import Request, Response
+
+from inmind_hub.errors import InmindHubRetryExhausted
+from inmind_hub.progress import ProgressEvent, ProgressSnapshot, TransferHandle
+from tests.downloader.support import (
     BATCH_URI,
     DATA,
     RAW_RE,
@@ -20,10 +24,6 @@ from test_downloader import (
     make_downloader,
     pointer_bytes,
 )
-from werkzeug import Request, Response
-
-from inmind_hub.errors import InmindHubRetryExhausted
-from inmind_hub.progress import ProgressEvent, ProgressSnapshot, TransferHandle
 
 DATA_B = b'\xff\xd8\xff\xe0fake-jpg-content' * 3
 

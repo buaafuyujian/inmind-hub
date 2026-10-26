@@ -18,7 +18,12 @@ import re
 
 import httpx
 import pytest
-from test_upload import (
+from werkzeug import Response
+
+from inmind_hub.config import HubConfig
+from inmind_hub.errors import GiteaLfsUploadError, InmindHubRetryExhausted
+from inmind_hub.progress import TransferHandle
+from tests.uploader.support import (
     BATCH_URI,
     REPO,
     SIZE,
@@ -27,11 +32,6 @@ from test_upload import (
     make_uploader,
     upload_row,
 )
-from werkzeug import Response
-
-from inmind_hub.config import HubConfig
-from inmind_hub.errors import GiteaLfsUploadError, InmindHubRetryExhausted
-from inmind_hub.progress import TransferHandle
 
 # 毫秒级退避：专注"重试了没有"，不浪费测试时间在等待上
 FAST_RETRY = {'max_retries': 5, 'backoff_base': 0.001, 'backoff_cap': 0.001}
