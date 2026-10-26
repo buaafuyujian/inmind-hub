@@ -205,18 +205,18 @@ def _a2c_explicit_push(repo2: Repo, ref: bytes, remote_head: bytes,
     client.send_pack 并自带 generate_pack_data：只打包显式清单内的对象
     （新提交 + 树 + blob），不下钻父链；父对象不在清单中（服务端已持有）。
     """
-    print("\n-- A2c 显式对象清单 push（绕过缺父下钻）--")
+    print('\n-- A2c 显式对象清单 push（绕过缺父下钻）--')
     objects = _collect_local_objects(repo2.object_store, commit_id)
-    print(f"  显式清单 {len(objects)} 个对象（commit/tree/blob），不含缺失父提交")
+    print(f'  显式清单 {len(objects)} 个对象（commit/tree/blob），不含缺失父提交')
     client, path = get_transport_and_path(
-        _remote_git_url(), username="inmind-hub", password=TOKEN,
+        _remote_git_url(), username='inmind-hub', password=TOKEN,
     )
 
     def update_refs(refs: dict[bytes, bytes]) -> dict[bytes, bytes]:
         # dulwich 约定：返回值只给"新 SHA"（删除时给 ZERO_SHA），
         # old 由客户端从服务端通告的 refs 快照自动填入（协议 v0 的 CAS 语义），
         # 因此非快进覆盖天然成立 —— 这正是 force push 的协议层表达。
-        assert remote_head == refs.get(ref), "fetch 后分支头发生了变化，需重试"
+        assert remote_head == refs.get(ref), 'fetch 后分支头发生了变化，需重试'
         return {ref: commit_id}
 
     def generate_pack_data(have, want, ofs_delta=True, progress=None):
@@ -229,10 +229,10 @@ def _a2c_explicit_push(repo2: Repo, ref: bytes, remote_head: bytes,
 
     result = client.send_pack(path.encode(), update_refs, generate_pack_data)
     refuse = _ref_rejected(result, ref.decode())
-    got = _raw_file("spike.txt", VERIFY_BRANCH)
-    _check("A2c 缺父提交 push 成功且内容正确",
-           refuse is None and got == files_v3["spike.txt"][0],
-           f"refuse={refuse!r}, got={got!r}")
+    got = _raw_file('spike.txt', VERIFY_BRANCH)
+    _check('A2c 缺父提交 push 成功且内容正确',
+           refuse is None and got == files_v3['spike.txt'][0],
+           f'refuse={refuse!r}, got={got!r}')
 
 
 def _pointer_file(oid: str, size: int) -> bytes:

@@ -344,10 +344,10 @@ def test_build_commit_parent_must_be_hex_not_raw_binary():
     build_commit 必须在入口拦截这种编程错误。
     """
     store = MemoryRepo().object_store
-    tree_id = build_tree(store, (("a.txt", b"a", 0o100644),))
-    raw_parent = bytes.fromhex("11" * 20)
-    with pytest.raises(ValueError, match="40 字节"):
-        build_commit(store, tree_id, [raw_parent], "msg", b"T <t@e>")
+    tree_id = build_tree(store, (('a.txt', b'a', 0o100644),))
+    raw_parent = bytes.fromhex('11' * 20)
+    with pytest.raises(ValueError, match='40 字节'):
+        build_commit(store, tree_id, [raw_parent], 'msg', b'T <t@e>')
 
 
 def test_build_commit_serializes_parent_line_as_ascii_hex():
@@ -355,15 +355,15 @@ def test_build_commit_serializes_parent_line_as_ascii_hex():
     40 字符 ASCII hex（git 对象格式硬性要求），不允许出现非 ASCII 字节。
     """
     store = MemoryRepo().object_store
-    tree_id = build_tree(store, (("a.txt", b"a", 0o100644),))
-    parent_hex = "ab" * 20
-    via_str = build_commit(store, tree_id, [parent_hex], "m1", b"T <t@e>")
-    via_bytes = build_commit(store, tree_id, [parent_hex.encode()], "m2", b"T <t@e>")
+    tree_id = build_tree(store, (('a.txt', b'a', 0o100644),))
+    parent_hex = 'ab' * 20
+    via_str = build_commit(store, tree_id, [parent_hex], 'm1', b'T <t@e>')
+    via_bytes = build_commit(store, tree_id, [parent_hex.encode()], 'm2', b'T <t@e>')
     for commit_id in (via_str, via_bytes):
         commit = store[commit_id]
-        raw_lines = commit.as_raw_string().split(b"\n")
-        parent_lines = [ln for ln in raw_lines if ln.startswith(b"parent ")]
-        assert parent_lines == [b"parent " + parent_hex.encode()]
+        raw_lines = commit.as_raw_string().split(b'\n')
+        parent_lines = [ln for ln in raw_lines if ln.startswith(b'parent ')]
+        assert parent_lines == [b'parent ' + parent_hex.encode()]
         # 整行必须是可打印 ASCII（二进制乱码会直接失败）
         assert all(32 <= byte <= 126 for line in raw_lines for byte in line)
 

@@ -38,7 +38,11 @@ target-version = "py310"
 line-length = 120
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B"]
+select = ["E", "F", "W", "I", "UP", "B", "Q"]
+
+[tool.ruff.lint.flake8-quotes]
+# 全项目既有惯例为单引号，固化为强制规则
+inline-quotes = "single"
 
 [tool.mypy]
 mypy_path = "src"
