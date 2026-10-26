@@ -1,0 +1,8 @@
+# 行尾统一 LF：仓库本身已全部 LF，此处固化约定，
+# 避免依赖各机器 core.autocrlf 本地设置导致工作区行尾漂移。
+* text=auto eol=lf
+
+# 二进制兜底（本仓库暂无，防御性声明）
+*.png binary
+*.jpg binary
+*.zip binary
