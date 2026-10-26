@@ -33,6 +33,8 @@ class InmindHubError(Exception):
     message = 'InMind Hub 操作失败'
     # None 表示"由 status_code 推导"；False 为显式不可重试（永久性错误）。
     retryable: bool | None = None
+    # 传输层命中 429 Retry-After 时挂载的秒数（retry.py 据此优先于指数退避）。
+    retry_after: float | None = None
 
     # 注意：首个位置参数是展示文案 message（与全部调用点一致），code 只能关键字传入。
     def __init__(self, message: str | None = None, code: str | None = None, *, path: str | None = None,

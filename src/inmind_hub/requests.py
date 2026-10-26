@@ -85,6 +85,7 @@ def coerce_download_request(
         })
         return config
     _require('download', {'repo': repo, 'commit': commit, 'directory': directory})
+    assert repo is not None and commit is not None and directory is not None  # _require 已保证
     return DownloadRequest(config=config, repo=repo, commit=commit, directory=directory,
                            files=files, progress=progress, provider=provider)
 
@@ -120,6 +121,8 @@ def coerce_upload_request(
         return config
     _require('upload', {'repo': repo, 'branch': branch, 'message': message,
                         'author_name': author_name, 'author_email': author_email, 'files': files})
+    assert (repo is not None and branch is not None and message is not None
+            and author_name is not None and author_email is not None and files is not None)  # _require 已保证
     return UploadRequest(config=config, repo=repo, branch=branch, message=message,
                          author_name=author_name, author_email=author_email, files=files,
                          policy=policy if policy is not None else GitattributesPolicy.AUTO,

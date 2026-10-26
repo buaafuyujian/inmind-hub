@@ -200,7 +200,9 @@ class HubConfig:
             if value is not None and (name in _MIN_VALUES or name in _NONEMPTY_FIELDS):
                 _validate(name, value)
             updates[name] = value
-        return replace(self, **updates)
+        # updates 的键取自 dataclass fields、值经 _parse_env/_DEFAULTS 按字段类型产出，
+        # mypy 无法对 **kwargs 做逐字段类型校验，此处以 ignore 声明该不变量。
+        return replace(self, **updates)  # type: ignore[arg-type]
 
 
 def _parse_env(var: str, raw: str, name: str) -> object:

@@ -45,11 +45,12 @@ def http_url(value: object, path: str) -> str:
     无内嵌用户名密码的 HTTP(S)：内嵌凭证会诱导 httpx 生成 Authorization
     头，把用户看不到的凭据发往第三方主机。
     """
+    if not isinstance(value, str):
+        raise GiteaLfsInvalidResponse('Git LFS 下载地址无效', path=path)
     try:
-        parsed = urlsplit(value)  # type: ignore[arg-type]
+        parsed = urlsplit(value)
         valid = (
-            isinstance(value, str)
-            and not any(ord(char) <= 32 or ord(char) == 127 for char in value)
+            not any(ord(char) <= 32 or ord(char) == 127 for char in value)
             and '\\' not in value
             and parsed.scheme in ('http', 'https')
             and parsed.hostname
@@ -63,7 +64,7 @@ def http_url(value: object, path: str) -> str:
         valid = False
     if not valid:
         raise GiteaLfsInvalidResponse('Git LFS 下载地址无效', path=path)
-    return value  # type: ignore[return-value]
+    return value
 
 
 def action_headers(raw_headers: object, path: str) -> dict[str, str]:

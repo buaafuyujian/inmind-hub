@@ -331,7 +331,7 @@ class _RestProbe:
         parents = data.get('parents') if isinstance(data, dict) else None
         if isinstance(parents, list) and parents and isinstance(parents[0], dict):
             parent = parents[0].get('sha')
-            if valid_commit(parent):
+            if isinstance(parent, str) and valid_commit(parent):
                 return parent
         return ''
 

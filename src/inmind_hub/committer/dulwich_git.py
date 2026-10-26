@@ -40,7 +40,7 @@ import httpx
 import urllib3.exceptions
 from dulwich.client import HTTPUnauthorized, SendPackResult, get_transport_and_path
 from dulwich.object_store import generate_unpacked_objects
-from dulwich.objects import Blob, Commit, Tree
+from dulwich.objects import Blob, Commit, ObjectID, Tree
 from dulwich.repo import Repo
 
 from ..config import HubConfig
@@ -145,7 +145,7 @@ def _merge_gitattributes(request: CommitRequest, patterns: tuple[str, ...]) -> t
     return tuple(entries)
 
 
-def build_tree(store: Any, files: Sequence[TreeEntry]) -> bytes:
+def build_tree(store: Any, files: Sequence[TreeEntry]) -> ObjectID:
     """把扁平的 (路径, 内容, 模式) 清单递归写成一棵 git tree，返回 tree id。
 
     独立成纯函数的理由：树构造是提交器里最易错的一环（git 要求树条目
@@ -173,7 +173,7 @@ def build_tree(store: Any, files: Sequence[TreeEntry]) -> bytes:
         content, mode = entries[name]
         blob = Blob.from_string(content)
         store.add_object(blob)
-        tree.add(name.encode(), mode, blob.id)
+        tree.add(name.encode(), mode, ObjectID(blob.id))
     for name in sorted(subdirs):
         sub_id = build_tree(store, subdirs[name])
         tree.add(name.encode(), 0o040000, sub_id)
@@ -184,7 +184,8 @@ def build_tree(store: Any, files: Sequence[TreeEntry]) -> bytes:
 def build_commit(
     store: Any,
     tree_id: bytes,
-    parents: list[bytes],
+    # 接受 str 是有意的防御性规整（docstring 已记录勿回退），签名如实反映。
+    parents: Sequence[bytes | str],
     message: str,
     author: bytes,
 ) -> bytes:
@@ -200,7 +201,7 @@ def build_commit(
     # 会是二进制乱码 —— 本地 rev-list 报 invalid object，服务端 receive-pack
     # 表现为 "missing necessary objects"（C14 抓包对比实验实锤，勿回退）。
     # 这里统一规整 str/bytes → hex bytes，非法输入按编程错误抛 ValueError。
-    hex_parents: list[bytes] = []
+    hex_parents: list[ObjectID] = []
     for parent in parents:
         if isinstance(parent, str):
             parent = parent.encode()
@@ -208,7 +209,7 @@ def build_commit(
             raise ValueError(
                 f'父提交必须是 40 字节 ASCII hex，得到 {len(parent)} 字节（疑为原始二进制 SHA）'
             )
-        hex_parents.append(parent)
+        hex_parents.append(ObjectID(parent))
     commit.parents = hex_parents
     commit.author = commit.committer = author
     commit.author_time = commit.commit_time = now
@@ -305,6 +306,7 @@ class _RestRepoApi:
             # 空仓库没有有效提交可作父提交（git_client.py 语义平移）
             raise GiteaDefaultBranchUnavailable
         base_commit = self._branch_head(repo, default_branch, missing_ok=False)
+        assert base_commit is not None  # missing_ok=False 时缺失即抛错
         target_head = self._branch_head(repo, branch, missing_ok=True)
         return RepoSnapshot(
             default_branch=default_branch,
@@ -465,11 +467,12 @@ class DulwichCommitter:
                 raise GiteaBaseBranchChanged(retryable=True)
             return {ref_b: commit_id}
 
-        def generate_pack_data(have: object, want: object, ofs_delta: bool = True, progress: object = None):
+        def generate_pack_data(have: object, want: object, ofs_delta: bool = True,
+                               progress: Callable[..., None] | None = None):
             # 显式忽略 have/want：清单已确定（新提交+树+blob，缺父截断），
             # 不下钻父链；清单外对象（缺失父链）由服务端持有/去重。
             unpacked = generate_unpacked_objects(
-                store, [(oid, None) for oid in objects],
+                store, [(ObjectID(oid), None) for oid in objects],
                 ofs_delta=ofs_delta, progress=progress,
             )
             return len(objects), iter(unpacked)

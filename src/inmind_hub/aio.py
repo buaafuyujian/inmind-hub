@@ -76,9 +76,10 @@ async def download_async(
     if cfg.connect_timeout is None:
         cfg = cfg.resolve()
     provider = request.provider
-    owns_provider = provider is None
-    if owns_provider:
-        provider = GiteaProvider(cfg)
+    owned: GiteaProvider | None = None
+    if provider is None:
+        owned = GiteaProvider(cfg)
+        provider = owned
     try:
         entries = request.files
         if entries is None:
@@ -88,8 +89,8 @@ async def download_async(
         ) as downloader:
             return await downloader.download(entries)
     finally:
-        if owns_provider:
-            await provider.aclose()
+        if owned is not None:
+            await owned.aclose()
 
 
 async def upload_async(

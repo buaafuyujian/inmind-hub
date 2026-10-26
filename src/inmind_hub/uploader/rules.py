@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import NoReturn
 from urllib.parse import urlsplit
 
 from ..errors import GiteaLfsUploadError, GiteaLfsVerifyError
@@ -78,7 +79,7 @@ def valid_branch_name(branch: object) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _raise_direction(message: str, path: str | None, *, verify: bool) -> None:
+def _raise_direction(message: str, path: str | None, *, verify: bool) -> NoReturn:
     """按传输方向选择异常类：校验失败（verify 阶段）与上传失败分属两类。"""
     cls = GiteaLfsVerifyError if verify else GiteaLfsUploadError
     raise cls(message, path=path)
@@ -90,11 +91,12 @@ def upload_url(value: object, path: str, *, verify: bool) -> str:
     只允许无内嵌凭证的 HTTP(S)：href 里若带 user:pass@，httpx 会据此生成
     Authorization 头，把用户看不到的凭据发往该主机（无论同源还是跨源）。
     """
+    if not isinstance(value, str):
+        _raise_direction('Git LFS 上传地址无效', path, verify=verify)
     try:
-        parsed = urlsplit(value)  # type: ignore[arg-type]
+        parsed = urlsplit(value)
         valid = (
-            isinstance(value, str)
-            and not any(ord(char) <= 32 or ord(char) == 127 for char in value)
+            not any(ord(char) <= 32 or ord(char) == 127 for char in value)
             and '\\' not in value
             and parsed.scheme in ('http', 'https')
             and parsed.hostname
@@ -108,7 +110,7 @@ def upload_url(value: object, path: str, *, verify: bool) -> str:
         valid = False
     if not valid:
         _raise_direction('Git LFS 上传地址无效', path, verify=verify)
-    return value  # type: ignore[return-value]
+    return value
 
 
 def action_headers(raw: object, path: str, *, verify: bool) -> dict[str, str]:

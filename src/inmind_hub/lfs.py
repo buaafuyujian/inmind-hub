@@ -36,9 +36,9 @@ def parse_pointer(head: bytes, *, path: str | None = None) -> dict | None:
     """
     if not head.startswith(_POINTER_PREFIX):
         return None
-    if len(head) >= POINTER_MAX_SIZE or _POINTER_RE.fullmatch(head) is None:
-        raise GiteaLfsInvalidPointer(path=path)
     match = _POINTER_RE.fullmatch(head)
+    if len(head) >= POINTER_MAX_SIZE or match is None:
+        raise GiteaLfsInvalidPointer(path=path)
     return {'oid': match[1].decode('ascii'), 'size': int(match[2])}
 
 
