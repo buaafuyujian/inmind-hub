@@ -24,10 +24,13 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
+
+logger = logging.getLogger(__name__)
 
 EventKind = Literal['file_start', 'file_bytes', 'file_done', 'file_failed']
 
@@ -265,4 +268,5 @@ class TransferHandle:
             try:
                 callback(event)
             except Exception:  # noqa: BLE001 -- 观测回调绝不影响传输主流程
-                pass
+                # 仍要留痕：吞掉是为保护传输，不是让回调里的 bug 无声消失。
+                logger.warning('进度回调 %r 抛出异常，已吞掉', callback, exc_info=True)
