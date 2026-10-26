@@ -13,6 +13,7 @@ import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, fields, replace
+from functools import lru_cache
 
 # 内置 LFS pattern 模板：HF Hub 默认 .gitattributes 模板 ∪ ModelScope 默认列表，
 # 与 Label Studio lfs_client.PATTERNS 保持顺序一致（已确认清单，D9）。
@@ -324,15 +325,11 @@ def _strip_prefix(path: str) -> str:
     return normalized
 
 
-_COMPILED_CACHE: dict[str, tuple[re.Pattern[str], bool]] = {}
-
-
+# pattern 可由调用方自定义注入（lfs_patterns），无界 dict 缓存会在长驻进程里
+# 无限累积；lru_cache 有界且线程安全，语义与手写缓存一致。
+@lru_cache(maxsize=256)
 def _compiled(pattern: str) -> tuple[re.Pattern[str], bool]:
-    hit = _COMPILED_CACHE.get(pattern)
-    if hit is None:
-        hit = _pattern_to_regex(pattern)
-        _COMPILED_CACHE[pattern] = hit
-    return hit
+    return _pattern_to_regex(pattern)
 
 
 def matches_pattern(path: str, pattern: str) -> bool:
