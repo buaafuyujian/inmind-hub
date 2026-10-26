@@ -38,6 +38,7 @@ from inmind_hub.committer import (
 )
 from inmind_hub.config import DEFAULT_LFS_PATTERNS, HubConfig
 from inmind_hub.errors import GiteaPushRejected, InmindDefaultBranchOverwriteForbidden
+from inmind_hub.http import DEFAULT_USER_AGENT
 
 pytestmark = pytest.mark.e2e
 
@@ -71,7 +72,8 @@ def repo() -> str:
 
 
 def _headers(config: HubConfig) -> dict:
-    return {'Authorization': f'token {config.token}'}
+    # UA 必须带 git/ 前缀：InMind 网关按 UA 分流，httpx 默认 UA 会被路由到前端 SPA
+    return {'Authorization': f'token {config.token}', 'User-Agent': DEFAULT_USER_AGENT}
 
 
 def _rest(config: HubConfig, method: str, path: str) -> httpx.Response:

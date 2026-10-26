@@ -16,7 +16,9 @@ def resolved():
 async def test_user_agent_fixed(resolved):
     async with create_async_client(resolved) as client:
         assert client.headers['user-agent'] == DEFAULT_USER_AGENT
-        assert client.headers['user-agent'].startswith('inmind-hub/')
+        # InMind 网关按 UA 分流：git/ 前缀才会被路由到 Gitea 后端
+        assert client.headers['user-agent'].startswith('git/')
+        assert 'inmind-hub/' in client.headers['user-agent']
 
 
 async def test_user_agent_override(resolved):

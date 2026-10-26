@@ -33,7 +33,11 @@ try:
 except metadata.PackageNotFoundError:  # 源码直跑、未安装元数据时的回退
     __version__ = '0.0.0'
 
-DEFAULT_USER_AGENT = f'inmind-hub/{__version__}'
+# 默认 UA 必须带 git/ 前缀：InMind 网关按 UA 分流，纯 inmind-hub/x.y.z 会被
+# 路由到前端 SPA（200 + text/html）而不是 Gitea 后端（C18 实测 inmind-ai.com
+# 复现：REST 元数据与 git smart HTTP 全部拿到 HTML）。与 raw_user_agent /
+# lfs_user_agent 的同款约定对齐。
+DEFAULT_USER_AGENT = f'git/2.40.0 (inmind-hub/{__version__})'
 
 # 进程级共享的默认 SSL 上下文。httpx 会为每个 AsyncClient 新建
 # ssl.create_default_context()，其中加载系统 CA 证书库在 Windows 上实测
