@@ -123,6 +123,8 @@ print(handle.snapshot())  # 不可变快照，适合 UI 轮询
 | [docs/08-gitless-upload.md](docs/08-gitless-upload.md) | 无 git 二进制上传方案评估（dulwich vs ChangeFiles API） |
 | [docs/09-commit-plan.md](docs/09-commit-plan.md) | 提交计划（C01-C20），当前进度以该文档为准 |
 
+版本变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+
 ## 路线图
 
 - **M0 骨架抽离**：包结构 + httpx 异步核心平移 + 双入口，行为不变。
