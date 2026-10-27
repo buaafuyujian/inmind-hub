@@ -58,7 +58,7 @@ class InmindHubError(Exception):
         # 调试友好：类名 + code + path，同样不含凭证
         return f'{type(self).__name__}(code={self.code!r}, path={self.path!r})'
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, object]:
         """跨 API 边界序列化：字段白名单，调用方不得自行拼接其他属性。"""
         return {
             'code': self.code,
@@ -254,7 +254,7 @@ class InmindExportResultUnknown(GiteaError):
         self.candidate_commit = candidate_commit
         super().__init__(*args, **kwargs)
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, object]:
         data = super().to_dict()
         data['candidate_commit'] = self.candidate_commit
         return data
@@ -279,7 +279,7 @@ class InmindHubRetryExhausted(InmindHubError):
         self.cause = cause
         super().__init__(*args, **kwargs)
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, object]:
         data = super().to_dict()
         data['original_code'] = self.original_code
         data['attempts'] = self.attempts

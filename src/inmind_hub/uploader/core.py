@@ -40,6 +40,7 @@ from ..config import (
 )
 from ..errors import GiteaLfsUploadError
 from ..http import create_async_client
+from ..lfs import LfsActionMap
 from ..paths import valid_relative_path
 from ..pool import ClientPool
 from ..progress import TransferHandle
@@ -191,7 +192,7 @@ class LfsUploader:
         return UploadResult(uploaded=uploaded, skipped=skipped, bytes_sent=bytes_sent)
 
     async def _run_group(
-        self, pairs: list[tuple[UploadArtifact, dict]]
+        self, pairs: list[tuple[UploadArtifact, LfsActionMap]]
     ) -> list[tuple[int, bool]]:
         """组内并发传输一批对象；池大小取 min(max_workers, 对象数)。
 
@@ -233,7 +234,7 @@ class LfsUploader:
     async def _run_pair(
         self,
         index: int,
-        pair: tuple[UploadArtifact, dict],
+        pair: tuple[UploadArtifact, LfsActionMap],
         pool: ClientPool,
         results: list[tuple[int, bool] | None],
     ) -> None:
@@ -243,7 +244,7 @@ class LfsUploader:
             results[index] = await self._transfer_one(item, actions, client)
 
     async def _transfer_one(
-        self, item: UploadArtifact, actions: dict, client: httpx.AsyncClient
+        self, item: UploadArtifact, actions: LfsActionMap, client: httpx.AsyncClient
     ) -> tuple[int, bool]:
         """按 actions 组合 PUT / 跳过 / verify；返回 (发送字节数, 是否跳过)。
 
@@ -262,7 +263,7 @@ class LfsUploader:
 
     async def _request_batch(
         self, group: list[UploadArtifact]
-    ) -> list[tuple[UploadArtifact, dict]]:
+    ) -> list[tuple[UploadArtifact, LfsActionMap]]:
         """委托 batch.LfsBatchRequester；保留方法以与下载侧结构对齐。"""
         return await self._batch.request_upload_actions(group)
 

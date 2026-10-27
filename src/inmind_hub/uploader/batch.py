@@ -17,12 +17,13 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import httpx
 
 from ..errors import GiteaLfsUploadError, InmindExportTimeout
 from ..http import raise_for_unexpected_status
+from ..lfs import LfsActionMap
 
 if TYPE_CHECKING:
     from .core import UploadArtifact  # 仅类型标注，避免运行时循环导入
@@ -52,7 +53,7 @@ class LfsBatchRequester:
 
     async def request_upload_actions(
         self, group: list[UploadArtifact]
-    ) -> list[tuple[UploadArtifact, dict]]:
+    ) -> list[tuple[UploadArtifact, LfsActionMap]]:
         """申请一批对象的上传 action；返回 [(artifact, actions)]，响应全字段校验。"""
         body = {
             'operation': 'upload',
@@ -98,7 +99,7 @@ class LfsBatchRequester:
 
 def _parse_batch(
     payload: object, expected: dict[str, UploadArtifact]
-) -> list[tuple[UploadArtifact, dict]]:
+) -> list[tuple[UploadArtifact, LfsActionMap]]:
     """逐对象核对 Batch 响应；任何不一致都整批拒绝（LS test_invalid_batch_prevents_put）。
 
     单个字段都不信任、必校验类型再取值；服务端在对象上返回 error 时
@@ -112,7 +113,7 @@ def _parse_batch(
     ):
         raise GiteaLfsUploadError('Git LFS 对象申请响应无效')
     seen: set[str] = set()
-    actions: list[tuple[UploadArtifact, dict]] = []
+    actions: list[tuple[UploadArtifact, LfsActionMap]] = []
     for row in payload['objects']:
         if not isinstance(row, dict) or not isinstance(row.get('oid'), str):
             raise GiteaLfsUploadError('Git LFS 对象申请响应无效')
@@ -127,7 +128,9 @@ def _parse_batch(
         ):
             raise GiteaLfsUploadError('Git LFS 对象申请响应无效')
         seen.add(oid)
-        actions.append((expected[oid], row.get('actions', {})))
+        raw_actions = row.get('actions', {})
+        # 仅收窄字典键形状，href/header 仍由 decide_action 逐字段校验。
+        actions.append((expected[oid], cast(LfsActionMap, raw_actions)))
     if seen != set(expected):
         raise GiteaLfsUploadError('Git LFS 对象申请不完整')
     return actions

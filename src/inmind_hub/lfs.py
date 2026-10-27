@@ -10,8 +10,27 @@ from __future__ import annotations
 import asyncio
 import re
 from pathlib import Path
+from typing import TypedDict
 
 from .errors import GiteaLfsInvalidPointer
+
+
+class LfsPointer(TypedDict):
+    """已完成严格格式校验的 LFS pointer。"""
+
+    oid: str
+    size: int
+
+
+class LfsAction(TypedDict, total=False):
+    """服务端原始 action 的键形状；字段值仍须逐项运行时校验。"""
+
+    href: object
+    header: object
+
+
+LfsActionMap = dict[str, LfsAction]
+
 
 POINTER_VERSION = 'version https://git-lfs.github.com/spec/v1'
 _POINTER_PREFIX = POINTER_VERSION.encode('ascii')
@@ -29,7 +48,7 @@ _POINTER_RE = re.compile(
 _OID_RE = re.compile(r'[0-9a-f]{64}')
 
 
-def parse_pointer(head: bytes, *, path: str | None = None) -> dict | None:
+def parse_pointer(head: bytes, *, path: str | None = None) -> LfsPointer | None:
     """解析文件头部字节。非 pointer 返回 None；损坏/超长/含扩展抛 GiteaLfsInvalidPointer。
 
     head 应为调用方有界读取的前 1025 字节（见 read_pointer）；传更长的字节串同样安全。
@@ -42,7 +61,7 @@ def parse_pointer(head: bytes, *, path: str | None = None) -> dict | None:
     return {'oid': match[1].decode('ascii'), 'size': int(match[2])}
 
 
-async def read_pointer(file_path: str | Path, *, path: str | None = None) -> dict | None:
+async def read_pointer(file_path: str | Path, *, path: str | None = None) -> LfsPointer | None:
     """有界读取本地文件头部并解析；不把大媒体文件载入内存。"""
     def _read() -> bytes:
         with open(file_path, 'rb') as stream:

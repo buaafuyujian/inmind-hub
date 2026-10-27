@@ -18,6 +18,7 @@ import httpx
 
 from ..errors import GiteaLfsBatchError, GiteaLfsInvalidResponse, GiteaLfsObjectError
 from ..http import raise_for_unexpected_status
+from ..lfs import LfsPointer
 from .rules import action_headers, http_url, origin
 
 
@@ -39,7 +40,7 @@ class LfsBatchRequester:
         self._token = token
         self._lfs_ua = lfs_user_agent
 
-    async def request_download_action(self, pointer: dict, *, path: str) -> tuple[str, dict[str, str]]:
+    async def request_download_action(self, pointer: LfsPointer, *, path: str) -> tuple[str, dict[str, str]]:
         """申请单个对象的下载地址，返回 ``(href, 请求头)``。
 
         返回的请求头已按凭证策略收尾（含 Accept-Encoding: identity 与
@@ -77,7 +78,7 @@ class LfsBatchRequester:
     def _auth_headers(self) -> dict[str, str]:
         return {'Authorization': f'token {self._token}'} if self._token else {}
 
-    def _parse_action(self, payload: object, pointer: dict, path: str) -> tuple[str, dict[str, str]]:
+    def _parse_action(self, payload: object, pointer: LfsPointer, path: str) -> tuple[str, dict[str, str]]:
         """校验 batch 响应结构并提取 download action；所有字段不信任、必校验。"""
         if (
             not isinstance(payload, dict)

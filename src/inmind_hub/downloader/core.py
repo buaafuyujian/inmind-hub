@@ -42,7 +42,7 @@ import httpx
 from ..config import DEFAULT_CHUNK_SIZE, DEFAULT_LFS_USER_AGENT, DEFAULT_MAX_WORKERS, HubConfig
 from ..errors import GiteaDownloadError, GiteaLfsInvalidPointer, GiteaLfsInvalidResponse
 from ..http import create_async_client
-from ..lfs import read_pointer
+from ..lfs import LfsPointer, read_pointer
 from ..paths import valid_commit, valid_relative_path
 from ..pool import ClientPool
 from ..progress import TransferHandle
@@ -171,7 +171,7 @@ class Downloader:
 
     async def _lfs_action(
         self,
-        pointer: dict,
+        pointer: LfsPointer,
         path: str,
         *,
         client: httpx.AsyncClient | None = None,
@@ -316,7 +316,7 @@ class Downloader:
 
     async def _materialize_lfs(
         self,
-        pointer: dict,
+        pointer: LfsPointer,
         destination: Path,
         registry: OidRegistry,
         path: str,
