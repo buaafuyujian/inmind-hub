@@ -26,10 +26,11 @@ file_download_url (Provider)
 
 ## M1 新增：并发模型
 
-- asyncio.Semaphore(max_workers=4) 按文件并发；同步外观经 asyncio.run 获得相同行为。
-- 每协程独立 httpx.AsyncClient，保持"凭证隔离以客户端为单位"的现有约束。
+- 固定数量的 worker 通过共享索引领取文件，最多创建 min(max_workers, 文件数) 个协程；
+  同步外观经 asyncio.run 获得相同行为。
+- 每个 worker 从客户端池独立检出 httpx.AsyncClient，保持"凭证隔离以客户端为单位"的现有约束。
 - LFS oid 去重注册表加 asyncio.Lock：同 oid 只下载一次，其余等待完成后复制（Windows 兼容优先复制）。
-- 单文件失败不影响其他文件；错误聚合返回，每项带 path 与错误码，保持现有错误归因契约。
+- 任一文件失败即 fail-fast：取消其余 worker 并等待收尾；多个文件同时失败时抛最小文件序号的异常。
 
 ## 进度上报（D10）
 

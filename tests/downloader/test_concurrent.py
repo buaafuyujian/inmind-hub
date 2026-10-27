@@ -7,6 +7,7 @@ request.path 自行分发（配合 threading.Lock 计数），与既有契约测
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import threading
@@ -18,8 +19,8 @@ from pytest_httpserver import HTTPServer
 from werkzeug import Request, Response
 
 from inmind_hub.config import HubConfig
-from inmind_hub.downloader import DownloadedFile, Downloader
-from inmind_hub.errors import InmindHubRetryExhausted
+from inmind_hub.downloader import DownloadedFile, Downloader, core
+from inmind_hub.errors import GiteaDownloadError, InmindHubRetryExhausted
 from inmind_hub.progress import TransferHandle
 from inmind_hub.providers import GiteaProvider
 from tests.downloader.support import (
@@ -60,6 +61,85 @@ async def test_concurrent_download_all_files_with_pool_limit(threaded_server, tm
     assert meter.max_seen <= 8
     assert meter.max_seen >= 2
     assert meter.total == 40
+
+
+async def test_concurrent_download_creates_bounded_workers(threaded_server, tmp_path, monkeypatch):
+    files = [entry(f'dir/f{i}.json', len(PAYLOAD)) for i in range(40)]
+    created_workers = 0
+    real_ensure_future = core.asyncio.ensure_future
+
+    def counted_ensure_future(awaitable):
+        nonlocal created_workers
+        created_workers += 1
+        return real_ensure_future(awaitable)
+
+    async def fake_run_one(index, file_entry, registry, pool, results):
+        async with pool.checkout():
+            await asyncio.sleep(0)
+            results[index] = DownloadedFile(
+                path=file_entry.path,
+                local=tmp_path / str(index),
+                size=len(PAYLOAD),
+            )
+
+    monkeypatch.setattr(core.asyncio, 'ensure_future', counted_ensure_future)
+    async with make_concurrent_downloader(threaded_server, tmp_path, max_workers=4) as downloader:
+        monkeypatch.setattr(downloader, '_run_one', fake_run_one)
+        results = await downloader.download(files)
+
+    assert created_workers == 4
+    assert results == [
+        DownloadedFile(path=f'dir/f{i}.json', local=tmp_path / str(i), size=len(PAYLOAD))
+        for i in range(40)
+    ]
+
+
+async def test_concurrent_download_raises_smallest_file_failure(threaded_server, tmp_path, monkeypatch):
+    """多个 worker 失败时按文件序号选错，而不是按 worker 创建顺序。"""
+    files = [entry(f'dir/f{i}.json', len(PAYLOAD)) for i in range(10)]
+    failed_indices = []
+
+    async def fake_run_one(index, file_entry, registry, pool, results):
+        if index in (1, 8):
+            failed_indices.append(index)
+            raise GiteaDownloadError('文件下载失败', path=file_entry.path, status_code=500)
+
+    async with make_concurrent_downloader(threaded_server, tmp_path, max_workers=8) as downloader:
+        monkeypatch.setattr(downloader, '_run_one', fake_run_one)
+        with pytest.raises(GiteaDownloadError) as info:
+            await downloader.download(files)
+
+    assert info.value.path == 'dir/f1.json'
+    assert set(failed_indices) == {1, 8}
+
+
+async def test_concurrent_download_cancellation_finishes_workers(threaded_server, tmp_path, monkeypatch):
+    """调用方取消下载时，全部固定 worker 都被取消并等待结束。"""
+    files = [entry(f'dir/f{i}.json', len(PAYLOAD)) for i in range(4)]
+    started = asyncio.Event()
+    workers = []
+    real_ensure_future = core.asyncio.ensure_future
+
+    def tracked_ensure_future(awaitable):
+        task = real_ensure_future(awaitable)
+        workers.append(task)
+        return task
+
+    async def fake_run_one(index, file_entry, registry, pool, results):
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(core.asyncio, 'ensure_future', tracked_ensure_future)
+    async with make_concurrent_downloader(threaded_server, tmp_path, max_workers=2) as downloader:
+        monkeypatch.setattr(downloader, '_run_one', fake_run_one)
+        download_task = asyncio.create_task(downloader.download(files))
+        await started.wait()
+        download_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await download_task
+
+    assert len(workers) == 2
+    assert all(worker.done() for worker in workers)
 
 
 # ---------------------------------------------------------------------------

@@ -195,8 +195,8 @@ class Downloader:
     async def download(self, files: Iterable[FileEntry]) -> list[DownloadedFile]:
         """完整下载所有文件后才返回；返回值不包含服务地址、Token 或 LFS 授权头。
 
-        并发推进各文件，失败 fail-fast：抛序号最小的失败（带 path），
-        未开始的文件不再下载。
+        固定数量的 worker 并发领取文件，失败 fail-fast：抛序号最小的
+        失败（带 path），未开始的文件不再下载。
         """
         entries = list(files)
         if not entries:
@@ -205,36 +205,47 @@ class Downloader:
         # max_workers=1 时池与任务调度是纯开销，直接走串行路径
         if self._max_workers == 1:
             return await self.download_serial(entries)
-        pool = ClientPool(self._config, min(self._max_workers, len(entries)))
+        worker_count = min(self._max_workers, len(entries))
+        pool = ClientPool(self._config, worker_count)
         registry = OidRegistry()
         results: list[DownloadedFile | None] = [None] * len(entries)
+        failures: dict[int, BaseException] = {}
+        next_index = 0
+
+        async def worker() -> None:
+            """循环领取文件，避免为整个清单预建协程。"""
+            nonlocal next_index
+            while next_index < len(entries):
+                # 单事件循环内领取与递增之间没有 await，无需额外加锁。
+                index = next_index
+                next_index += 1
+                try:
+                    await self._run_one(index, entries[index], registry, pool, results)
+                except asyncio.CancelledError:
+                    raise
+                except BaseException as exc:
+                    failures[index] = exc
+                    raise
+
         try:
-            tasks = [
-                asyncio.ensure_future(self._run_one(index, entry, registry, pool, results))
-                for index, entry in enumerate(entries)
-            ]
+            tasks = [asyncio.ensure_future(worker()) for _ in range(worker_count)]
             try:
-                _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+                await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
             except BaseException:
-                # download() 自身被取消（或 wait 出现异常）：取消全部任务并
+                # download() 自身被取消（或 wait 出现异常）：取消全部 worker 并
                 # 等待收尾，避免泄漏在途协程，原异常继续向上传播。
                 for task in tasks:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
                 raise
-            # fail-fast：取消未开始/在途的任务；已完成的成功任务不受影响。
-            for task in pending:
-                task.cancel()
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
-            # 多个任务几乎同时失败时，按文件序号取最小的那个抛出，
-            # 与串行版"先撞上的错误先抛"语义一致。
+            # fail-fast：取消其余 worker，并等待所有 worker 收尾。
             for task in tasks:
-                if task.cancelled():
-                    continue
-                failure = task.exception()
-                if failure is not None:
-                    raise failure
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            # 多个文件几乎同时失败时，按文件序号取最小的真实异常抛出。
+            if failures:
+                raise failures[min(failures)]
             # 无失败时全部任务已完成；results 按下标落位，天然保序。
             return [result for result in results if result is not None]
         finally:
