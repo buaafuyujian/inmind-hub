@@ -47,8 +47,10 @@ from ..committer.base import (
     GitattributesPolicy,
     TreeFile,
 )
-from ..config import DEFAULT_LFS_THRESHOLD, HubConfig, is_lfs_path, literal_lfs_pattern, matches_pattern
+from ..committer.dulwich_git import DulwichCommitter
+from ..config import DEFAULT_LFS_THRESHOLD, HubConfig
 from ..errors import GiteaBaseBranchChanged, InmindExportResultUnknown, InmindHubError
+from ..gitattributes import is_lfs_path, literal_lfs_pattern, matches_pattern
 from ..http import create_async_client
 from ..lfs import build_pointer
 from ..paths import valid_commit, valid_relative_path
@@ -134,14 +136,7 @@ async def upload_files(
         gitattributes_content=gitattributes_content,
         extra_lfs_patterns=extra_patterns,
     )
-    if committer is None:
-        # 延迟导入：模块级导入 DulwichCommitter 会与 committer 包形成循环
-        # （committer.dulwich_git 依赖 uploader.rules，spike C13 既有依赖）。
-        from ..committer.dulwich_git import DulwichCommitter
-
-        active_committer: Committer = DulwichCommitter(config)
-    else:
-        active_committer = committer
+    active_committer = committer if committer is not None else DulwichCommitter(config)
     active_probe = probe if probe is not None else _RestProbe(config)
     outcome = await _commit_with_recovery(active_committer, request, active_probe)
     return UploadOutcome(

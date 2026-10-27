@@ -21,6 +21,7 @@ from typing import NoReturn
 from urllib.parse import urlsplit
 
 from ..errors import GiteaLfsUploadError, GiteaLfsVerifyError
+from ..paths import valid_branch_name as valid_branch_name
 
 # HTTP 请求头名规则（RFC 9110 token）；action.header 的键必须整体匹配，
 # 否则构造请求时可能产生歧义或被中间件改写。
@@ -30,11 +31,6 @@ HEADER_NAME_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 FORBIDDEN_ACTION_HEADERS = frozenset(
     {'host', 'content-length', 'transfer-encoding', 'connection'}
 )
-
-# git check-ref-format 的分支规则（SDK 不依赖 git 可执行文件）：
-# 拒绝空/前导减号/refs/ 前缀/双点/控制字符/空白/通配符，以及以斜杠、点或 .lock 结尾；
-# 路径段不能以点开头，单独的 @ 也不可作为分支名。
-_BRANCH_FORBIDDEN_CHARS = re.compile(r'[\x00-\x20\x7f~^:?*\[\\]')
 
 
 @dataclass(frozen=True)
@@ -54,27 +50,6 @@ def origin(url: str) -> tuple[str, str | None, int]:
     """返回 (scheme, hostname, port)；端口缺省值按 scheme 补齐，供同源比较。"""
     parsed = urlsplit(url)
     return parsed.scheme, parsed.hostname, parsed.port or (443 if parsed.scheme == 'https' else 80)
-
-
-# ---------------------------------------------------------------------------
-# 调用方输入校验
-# ---------------------------------------------------------------------------
-
-
-def valid_branch_name(branch: object) -> bool:
-    """校验分支名（对齐 git check-ref-format，不依赖 git 可执行文件）。"""
-    return (
-        isinstance(branch, str)
-        and bool(branch)
-        and branch != '@'
-        and not branch.startswith(('-', 'refs/'))
-        and not branch.endswith(('/', '.'))
-        and all(part and not part.startswith('.') and not part.endswith('.lock') for part in branch.split('/'))
-        and '..' not in branch
-        and '//' not in branch
-        and '@{' not in branch
-        and _BRANCH_FORBIDDEN_CHARS.search(branch) is None
-    )
 
 
 # ---------------------------------------------------------------------------

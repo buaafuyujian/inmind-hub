@@ -59,8 +59,7 @@ from ..errors import (
     InmindGitCommitFailed,
 )
 from ..http import create_sync_client
-from ..paths import valid_commit, valid_relative_path
-from ..uploader.rules import valid_branch_name
+from ..paths import valid_branch_name, valid_commit, valid_relative_path
 from .base import (
     CommitOutcome,
     CommitRequest,

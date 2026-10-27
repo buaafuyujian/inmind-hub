@@ -53,12 +53,13 @@ inmind_hub/
 │   ├── api.py                  # 同步门面：薄包装 aio
 │   ├── sync.py                 # 旧同步导入路径的兼容 shim
 │   ├── config.py               # HubConfig、环境变量加载与 LFS pattern 配置
+│   ├── gitattributes.py        # gitattributes 子集匹配与 LFS 字面模式生成
 │   ├── errors.py               # 异常与错误码体系
 │   ├── retry.py                # 异步指数退避
 │   ├── http.py                 # httpx Client 工厂：trust_env=False、UA、超时
 │   ├── filters.py              # 观察型 HTTP 过滤链与内建脱敏日志
 │   ├── middlewares.py          # 改写型 HTTP transport 中间件与异常脱敏日志
-│   ├── paths.py                # 仓库相对路径与完整提交 SHA 校验
+│   ├── paths.py                # 仓库相对路径、分支名与完整提交 SHA 校验
 │   ├── pool.py                 # 下载/上传共享的并发客户端工作池
 │   ├── requests.py             # DownloadRequest / UploadRequest 与参数归一化
 │   ├── progress.py             # TransferHandle：快照查询与事件订阅
@@ -92,6 +93,7 @@ inmind_hub/
 └── tests/
     ├── conftest.py             # 公共测试夹具
     ├── test_config.py          # 配置与默认值
+    ├── test_gitattributes.py   # gitattributes 匹配与字面模式
     ├── test_errors.py          # 异常与错误码
     ├── test_facade.py          # 包级门面
     ├── test_filters.py         # HTTP 过滤链
