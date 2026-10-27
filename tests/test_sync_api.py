@@ -44,6 +44,23 @@ def test_sync_download_serial(httpserver, tmp_path):
         assert (tmp_path / str(i)).read_bytes() == PAYLOAD
 
 
+def test_sync_download_resolves_partial_config(httpserver, tmp_path, monkeypatch):
+    """只显式设置连接超时时，其余字段仍从环境与默认值补全。"""
+    monkeypatch.setenv('INMIND_HUB_READ_TIMEOUT', '7')
+    httpserver.expect_request(RAW_RE).respond_with_data(PAYLOAD)
+    cfg = HubConfig(
+        base_url=httpserver.url_for('/'),
+        token=TOKEN,
+        connect_timeout=5,
+        max_workers=1,
+    )
+
+    results = sync.download(cfg, 'owner/repo', COMMIT, tmp_path, files=[entry('a.txt', len(PAYLOAD))])
+
+    assert [result.path for result in results] == ['a.txt']
+    assert (tmp_path / '0').read_bytes() == PAYLOAD
+
+
 def test_sync_download_concurrent(threaded_server, tmp_path):
     threaded_server.expect_request(RAW_RE).respond_with_data(PAYLOAD)
     files = [entry(f'dir/f{i}.json', len(PAYLOAD)) for i in range(30)]

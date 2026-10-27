@@ -110,6 +110,23 @@ async def run_upload(config, files, *, committer, probe, **kwargs: object) -> Up
 # ---------------------------------------------------------------------------
 
 
+async def test_partial_config_is_resolved_before_upload(httpserver, tmp_path):
+    """直接调用上传编排时，部分显式配置也会先完整解析。"""
+    local = write(tmp_path, 'note.txt', b'hello\n')
+    committer = FakeCommitter([CommitOutcome(commit_sha=CANDIDATE, base_commit=BASE, created=True)])
+    config = HubConfig(base_url=httpserver.url_for('/'), token=TOKEN, connect_timeout=5)
+
+    outcome = await run_upload(
+        config,
+        {'note.txt': local},
+        committer=committer,
+        probe=FakeProbe(landed=False),
+    )
+
+    assert outcome.commit_sha == CANDIDATE
+    assert committer.calls == 1
+
+
 async def test_commits_once_and_maps_outcome(httpserver, tmp_path):
     """顺利路径：提交一次，UploadOutcome 完整映射提交器结果。"""
     local = write(tmp_path, 'note.txt', b'hello\n')

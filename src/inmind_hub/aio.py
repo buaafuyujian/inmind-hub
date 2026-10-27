@@ -72,9 +72,7 @@ async def download_async(
     （本函数不关闭），换宿主后端只需传入对应适配器，门面零改动。
     """
     request = coerce_download_request(config, repo, commit, directory, files, progress, provider)
-    cfg = request.config
-    if cfg.connect_timeout is None:
-        cfg = cfg.resolve()
+    cfg = request.config.resolve()
     provider = request.provider
     owned: GiteaProvider | None = None
     if provider is None:
@@ -129,9 +127,7 @@ async def upload_async(
         committer=committer,
         progress=progress,
     )
-    cfg = request.config
-    if cfg.connect_timeout is None:
-        cfg = cfg.resolve()
+    cfg = request.config.resolve()
     return await upload_files(
         cfg,
         request.repo,

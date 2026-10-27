@@ -86,6 +86,19 @@ class TestResolvePrecedence:
         original.resolve(env={'INMIND_HUB_MAX_WORKERS': '16'})
         assert original.max_workers is None  # 原对象不被修改
 
+    def test_resolve_already_resolved_is_idempotent(self):
+        """已解析配置再次解析时不受新环境变量影响。"""
+        first = HubConfig(
+            base_url='https://gitea.example.com', token='explicit', max_workers=2
+        ).resolve(env={'INMIND_HUB_CHUNK_SIZE': '1024'})
+        second = first.resolve(env={
+            'INMIND_HUB_BASE_URL': 'https://other.example.com',
+            'INMIND_HUB_TOKEN': 'other',
+            'INMIND_HUB_MAX_WORKERS': '8',
+            'INMIND_HUB_CHUNK_SIZE': '2048',
+        })
+        assert second == first
+
     def test_invalid_env_value_raises(self):
         with pytest.raises(ValueError, match='INMIND_HUB_MAX_WORKERS'):
             HubConfig().resolve(env={'INMIND_HUB_MAX_WORKERS': 'abc'})

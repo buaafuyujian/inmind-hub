@@ -108,8 +108,7 @@ async def upload_files(
     files 为 {仓库相对路径: 本地路径} 映射或 (路径, 本地路径) 对清单。
     committer / probe 是可注入的测试缝；默认 DulwichCommitter + Gitea REST。
     """
-    if config.connect_timeout is None:
-        config = config.resolve()
+    config = config.resolve()
     pairs = _normalize_files(files)
     patterns = config.effective_lfs_patterns
     threshold = config.lfs_threshold if config.lfs_threshold is not None else DEFAULT_LFS_THRESHOLD
