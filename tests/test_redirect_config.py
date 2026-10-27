@@ -115,3 +115,26 @@ async def test_hops_limit_from_config(httpserver, tmp_path):
         with pytest.raises(GiteaLfsDownloadError):
             await _lfs_stream(downloader, tmp_path, stub)
     assert len(stub.requests) == 3
+
+
+async def test_hops_above_default_can_complete(httpserver, tmp_path):
+    """max_redirect_hops=6：完成六跳后接收最终响应，目标文件正常落盘。"""
+    responses = [FakeResponse(302, {'Location': f'/r{i}'}) for i in range(6)]
+    responses.append(FakeResponse(200))
+    stub = StubClient(responses)
+    async with make_downloader(httpserver, tmp_path, max_redirect_hops=6) as downloader:
+        await _lfs_stream(downloader, tmp_path, stub)
+    assert len(stub.requests) == 7
+    assert (tmp_path / '0').is_file()
+
+
+async def test_hops_above_default_exhaustion_raises(httpserver, tmp_path):
+    """max_redirect_hops=10：超限必须报错，不能无文件却正常返回。"""
+    responses = [FakeResponse(302, {'Location': f'/r{i}'}) for i in range(11)]
+    stub = StubClient(responses)
+    async with make_downloader(httpserver, tmp_path, max_redirect_hops=10) as downloader:
+        with pytest.raises(GiteaLfsDownloadError) as error:
+            await _lfs_stream(downloader, tmp_path, stub)
+    assert error.value.retryable is False
+    assert len(stub.requests) == 11
+    assert not (tmp_path / '0').exists()

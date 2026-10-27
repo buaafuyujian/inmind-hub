@@ -176,7 +176,7 @@ async def _stream_once(
         if state.etag:
             request_headers['If-Range'] = state.etag
 
-    for hop in range(MAX_REDIRECT_HOPS + 1):
+    for hop in range(max_redirect_hops + 1):
         try:
             async with client.stream('GET', url, headers=request_headers) as response:
                 if lfs and response.status_code in REDIRECT_STATUSES:
@@ -247,7 +247,8 @@ async def _stream_once(
         finally:
             # 存储侧 Cookie 也可能随文件响应传播
             client.cookies.clear()
-    # MAX_REDIRECT_HOPS 层以上的重定向在 _next_hop 内抛出，走不到这里
+    # 防御性兜底：未通过完整校验并落盘时，绝不能把本次下载当作成功。
+    raise GiteaLfsDownloadError('Git LFS 重定向链无效', path=path, retryable=False)
 
 
 def _prepare_resume(
