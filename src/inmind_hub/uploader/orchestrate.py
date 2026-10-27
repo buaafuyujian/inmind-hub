@@ -124,7 +124,13 @@ async def upload_files(
     async with LfsUploader(config, repo, branch, progress=progress) as uploader:
         transfer = await uploader.upload(artifacts)
 
-    tree_files = [await asyncio.to_thread(_build_tree_file, item) for item in artifacts]
+    active_committer = committer if committer is not None else DulwichCommitter(config)
+    # 仅默认实现及其子类支持路径延迟读取；自定义提交器继续接收完整 bytes。
+    defer_non_lfs = isinstance(active_committer, DulwichCommitter)
+    if defer_non_lfs:
+        tree_files = [_build_tree_file(item, defer_non_lfs=True) for item in artifacts]
+    else:
+        tree_files = [await asyncio.to_thread(_build_tree_file, item) for item in artifacts]
     request = CommitRequest(
         repo=repo,
         branch=branch,
@@ -136,7 +142,6 @@ async def upload_files(
         gitattributes_content=gitattributes_content,
         extra_lfs_patterns=extra_patterns,
     )
-    active_committer = committer if committer is not None else DulwichCommitter(config)
     active_probe = probe if probe is not None else _RestProbe(config)
     outcome = await _commit_with_recovery(active_committer, request, active_probe)
     return UploadOutcome(
@@ -220,10 +225,16 @@ def _threshold_literal_patterns(
     return tuple(extras)
 
 
-def _build_tree_file(item: UploadArtifact) -> TreeFile:
-    """单个文件 → 提交树条目：LFS 实体写 pointer，其余写原始字节。"""
+def _build_tree_file(item: UploadArtifact, *, defer_non_lfs: bool = False) -> TreeFile:
+    """LFS 始终写 pointer；普通文件默认预读 bytes，延迟读取时仅传本地路径。
+
+    延迟读取仅供 DulwichCommitter 使用，由其逐 blob 读盘；自定义提交器走默认路径，
+    继续在事件循环外预读，保持原有 TreeFile 输入契约。
+    """
     if item.lfs and item.size > 0:
         return TreeFile(path=item.path, content=build_pointer(item.sha256, item.size))
+    if defer_non_lfs:
+        return TreeFile(path=item.path, content=item.local_path)
     return TreeFile(path=item.path, content=item.local_path.read_bytes())
 
 

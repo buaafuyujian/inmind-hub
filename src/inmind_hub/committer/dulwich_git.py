@@ -33,6 +33,7 @@ import logging
 import tempfile
 import time
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -72,7 +73,7 @@ from .base import (
 logger = logging.getLogger(__name__)
 
 # 树构造统一使用 (path, content, mode) 三元组，files 合并 .gitattributes 后也归一化为此形态
-TreeEntry = tuple[str, bytes, int]
+TreeEntry = tuple[str, bytes | Path, int]
 
 
 def _validate_request(request: CommitRequest) -> None:
@@ -154,7 +155,7 @@ def build_tree(store: Any, files: Sequence[TreeEntry]) -> ObjectID:
     序列化顺序天然合法，无需手工排序（C13 spike 验证）。
     """
     tree = Tree()
-    entries: dict[str, tuple[bytes, int]] = {}
+    entries: dict[str, tuple[bytes | Path, int]] = {}
     subdirs: dict[str, list[TreeEntry]] = {}
     for path, content, mode in files:
         head, _, rest = path.partition('/')
@@ -170,9 +171,13 @@ def build_tree(store: Any, files: Sequence[TreeEntry]) -> ObjectID:
         raise InmindGitCommitFailed(f'Git 提交失败：路径文件/目录冲突: {sorted(conflict)[0]!r}')
     for name in sorted(entries):
         content, mode = entries[name]
-        blob = Blob.from_string(content)
+        # 条目清单只持有路径；每次仅读取当前 blob，避免整棵普通文件树同时驻留内存。
+        data = content.read_bytes() if isinstance(content, Path) else content
+        blob = Blob.from_string(data)
         store.add_object(blob)
         tree.add(name.encode(), mode, ObjectID(blob.id))
+        # 进入子目录前释放当前文件，避免每层递归都保留最后一个 blob。
+        del data, blob
     for name in sorted(subdirs):
         sub_id = build_tree(store, subdirs[name])
         tree.add(name.encode(), 0o040000, sub_id)

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
 from typing import Protocol
 
 
@@ -44,13 +45,14 @@ class GitattributesPolicy(Enum):
 class TreeFile:
     """待写入提交树的一个文件。
 
-    path 为仓库相对路径；content 为完整文件内容（LFS 实体对应的 pointer
+    path 为仓库相对路径；content 为 bytes 时表示完整文件内容，为 Path 时
+    由 DulwichCommitter 在写对应 blob 前按需读取（LFS 实体对应的 pointer
     文本由调用方用 ``lfs.build_pointer`` 生成）；mode 只允许常规文件
     0o100644 与可执行文件 0o100755（git 树条目的两种 blob 模式位）。
     """
 
     path: str
-    content: bytes
+    content: bytes | Path
     mode: int = 0o100644
 
 
@@ -60,7 +62,7 @@ class CommitRequest:
 
     repo 为 owner/repo；branch 为目标分支（不允许是仓库默认分支——
     覆盖默认分支会被 ``InmindDefaultBranchOverwriteForbidden`` 拦截）；
-    files 是整棵树的**完整内容**（语义为整体覆盖：不合并、不保留目标
+    files 是整棵树的**完整清单**（语义为整体覆盖：不合并、不保留目标
     分支旧文件，旧历史也不保留）；message / author_name / author_email
     原样写入提交对象。
 

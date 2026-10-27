@@ -11,8 +11,12 @@
   → 服务端已存在的对象（无 upload action）跳过 PUT
   → 并发 PUT 实体 + 可选 verify
   → Committer 提交（pointer 文件 + 普通文件 + 根 .gitattributes）
+     默认 Dulwich 提交器在写各 blob 前按需读取普通文件，避免预读整棵树
      父提交 = default_branch 固定 SHA，覆盖目标分支
 ```
+
+按需读取意味着提交及重试时会重新读取普通文件，上传期间应保持本地文件不变。
+自定义 Committer 仍由编排层预读并接收完整 bytes，既有输入契约不变。
 
 ## LFS pattern 模板（D9 修订）
 

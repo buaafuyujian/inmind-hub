@@ -18,12 +18,14 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from pathlib import Path
 
 import pytest
 from pytest_httpserver import HTTPServer
 from werkzeug import Request, Response
 
 from inmind_hub.committer.base import CommitOutcome, CommitRequest
+from inmind_hub.committer.dulwich_git import DulwichCommitter
 from inmind_hub.config import HubConfig, is_lfs_path, literal_lfs_pattern
 from inmind_hub.errors import (
     GiteaBaseBranchChanged,
@@ -65,6 +67,17 @@ class FakeCommitter:
     @property
     def calls(self) -> int:
         return len(self.requests)
+
+
+class FakeDulwichCommitter(DulwichCommitter):
+    """默认提交器类型的假实现：只记录请求，不初始化客户端或访问网络。"""
+
+    def __init__(self):
+        self.requests: list[CommitRequest] = []
+
+    def commit(self, request: CommitRequest) -> CommitOutcome:
+        self.requests.append(request)
+        return CommitOutcome(commit_sha=CANDIDATE, base_commit=BASE, created=True)
 
 
 class FakeProbe:
@@ -142,6 +155,26 @@ async def test_commits_once_and_maps_outcome(httpserver, tmp_path):
     assert outcome.branch_created is True
     assert outcome.uploaded == 0 and outcome.skipped == 0 and outcome.bytes_sent == 0
     assert committer.calls == 1
+    tree = {tf.path: tf.content for tf in committer.requests[0].files}
+    assert tree['note.txt'] == b'hello\n'
+
+
+async def test_default_dulwich_committer_defers_non_lfs_reads(httpserver, tmp_path):
+    """Dulwich 及其子类收到原始路径，由写 blob 时按需读取普通文件。"""
+    local = write(tmp_path, 'note.txt', b'hello\n')
+    committer = FakeDulwichCommitter()
+
+    outcome = await run_upload(
+        make_config(httpserver.url_for('/')),
+        {'note.txt': local},
+        committer=committer,
+        probe=FakeProbe(landed=False),
+    )
+
+    assert outcome.commit_sha == CANDIDATE
+    tree = {tf.path: tf.content for tf in committer.requests[0].files}
+    assert isinstance(tree['note.txt'], Path)
+    assert tree['note.txt'] == local
 
 
 async def test_result_unknown_but_landed_returns_without_second_commit(httpserver, tmp_path):

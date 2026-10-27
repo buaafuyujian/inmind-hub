@@ -14,9 +14,12 @@ commit() 对外返回时 decode() 为 40 位字符串（valid_commit 兼容）�
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 import urllib3.exceptions
 from dulwich.client import HTTPUnauthorized, SendPackResult
+from dulwich.objects import Blob
 from dulwich.repo import MemoryRepo
 
 from inmind_hub.committer import (
@@ -285,6 +288,34 @@ def test_build_tree_nested_modes_and_order():
     assert dir_tree[b'a.txt'][0] == 0o100644
     sub_tree = store[dir_tree[b'sub'][1]]
     assert sub_tree[b'b.bin'][0] == 0o100755
+
+
+def test_build_tree_reads_path_immediately_before_each_blob(tmp_path, monkeypatch):
+    """Path 条目按文件读取并立即写对象，不预先读取整棵树。"""
+    store = MemoryRepo().object_store
+    first = tmp_path / 'a.txt'
+    second = tmp_path / 'b.txt'
+    contents = {first: b'first', second: b'second'}
+    events: list[str] = []
+    original_add_object = store.add_object
+
+    def read_bytes(path):
+        events.append(f'read {path.name}')
+        return contents[path]
+
+    def add_object(obj):
+        if isinstance(obj, Blob):
+            events.append(f'add {obj.as_raw_string().decode()}')
+        original_add_object(obj)
+
+    monkeypatch.setattr(Path, 'read_bytes', read_bytes)
+    monkeypatch.setattr(store, 'add_object', add_object)
+    tree_id = build_tree(store, ((first.name, first, 0o100644), (second.name, second, 0o100644)))
+
+    assert events == ['read a.txt', 'add first', 'read b.txt', 'add second']
+    tree = store[tree_id]
+    assert store[tree[b'a.txt'][1]].as_raw_string() == b'first'
+    assert store[tree[b'b.txt'][1]].as_raw_string() == b'second'
 
 
 def test_build_tree_rejects_file_dir_conflict():
