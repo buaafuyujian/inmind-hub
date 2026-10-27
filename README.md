@@ -1,7 +1,8 @@
 # inmind-hub
 
 面向 InMind 平台（Gitea 后端）的数据集上传/下载 Python SDK。
-设计参考 `huggingface_hub` 与 `modelscope` 的传输层模式：传输协议坚持标准 git + Git LFS，仅文件树元数据保留 per-provider REST 适配，换 GitLab 等后端时传输层零改动。
+设计参考 `huggingface_hub` 与 `modelscope` 的传输层模式：传输协议坚持标准 git + Git LFS，下载元数据保留 per-provider REST 适配。
+上传提交由 dulwich 实现，仓库快照与提交结果核对仍使用 Gitea REST 能力。
 
 > 公开面自 C16 起冻结（只做加法演进），当前版本仍为 0.x，行为细节以 docs/ 契约文档为准。
 
@@ -12,7 +13,7 @@
 - **零系统二进制依赖**：不依赖 git / git-lfs 可执行文件，pip 安装即用。
 - **传输性能**：文件级并发、指数退避重试、Range 断点续传（下载）、LFS 服务端去重（上传）。
 - **安全约束内建**：禁跳/逐跳重定向验证、跨源不携带凭证、SHA-256 强制校验、凭证不落盘。
-- **可移植 Provider**：Gitea 内置；新后端只需实现 3 个元数据方法（见 `providers/base.py` 的 `RepoProvider` 协议）。
+- **Provider 边界**：Gitea 内置；`RepoProvider` 的 3 个方法仅覆盖下载元数据。GitLab 当前仍为占位，实现这些方法并不等于完整上传链路可用；上传还依赖仓库快照与提交结果核对等 Gitea REST 适配。
 
 ## 安装
 
@@ -45,7 +46,8 @@ config = inmind_hub.HubConfig(
 files = inmind_hub.download(
     config,
     repo="owner/dataset",
-    commit="main",          # 也可是固定 commit SHA
+    # 当前要求 40/64 位完整提交 SHA，不是分支名
+    commit="0123456789abcdef0123456789abcdef01234567",
     directory="./dataset",  # 不存在时自动创建
 )
 for f in files:
@@ -70,7 +72,13 @@ print(outcome.commit_sha)
 handle = inmind_hub.TransferHandle()
 handle.on_event(lambda e: print(e.kind, e.path, e.bytes_done, "/", e.bytes_total))
 
-inmind_hub.download(config, "owner/dataset", "main", "./dataset", progress=handle)
+inmind_hub.download(
+    config,
+    "owner/dataset",
+    "0123456789abcdef0123456789abcdef01234567",  # 当前要求 40/64 位完整提交 SHA，不是分支名
+    "./dataset",
+    progress=handle,
+)
 print(handle.snapshot())  # 不可变快照，适合 UI 轮询
 ```
 

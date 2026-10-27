@@ -6,34 +6,38 @@
 调用方（Label Studio / CLI / 其他服务）
         │
 ┌───────▼────────────────────────────────┐
-│ 公开 API 层  inmind_hub.api            │
-│   同步外观 + 原生异步 API（同一实现）    │
-│   snapshot_download / download_files   │
-│   upload_files / list_branches / list_files │
+│ 公开 API 层  inmind_hub                │
+│   同步 upload / download               │
+│   异步 upload_async / download_async   │
+│   位置参数或请求对象两种调用形态        │
 └───────┬────────────────────────────────┘
         │
 ┌───────▼─────────────┐  ┌──────────────▼─────────────┐
-│ 传输层（标准协议）   │  │ Provider 层（per-host 适配）│
-│  downloader.py      │  │  providers/base.py  接口    │
-│  lfs.py             │  │  providers/gitea.py         │
-│  committer/         │  │  providers/gitlab.py (M3)   │
-│   ├ dulwich_git.py  │  │                             │
-│   └ gitea_http.py   │  │                             │
+│ 传输与提交层         │  │ Provider 层（下载元数据）   │
+│  downloader/        │  │  providers/base.py  接口    │
+│  uploader/          │  │  providers/gitea.py         │
+│  lfs.py             │  │  providers/gitlab.py（占位）│
+│  committer/         │  │                             │
+│   └ dulwich_git.py  │  │                             │
 └─────────────────────┘  └─────────────────────────────┘
         │
 ┌───────▼────────────────────────────────┐
 │ 公共层  config / errors / retry /      │
-│         http(httpx) / progress /       │
-│         logging(脱敏)                   │
+│         http(httpx) / paths / pool /   │
+│         progress / requests /          │
+│         filters / middlewares（脱敏）   │
 └────────────────────────────────────────┘
 ```
 
-原则：传输层只讲 git/LFS 标准协议，不出现 host 私有端点；Provider 层只做"列分支、列文件树、单文件下载 URL"三件 git 协议做不到的事。提交器（Committer）经 spike 选型，默认 dulwich 纯 Python 实现（见 08 文档）。
+原则：下载侧通过 `RepoProvider` 适配分支列表、单级文件树与单文件下载 URL，字节传输使用 HTTP 与标准 Git LFS。
+上传侧由 `uploader` 与 `committer` 编排 LFS 实体和 git 提交，默认 `DulwichCommitter` 使用 Gitea REST 读取仓库快照，
+上传编排还使用 Gitea REST 核对分支头与提交父。因而 `RepoProvider` 的三个方法只覆盖下载元数据，并不代表接入完整上传链路；
+`GitLabProvider` 当前为占位实现。
 
 ## 同步与异步（D4 修订）
 
 - HTTP 客户端采用 **httpx**（同步/异步同一 API），不再使用 requests。
-- 核心传输逻辑用 async 实现：`httpx.AsyncClient` + `asyncio.Semaphore` 控制文件级并发。
+- 核心传输逻辑用 async 实现：`httpx.AsyncClient` + `ClientPool` 控制文件级并发。
 - 同步外观：同名函数薄包装（内部 `asyncio.run`；检测到已在运行的事件循环时抛出明确错误，提示改用 async 版本）。
 - Label Studio（Django 同步视图）用同步外观；高并发调用方用 `inmind_hub.aio` 下的原生异步 API。
 - 注意：httpx 的流式接口、重定向逐跳处理与 requests 有差异，M0 平移时逐条对照现有安全约束写契约测试。
@@ -42,49 +46,93 @@
 
 ```
 inmind_hub/
-├── pyproject.toml              # name=inmind-hub, requires-python>=3.10, deps=httpx, dulwich
+├── pyproject.toml              # name=inmind-hub，requires-python>=3.10，依赖 httpx、dulwich
 ├── src/inmind_hub/
-│   ├── __init__.py             # 同步公开 API 与异常
-│   ├── aio.py                  # 异步公开 API（核心实现所在）
-│   ├── api.py                  # 同步外观：薄包装 aio
-│   ├── config.py               # HubConfig + 环境变量加载
-│   ├── errors.py               # 错误码体系（沿用 Label Studio 现有码）
-│   ├── retry.py                # 异步指数退避（参考 hf http_backoff 模式自实现）
+│   ├── __init__.py             # 包级公开 API 与公开类型导出
+│   ├── aio.py                  # 异步公开门面与上传/下载组装
+│   ├── api.py                  # 同步门面：薄包装 aio
+│   ├── sync.py                 # 旧同步导入路径的兼容 shim
+│   ├── config.py               # HubConfig、环境变量加载与 LFS pattern 配置
+│   ├── errors.py               # 异常与错误码体系
+│   ├── retry.py                # 异步指数退避
 │   ├── http.py                 # httpx Client 工厂：trust_env=False、UA、超时
-│   ├── filters.py              # HTTP 过滤链（观察型）：HttpFilter 协议 + FilterChain 有序链 + 内建脱敏日志
-│   ├── middlewares.py          # HTTP transport 中间件（改写型）：Async/SyncHttpMiddleware 协议 + 内建异常脱敏日志
-│   ├── requests.py             # 请求对象（DownloadRequest/UploadRequest）+ coerce_* 归一化：公开面长参数列表的演进容器
-│   ├── progress.py             # TransferHandle：主动查询快照 + 事件回调
-│   ├── downloader.py           # 下载：流式、.part、Range 续传、SHA-256
-│   ├── lfs.py                  # LFS Batch 协议、pointer 解析、oid 去重注册表
-│   ├── uploader.py             # 上传：并发 PUT、verify、服务端去重
+│   ├── filters.py              # 观察型 HTTP 过滤链与内建脱敏日志
+│   ├── middlewares.py          # 改写型 HTTP transport 中间件与异常脱敏日志
+│   ├── paths.py                # 仓库相对路径与完整提交 SHA 校验
+│   ├── pool.py                 # 下载/上传共享的并发客户端工作池
+│   ├── requests.py             # DownloadRequest / UploadRequest 与参数归一化
+│   ├── progress.py             # TransferHandle：快照查询与事件订阅
+│   ├── lfs.py                  # Git LFS pointer 解析与生成
+│   ├── py.typed                # PEP 561 类型信息标记
+│   ├── downloader/
+│   │   ├── __init__.py         # 下载器公开导出
+│   │   ├── core.py             # 下载编排、并发调度与结果汇总
+│   │   ├── transfer.py         # raw/LFS 单文件传输、重定向与原子落盘
+│   │   ├── batch.py            # 下载方向 LFS Batch 协议
+│   │   ├── registry.py         # LFS oid 并发去重
+│   │   ├── resume.py           # .part 续传元数据
+│   │   ├── rules.py            # 下载 URL、请求头与重定向安全规则
+│   │   └── pool.py             # 包级 ClientPool 的兼容 re-export
+│   ├── uploader/
+│   │   ├── __init__.py         # 上传器公开导出
+│   │   ├── orchestrate.py      # 本地扫描、LFS、提交与结果核对的完整编排
+│   │   ├── core.py             # LFS 实体去重、分批与并发上传
+│   │   ├── transfer.py         # 单对象 PUT 与 verify
+│   │   ├── batch.py            # 上传方向 LFS Batch 协议
+│   │   └── rules.py            # 上传输入、URL、请求头与动作安全规则
 │   ├── committer/
-│   │   ├── base.py             # Committer Protocol
-│   │   ├── dulwich_git.py      # 方案 A：纯 Python git push（默认）
-│   │   └── gitea_http.py       # 方案 B：ChangeFiles API（回退/可选）
+│   │   ├── __init__.py         # 提交器公开导出
+│   │   ├── base.py             # 提交请求/结果、快照与 Committer 协议
+│   │   └── dulwich_git.py      # 纯 Python git 提交与推送，Gitea REST 仓库快照
 │   └── providers/
-│       ├── base.py             # RepoProvider Protocol
-│       ├── gitea.py
-│       └── gitlab.py           # M3
+│       ├── __init__.py         # Provider 公开导出
+│       ├── base.py             # 下载元数据 RepoProvider 协议与数据类型
+│       ├── gitea.py            # Gitea 下载元数据 REST 适配
+│       └── gitlab.py           # GitLab 占位实现，方法抛 NotImplementedError
 └── tests/
-    ├── unit/                   # pointer、退避、路径安全、配置合并
-    ├── contract/               # pytest-httpserver 模拟 Gitea/LFS 契约
-    └── e2e/                    # Docker Gitea 1.24.2 真实联调（M2 起）
+    ├── conftest.py             # 公共测试夹具
+    ├── test_config.py          # 配置与默认值
+    ├── test_errors.py          # 异常与错误码
+    ├── test_facade.py          # 包级门面
+    ├── test_filters.py         # HTTP 过滤链
+    ├── test_http.py            # HTTP 客户端
+    ├── test_lfs.py             # LFS pointer
+    ├── test_middlewares.py     # HTTP 中间件
+    ├── test_progress.py        # 进度快照与事件
+    ├── test_redirect_config.py # 重定向配置
+    ├── test_requests.py        # 请求对象与参数归一化
+    ├── test_retry.py           # 重试策略
+    ├── test_smoke.py           # 公开面冒烟测试
+    ├── test_sync_api.py        # 同步 API
+    ├── committer/
+    │   └── test_dulwich_git.py # git 提交与推送契约
+    ├── downloader/
+    │   ├── support.py          # 下载测试辅助
+    │   ├── test_core.py        # 下载核心与安全规则
+    │   ├── test_serial.py      # 串行下载
+    │   ├── test_concurrent.py  # 并发下载
+    │   ├── test_resume.py      # 断点续传
+    │   └── test_retry.py       # 下载重试
+    ├── uploader/
+    │   ├── support.py          # 上传测试辅助
+    │   ├── test_core.py        # LFS 上传核心与规则
+    │   ├── test_orchestrate.py # 上传完整编排
+    │   ├── test_concurrent.py  # 并发上传
+    │   └── test_retry.py       # 上传重试
+    ├── providers/
+    │   ├── test_gitea.py       # Gitea Provider 契约
+    │   └── test_gitlab.py      # GitLab 占位行为
+    └── e2e/
+        ├── test_committer_e2e.py # 真实 Gitea 提交联调
+        └── test_upload_e2e.py    # 真实 Gitea 上传联调
 ```
+
+各测试包还包含 `__init__.py`；目录树不列出生成的 `__pycache__`。
 
 ## 配置（D7：支持环境变量）
 
-优先级：显式参数 > 环境变量 > 默认值。
-
-| 环境变量 | 字段 | 默认 |
-|---|---|---|
-| INMIND_HUB_MAX_WORKERS | max_workers | 4 |
-| INMIND_HUB_CONNECT_TIMEOUT | connect_timeout | 10 |
-| INMIND_HUB_READ_TIMEOUT | read_timeout | 60 |
-| INMIND_HUB_MAX_RETRIES | max_retries | 5 |
-| INMIND_HUB_CHUNK_SIZE | chunk_size | 262144 |
-| INMIND_HUB_LFS_USER_AGENT | lfs_user_agent | git-lfs/3.7.0 (inmind-hub basic transfer) |
-| INMIND_HUB_RAW_USER_AGENT | raw_user_agent | git/2.40.0 (inmind-hub) |
+优先级：显式参数 > 环境变量 > 默认值。完整字段、环境变量与默认值统一见
+[README 配置表](../README.md#配置)，本文不重复维护字段清单。
 
 凭证为 base_url / token（username 已移除：Gitea 1.24.3 实测 `Authorization: token` 头在 API、
 LFS batch、LFS 对象传输全链路可用），支持环境变量默认值（INMIND_HUB_BASE_URL / INMIND_HUB_TOKEN），
@@ -93,38 +141,81 @@ LFS batch、LFS 对象传输全链路可用），支持环境变量默认值（I
 ## 进度上报（D10：主动查询 + 回调）
 
 ```python
-class TransferHandle:
-    def snapshot(self) -> ProgressSnapshot   # 主动查询：总量/完成/失败/当前文件，线程安全
-    # 回调：构造时传入
-    # on_file_start(path) / on_file_done(path, ok, error) / on_bytes(path, n)
+handle = TransferHandle()
+unsubscribe = handle.on_event(
+    lambda event: print(event.kind, event.path, event.bytes_done, event.bytes_total)
+)
+
+snapshot = handle.snapshot()  # 不可变快照：文件与字节的完成数/总数，适合 UI 轮询
+unsubscribe()                 # 不再需要事件时取消订阅
 ```
 
-同步与异步 API 返回同一 Handle 类型；Label Studio 同步 API 场景用 `snapshot()` 计数即可。
+调用方通过 `progress=handle` 将句柄传给上传或下载入口。事件类型为 `file_start`、`file_bytes`、
+`file_done`、`file_failed`；`on_event()` 返回取消订阅函数，回调在锁外同步执行。
+`upload` / `upload_async` 返回 `UploadOutcome`，`download` / `download_async` 返回
+`list[DownloadedFile]`，二者都不返回 `TransferHandle`。
 
-## 公开 API（签名草案）
+## 公开 API
+
+包级提供 `upload` / `download` 同步入口和 `upload_async` / `download_async` 异步入口。
+四个入口都支持位置参数或单个 `UploadRequest` / `DownloadRequest` 请求对象；传请求对象时不得再传其他参数。
 
 ```python
-def list_branches(repo, config) -> list[BranchInfo]
-def list_files(repo, ref, path="", config) -> list[FileEntry]
-def download_files(repo, commit, items, dest_dir, config, on_event=None) -> TransferHandle
-def snapshot_download(repo, commit, dest_dir, config, allow_patterns=None, on_event=None) -> TransferHandle
-def upload_files(repo, branch, files, message, config, on_event=None) -> TransferHandle
-# aio 模块下同签名 async 版本
+from pathlib import Path
+
+import inmind_hub
+
+commit = '0123456789abcdef0123456789abcdef01234567'  # 40/64 位完整提交 SHA，不是分支名
+
+# 位置参数形态：同步入口
+downloaded = inmind_hub.download(config, 'owner/dataset', commit, './dataset')
+outcome = inmind_hub.upload(
+    config,
+    'owner/dataset',
+    'import-task-42',
+    'import: task 42',
+    'Alice',
+    'alice@example.com',
+    {'images/a.jpg': Path('local/a.jpg')},
+)
+
+# 请求对象形态：异步入口；同步入口也接受请求对象
+download_request = inmind_hub.DownloadRequest(
+    config=config,
+    repo='owner/dataset',
+    commit=commit,
+    directory='./dataset',
+)
+upload_request = inmind_hub.UploadRequest(
+    config=config,
+    repo='owner/dataset',
+    branch='import-task-42',
+    message='import: task 42',
+    author_name='Alice',
+    author_email='alice@example.com',
+    files={'images/a.jpg': Path('local/a.jpg')},
+)
+downloaded = await inmind_hub.download_async(download_request)
+outcome = await inmind_hub.upload_async(upload_request)
 ```
 
-- `repo` 固定 `owner/name`；`items` 为 `[{path, type}]`，目录由 Provider 层展开。
-- 返回值、Handle 快照与异常绝不包含 base_url 凭证段、token、LFS 授权头。
+- `repo` 固定为 `owner/name`；下载的 `commit` 当前要求 40/64 位完整提交 SHA。
+- 下载的 `files=None` 表示递归下载整个提交，也可显式传入 `FileEntry` 清单；`directory` 不存在时自动创建。
+- 上传的 `files` 接受路径映射或路径对清单，目标分支不存在时新建，存在时整体覆盖且不保留旧历史。
+- 返回值、进度快照与异常不包含 base_url 凭证段、token 或 LFS 授权头。
 
 ## Provider 接口
 
 ```python
 class RepoProvider(Protocol):
-    def list_branches(self, repo) -> list[BranchInfo]: ...
-    def list_files(self, repo, ref, path) -> list[FileEntry]: ...
-    def file_download_url(self, repo, commit, path) -> tuple[str, dict]: ...
+    async def list_branches(self, repo: str) -> list[BranchInfo]: ...
+    async def list_files(self, repo: str, ref: str, path: str = '') -> list[FileEntry]: ...
+    def file_download_url(self, repo: str, commit: str, path: str) -> tuple[str, dict[str, str]]: ...
 ```
 
-M0-M2 只有 GiteaProvider；M3 用 GitLabProvider 验证接口宽度（目标：新适配器 <= 200 行）。
+该协议仅抽象下载所需的元数据。当前 `GiteaProvider` 已实现，`GitLabProvider` 仍为占位，调用会抛
+`NotImplementedError`。完整上传链路还包含 Gitea REST 仓库快照、分支头与提交父核对，以及 dulwich git 提交；
+仅实现上述三个方法不会让 GitLab 上传自动可用。
 
 ## 与 Label Studio 的关系
 
