@@ -12,6 +12,7 @@ import hashlib
 import httpx
 import pytest
 
+import inmind_hub.downloader.transfer as download_transfer
 from inmind_hub.downloader.resume import ResumeState, meta_path, write_resume_state
 from inmind_hub.errors import GiteaDownloadSizeMismatch, InmindHubRetryExhausted
 from tests.downloader.support import TOKEN, ScriptedClient, ScriptedResponse, make_downloader
@@ -147,6 +148,44 @@ async def test_lfs_resume_verifies_oid(httpserver, tmp_path):
             await _stream(downloader, tmp_path, oid=oid)
         await _stream(downloader, tmp_path, oid=oid)
         assert (tmp_path / '0').read_bytes() == PAYLOAD
+
+
+async def test_lfs_resume_seeds_digest_in_worker(httpserver, tmp_path, monkeypatch):
+    """续传哈希预填整体经工作线程执行，Range 请求和回调结果保持不变。"""
+    oid = hashlib.sha256(PAYLOAD).hexdigest()
+    partial = tmp_path / '0.part'
+    partial.write_bytes(PAYLOAD[:CUT])
+    write_resume_state(
+        partial,
+        ResumeState(url=URL, size=len(PAYLOAD), etag='"v1"', lfs=True, oid=oid),
+    )
+    response = ScriptedResponse(
+        206,
+        {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}'},
+        chunks=[PAYLOAD[CUT:]],
+    )
+    stub = ScriptedClient([response])
+    seed_calls = []
+    real_to_thread = download_transfer.asyncio.to_thread
+
+    async def recorded_to_thread(func, /, *args, **kwargs):
+        if func is download_transfer._seed_digest:
+            seed_calls.append((args, kwargs))
+        return await real_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr(download_transfer.asyncio, 'to_thread', recorded_to_thread)
+    seen = []
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        await _stream(downloader, tmp_path, oid=oid, lfs=True, on_bytes=seen.append)
+
+    assert len(seed_calls) == 1
+    assert seed_calls[0][0][0] == partial
+    assert seed_calls[0][0][2] == 7
+    assert not seed_calls[0][1]
+    assert (tmp_path / '0').read_bytes() == PAYLOAD
+    assert seen == [len(PAYLOAD) - CUT]
+    assert stub.requests[0][1]['Range'] == f'bytes={CUT}-'
 
 
 async def test_range_not_satisfiable_finalizes(httpserver, tmp_path):

@@ -36,6 +36,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
 from collections.abc import Callable
@@ -169,7 +170,7 @@ async def _stream_once(
     digest = hashlib.sha256() if oid else None
     if digest is not None and downloaded:
         # 续传：把已有字节补喂给校验器，收尾时整体比对 oid
-        _seed_digest(partial, digest, chunk_size)
+        await asyncio.to_thread(_seed_digest, partial, digest, chunk_size)
     request_headers = dict(headers)
     if state is not None:
         request_headers['Range'] = f'bytes={downloaded}-'
@@ -215,6 +216,7 @@ async def _stream_once(
                         ),
                     )
                     mode = 'wb'
+                # open/close 仍由上下文管理器负责，避免工作线程 open 的取消窗口。
                 with open(partial, mode) as output:
                     async for chunk in response.aiter_bytes(chunk_size):
                         if not chunk:
@@ -223,7 +225,7 @@ async def _stream_once(
                         # 上游返回超出声明大小时立即停止；写盘内容仍可信（校验不通过会删）
                         if downloaded > size:
                             raise GiteaDownloadSizeMismatch('下载文件大小不匹配', path=path)
-                        output.write(chunk)
+                        await asyncio.to_thread(output.write, chunk)
                         if on_bytes is not None:
                             on_bytes(len(chunk))
                         if digest is not None:

@@ -14,6 +14,7 @@ import pytest
 from pytest_httpserver import HTTPServer
 from werkzeug import Request, Response
 
+import inmind_hub.downloader.transfer as download_transfer
 from inmind_hub.config import DEFAULT_LFS_USER_AGENT, DEFAULT_RAW_USER_AGENT
 from inmind_hub.downloader import DownloadedFile
 from inmind_hub.downloader.batch import LfsBatchRequester
@@ -37,6 +38,8 @@ from tests.downloader.support import (
     RAW_RE,
     TOKEN,
     FakeResponse,
+    ScriptedClient,
+    ScriptedResponse,
     StubClient,
     batch_dict,
     entry,
@@ -55,6 +58,36 @@ def object_server():
     server.clear()
     if server.is_running():
         server.stop()
+
+
+async def test_stream_write_offloads_disk_writes(tmp_path, monkeypatch):
+    """下载写盘经工作线程执行，文件内容和回调字节数保持不变。"""
+    chunks = [DATA[:7], DATA[7:14], DATA[14:]]
+    client = ScriptedClient([ScriptedResponse(200, chunks=chunks)])
+    calls = []
+    real_to_thread = download_transfer.asyncio.to_thread
+
+    async def recorded_to_thread(func, /, *args, **kwargs):
+        calls.append(func)
+        return await real_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr(download_transfer.asyncio, 'to_thread', recorded_to_thread)
+    seen = []
+    await download_transfer._stream_once(
+        client,
+        'http://objects.example/data',
+        tmp_path / '0',
+        path='a.json',
+        size=len(DATA),
+        headers={},
+        lfs_user_agent=DEFAULT_RAW_USER_AGENT,
+        chunk_size=7,
+        on_bytes=seen.append,
+    )
+
+    assert (tmp_path / '0').read_bytes() == DATA
+    assert seen == [7, 7, len(DATA) - 14]
+    assert [func.__name__ for func in calls] == ['write', 'write', 'write']
 
 
 # ---------------------------------------------------------------------------

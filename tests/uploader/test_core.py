@@ -17,6 +17,7 @@ import pytest
 from pytest_httpserver import HTTPServer
 from werkzeug import Request, Response
 
+import inmind_hub.uploader.transfer as upload_transfer
 from inmind_hub.config import DEFAULT_LFS_USER_AGENT, HubConfig
 from inmind_hub.errors import (
     GiteaAuthenticationError,
@@ -50,6 +51,26 @@ def object_server():
     server.clear()
     if server.is_running():
         server.stop()
+
+
+async def test_file_chunks_offloads_disk_reads(tmp_path, monkeypatch):
+    """上传文件读取经工作线程执行，分块内容和进度回调保持原顺序。"""
+    path = tmp_path / 'payload.bin'
+    path.write_bytes(DATA)
+    calls = []
+    real_to_thread = upload_transfer.asyncio.to_thread
+
+    async def recorded_to_thread(func, /, *args, **kwargs):
+        calls.append(func)
+        return await real_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr(upload_transfer.asyncio, 'to_thread', recorded_to_thread)
+    seen = []
+    chunks = [chunk async for chunk in upload_transfer._file_chunks(path, 7, seen.append)]
+
+    assert b''.join(chunks) == DATA
+    assert seen == [7, len(DATA) - 7]
+    assert [func.__name__ for func in calls] == ['read', 'read', 'read']
 
 
 # ---------------------------------------------------------------------------

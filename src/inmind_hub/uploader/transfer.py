@@ -9,8 +9,8 @@
   PUT 接受 (200, 201, 202, 204)，verify 只接受 200（允许空响应）；
 - S5 网络异常统一映射且 ``from None``：原始 httpx 异常可能携带完整请求
   （含签名 URL、Authorization 头），不能外泄；
-- 实体按 chunk 流式发送并显式 Content-Length（对象存储要求）；读取在事件
-  循环线程同步进行（C10 再优化为线程池）；
+- 实体按 chunk 流式发送并显式 Content-Length（对象存储要求）；文件读取
+  通过工作线程执行，避免阻塞事件循环；
 - Cookie 每个 action 结束清空：Batch 的 Cookie 不传入对象存储，对象存储
   下发的 Cookie 不跨对象传播。
 
@@ -21,6 +21,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
@@ -124,9 +125,10 @@ async def verify_object(
 async def _file_chunks(
     path: Path, chunk_size: int, on_bytes: Callable[[int], None] | None
 ) -> AsyncIterator[bytes]:
-    """按块读取文件用于上传；读取在事件循环线程同步进行（C10 再优化为线程池）。"""
+    """按块读取文件用于上传；读取在工作线程执行，回调仍在事件循环执行。"""
+    # open/close 由上下文管理器统一负责，避免取消发生在工作线程 open 期间时泄漏句柄。
     with path.open('rb') as stream:
-        while chunk := stream.read(chunk_size):
+        while chunk := await asyncio.to_thread(stream.read, chunk_size):
             if on_bytes is not None:
                 on_bytes(len(chunk))
             yield chunk
