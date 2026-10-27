@@ -31,9 +31,10 @@ FORBIDDEN_ACTION_HEADERS = frozenset(
     {'host', 'content-length', 'transfer-encoding', 'connection'}
 )
 
-# git check-ref-format 的常用子集（SDK 不依赖 git 可执行文件）：
-# 拒绝空/前导减号/refs/ 前缀/双点/控制字符/空白/通配符，以及以斜杠或 .lock 结尾。
-_BRANCH_FORBIDDEN_CHARS = re.compile(r'[\x00-\x20~^:?*\[\\]')
+# git check-ref-format 的分支规则（SDK 不依赖 git 可执行文件）：
+# 拒绝空/前导减号/refs/ 前缀/双点/控制字符/空白/通配符，以及以斜杠、点或 .lock 结尾；
+# 路径段不能以点开头，单独的 @ 也不可作为分支名。
+_BRANCH_FORBIDDEN_CHARS = re.compile(r'[\x00-\x20\x7f~^:?*\[\\]')
 
 
 @dataclass(frozen=True)
@@ -61,12 +62,14 @@ def origin(url: str) -> tuple[str, str | None, int]:
 
 
 def valid_branch_name(branch: object) -> bool:
-    """校验分支名（git check-ref-format 子集，不依赖 git 可执行文件）。"""
+    """校验分支名（对齐 git check-ref-format，不依赖 git 可执行文件）。"""
     return (
         isinstance(branch, str)
         and bool(branch)
+        and branch != '@'
         and not branch.startswith(('-', 'refs/'))
-        and not branch.endswith(('/', '.lock'))
+        and not branch.endswith(('/', '.'))
+        and all(part and not part.startswith('.') and not part.endswith('.lock') for part in branch.split('/'))
         and '..' not in branch
         and '//' not in branch
         and '@{' not in branch

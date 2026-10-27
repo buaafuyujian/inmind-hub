@@ -416,14 +416,41 @@ async def test_progress_failed_event_on_put_error(httpserver, tmp_path, object_s
 
 @pytest.mark.parametrize(
     'branch',
-    ['', '-bad', 'refs/heads/x', 'a..b', 'a//b', 'a@{b}', 'a b', 'a.lock', 'a/', 'a:b', 'a*b', 'a\b'],
+    [
+        '',
+        '.',
+        '@',
+        '-bad',
+        'refs/heads/x',
+        'foo.',
+        '.hidden',
+        'foo/.bar',
+        'a..b',
+        'a//b',
+        '/a',
+        'a@{b}',
+        'a b',
+        'a\nb',
+        'a\x7fb',
+        'a.lock',
+        'a.lock/b',
+        'a/',
+        'a:b',
+        'a*b',
+        'a\b',
+    ],
 )
 def test_invalid_branch_names(branch):
+    """拒绝 Git 不允许的分支名及路径段。"""
     assert not valid_branch_name(branch)
 
 
-@pytest.mark.parametrize('branch', ['main', 'feature/x-y.z', 'v1.0'])
+@pytest.mark.parametrize(
+    'branch',
+    ['main', 'feature/foo', 'feature/x-y.z', 'release/1.0', 'v1.0', '中文分支', 'topic@123'],
+)
 def test_valid_branch_names(branch):
+    """接受 Git 允许的常见分支名。"""
     assert valid_branch_name(branch)
 
 
