@@ -13,11 +13,11 @@
 └───────┬────────────────────────────────┘
         │
 ┌───────▼─────────────┐  ┌──────────────▼─────────────┐
-│ 传输与提交层         │  │ Provider 层（下载元数据）   │
+│ 传输与提交层         │  │ Provider 层（宿主适配）     │
 │  downloader/        │  │  providers/base.py  接口    │
 │  uploader/          │  │  providers/gitea.py         │
-│  lfs.py             │  │  providers/gitlab.py（占位）│
-│  committer/         │  │                             │
+│  lfs.py             │  │  providers/gitea_commit.py  │
+│  committer/         │  │  providers/gitlab.py（占位）│
 │   └ dulwich_git.py  │  │                             │
 └─────────────────────┘  └─────────────────────────────┘
         │
@@ -30,9 +30,9 @@
 ```
 
 原则：下载侧通过 `RepoProvider` 适配分支列表、单级文件树与单文件下载 URL，字节传输使用 HTTP 与标准 Git LFS。
-上传侧由 `uploader` 与 `committer` 编排 LFS 实体和 git 提交，默认 `DulwichCommitter` 使用 Gitea REST 读取仓库快照，
-上传编排还使用 Gitea REST 核对分支头与提交父。因而 `RepoProvider` 的三个方法只覆盖下载元数据，并不代表接入完整上传链路；
-`GitLabProvider` 当前为占位实现。
+上传侧由 `uploader` 与 `committer` 编排 LFS 实体和 git 提交，`GiteaCommitBackend` 同时实现同步 `RepoApi` 仓库快照与异步
+`CommitProbe` 提交结果核对，分别供默认 `DulwichCommitter` 和上传编排使用。`RepoProvider` 的三个方法只覆盖下载元数据，
+并不代表接入完整上传链路；`GitLabProvider` 当前为占位实现。
 
 ## 同步与异步（D4 修订）
 
@@ -83,12 +83,13 @@ inmind_hub/
 │   │   └── rules.py            # 上传输入、URL、请求头与动作安全规则
 │   ├── committer/
 │   │   ├── __init__.py         # 提交器公开导出
-│   │   ├── base.py             # 提交请求/结果、快照与 Committer 协议
-│   │   └── dulwich_git.py      # 纯 Python git 提交与推送，Gitea REST 仓库快照
+│   │   ├── base.py             # 提交请求/结果、RepoApi/CommitProbe/Committer 协议
+│   │   └── dulwich_git.py      # 纯 Python git 树构造、提交与推送
 │   └── providers/
 │       ├── __init__.py         # Provider 公开导出
 │       ├── base.py             # 下载元数据 RepoProvider 协议与数据类型
 │       ├── gitea.py            # Gitea 下载元数据 REST 适配
+│       ├── gitea_commit.py     # Gitea 仓库快照与提交结果核对后端
 │       └── gitlab.py           # GitLab 占位实现，方法抛 NotImplementedError
 └── tests/
     ├── conftest.py             # 公共测试夹具
@@ -122,7 +123,8 @@ inmind_hub/
     │   ├── test_concurrent.py  # 并发上传
     │   └── test_retry.py       # 上传重试
     ├── providers/
-    │   ├── test_gitea.py       # Gitea Provider 契约
+    │   ├── test_gitea.py       # Gitea 下载 Provider 契约
+    │   ├── test_gitea_commit.py # Gitea 上传提交后端契约
     │   └── test_gitlab.py      # GitLab 占位行为
     └── e2e/
         ├── test_committer_e2e.py # 真实 Gitea 提交联调
@@ -215,9 +217,10 @@ class RepoProvider(Protocol):
     def file_download_url(self, repo: str, commit: str, path: str) -> tuple[str, dict[str, str]]: ...
 ```
 
-该协议仅抽象下载所需的元数据。当前 `GiteaProvider` 已实现，`GitLabProvider` 仍为占位，调用会抛
-`NotImplementedError`。完整上传链路还包含 Gitea REST 仓库快照、分支头与提交父核对，以及 dulwich git 提交；
-仅实现上述三个方法不会让 GitLab 上传自动可用。
+该协议仅抽象下载所需的元数据。上传另有两个契约：`committer.base.RepoApi` 同步读取仓库快照，
+`committer.base.CommitProbe` 异步核对分支头与提交父；`GiteaCommitBackend` 同时实现二者，并保留
+`inmind_hub.uploader.CommitProbe` 兼容导出。当前 `GiteaProvider` 已实现，`GitLabProvider` 仍为占位，
+调用会抛 `NotImplementedError`；仅实现上述三个下载方法不会让 GitLab 上传自动可用。
 
 ## 与 Label Studio 的关系
 

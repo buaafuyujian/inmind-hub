@@ -1,12 +1,13 @@
 # 05 可移植性设计
 
-目标：传输层只讲标准协议，换 GitLab/GitHub/Bitbucket 时只新增一个 Provider 适配器。
+目标：传输层只讲标准协议，下载元数据与上传提交核对按职责拆分适配边界；换宿主时不扩张无关协议。
 
 ## 协议边界
 
 | 层 | 协议 | 标准化 | 归属 |
 |---|---|---|---|
 | 提交/推送 | git smart HTTP（dulwich 纯 Python 实现） | 标准 | 传输层 committer/dulwich_git.py |
+| 仓库快照/提交结果核对 | 各家 REST | 私有 | providers/gitea_commit.py |
 | 大文件传输 | Git LFS Batch + basic | 开放规范 | 传输层 lfs.py / uploader.py |
 | 分支列表 | 各家 REST | 私有 | Provider |
 | 文件树 | 各家 REST | 私有 | Provider |
@@ -14,14 +15,26 @@
 
 若 M2 spike 后回退到 Gitea ChangeFiles API（方案 B），提交能力随之降为 Provider 私有接口，GitLab 对应物为 POST /repository/commits（actions 数组），需各写适配器；此时"换后端零改动"的承诺范围缩小为下载与 LFS 传输。
 
-## Provider 适配点（唯一随宿主变化的部分）
+## Provider 与提交后端适配点
 
 ```python
 class RepoProvider(Protocol):
-    def list_branches(self, repo) -> list[BranchInfo]
-    def list_files(self, repo, ref, path) -> list[FileEntry]
+    async def list_branches(self, repo) -> list[BranchInfo]
+    async def list_files(self, repo, ref, path) -> list[FileEntry]
     def file_download_url(self, repo, commit, path) -> tuple[url, headers]
 ```
+
+三类接口按调用时序与职责独立，不要求一个适配器实现无关能力：
+
+| 边界 | 同步/异步 | 职责 | Gitea 实现 |
+|---|---|---|---|
+| `providers.base.RepoProvider` | 元数据查询异步、下载 URL 组装同步 | 分支列表、单级文件树、单文件下载地址 | `GiteaProvider` |
+| `committer.base.RepoApi` | 同步 | 读取默认分支、父提交及目标分支头组成的仓库快照 | `GiteaCommitBackend` |
+| `committer.base.CommitProbe` | 异步 | 核对候选提交是否成为分支头，并读取其父提交 | `GiteaCommitBackend` |
+
+`GiteaCommitBackend` 同时实现后两个上传契约，但不会合入 `RepoProvider`。GitLab 若要覆盖完整上传，
+除下载 Provider 外还需提供仓库快照和提交结果核对后端；dulwich 提交器与上传编排本身不变。
+`inmind_hub.uploader.CommitProbe` 是原导入路径的兼容导出，契约定义位于 `committer.base`。
 
 ### Gitea → GitLab 映射（M3 验证用）
 
@@ -30,6 +43,8 @@ class RepoProvider(Protocol):
 | 分支列表 | GET /api/v1/repos/{o}/{r}/branches | GET /api/v4/projects/:id/repository/branches |
 | 文件树 | GET /api/v1/repos/{o}/{r}/contents/{path}?ref= | GET /api/v4/projects/:id/repository/tree?ref=&path= |
 | 单文件下载 | GET /api/v1/repos/{o}/{r}/raw/{path}?ref={sha} | GET /api/v4/projects/:id/repository/files/:path/raw?ref={sha} |
+| 仓库快照 | GET 仓库与分支接口 | 需实现 `RepoApi`，映射项目默认分支及分支头 |
+| 提交结果核对 | GET 分支与 git commit 接口 | 需实现 `CommitProbe`，映射分支头及提交父 |
 | 认证头 | Authorization: token <t> 或 Basic | PRIVATE-TOKEN 或 Bearer |
 | LFS 端点 | {repo}.git/info/lfs（约定一致） | 同 |
 
@@ -39,7 +54,8 @@ LFS Batch 端点按 `<remote>.git/info/lfs` 约定发现，传输层不感知宿
 > `providers/gitlab.py` 保留占位骨架（方法体抛 `NotImplementedError`，
 > docstring 记录实现要点：API 前缀、PRIVATE-TOKEN 认证、tree 不带 size
 > 需回改 downloader 容忍 `FileEntry.size=None` 等）；`RepoProvider` Protocol
-> 即预留扩展点，届时按上表实现并把契约测试参数化到两个 Provider。
+> 是下载扩展点，完整上传还需独立的提交后端，届时按上表实现并把契约测试参数化到两个 Provider。
+> GitLab 目前尚未实现，上传链路仍仅支持 Gitea。
 
 ## 网关特性的配置化
 

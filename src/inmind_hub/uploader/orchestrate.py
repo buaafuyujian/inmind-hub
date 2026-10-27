@@ -37,11 +37,10 @@ import hashlib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
-from urllib.parse import quote
 
 from ..committer.base import (
     CommitOutcome,
+    CommitProbe,
     CommitRequest,
     Committer,
     GitattributesPolicy,
@@ -51,10 +50,10 @@ from ..committer.dulwich_git import DulwichCommitter
 from ..config import DEFAULT_LFS_THRESHOLD, HubConfig
 from ..errors import GiteaBaseBranchChanged, InmindExportResultUnknown, InmindHubError
 from ..gitattributes import is_lfs_path, literal_lfs_pattern, matches_pattern
-from ..http import create_async_client
 from ..lfs import build_pointer
-from ..paths import valid_commit, valid_relative_path
+from ..paths import valid_relative_path
 from ..progress import TransferHandle
+from ..providers.gitea_commit import GiteaCommitBackend
 from .core import LfsUploader, UploadArtifact
 
 
@@ -72,18 +71,6 @@ class UploadOutcome:
     uploaded: int      # 实际 PUT 的 LFS 实体数
     skipped: int       # 服务端已有而零流量跳过的实体数
     bytes_sent: int    # PUT 发送字节总数
-
-
-class CommitProbe(Protocol):
-    """candidate_commit 核对的最小接口；单测注入假实现即可离线验证重试路径。"""
-
-    async def head_equals(self, repo: str, branch: str, sha: str) -> bool:
-        """目标分支头是否等于给定 SHA（分支不存在或探测失败返回 False）。"""
-        ...
-
-    async def commit_parent(self, repo: str, sha: str) -> str:
-        """读取提交的父提交 SHA（尽力而为；任何失败返回 ''）。"""
-        ...
 
 
 # 提交初始 1 次 + 结果未知/快照过期重试 2 次（计划 C15）。
@@ -142,7 +129,7 @@ async def upload_files(
         gitattributes_content=gitattributes_content,
         extra_lfs_patterns=extra_patterns,
     )
-    active_probe = probe if probe is not None else _RestProbe(config)
+    active_probe = probe if probe is not None else GiteaCommitBackend(config)
     outcome = await _commit_with_recovery(active_committer, request, active_probe)
     return UploadOutcome(
         commit_sha=outcome.commit_sha,
@@ -273,72 +260,6 @@ async def _commit_with_recovery(
             last = exc
     assert last is not None
     raise last
-
-
-class _RestProbe:
-    """candidate_commit 核对的默认实现：Gitea REST 读取分支头 / 提交父。
-
-    每次探测自建短连接客户端（与提交器 _RestRepoApi 同一约定：探测是
-    低频动作，无需池化）。探测失败一律按"未落地/无父"处理——安全方向
-    是重试幂等的提交，而不是把可能已落地的提交再推一次。
-    """
-
-    def __init__(self, config: HubConfig) -> None:
-        if not config.base_url:
-            raise ValueError('config.base_url 不能为空（需先 resolve()）')
-        self._config = config
-        self._base = config.base_url.rstrip('/')
-        self._token = config.token
-
-    async def head_equals(self, repo: str, branch: str, sha: str) -> bool:
-        quoted = quote(repo, safe='/')
-        headers = {'Authorization': f'token {self._token}'} if self._token else {}
-        try:
-            async with create_async_client(self._config) as client:
-                response = await client.get(
-                    f'{self._base}/api/v1/repos/{quoted}/branches/{quote(branch, safe="")}',
-                    headers=headers,
-                )
-        except Exception:
-            # 探测本身网络失败：无法确认落地，按未落地处理（调用方重试）。
-            return False
-        try:
-            if response.status_code != 200:
-                # 404（分支不存在）与其余状态统一为"未落地"
-                return False
-            data = response.json()
-        except ValueError:
-            return False
-        finally:
-            await response.aclose()
-        head = data.get('commit', {}).get('id') if isinstance(data, dict) else None
-        return isinstance(head, str) and head == sha
-
-    async def commit_parent(self, repo: str, sha: str) -> str:
-        quoted = quote(repo, safe='/')
-        headers = {'Authorization': f'token {self._token}'} if self._token else {}
-        try:
-            async with create_async_client(self._config) as client:
-                response = await client.get(
-                    f'{self._base}/api/v1/repos/{quoted}/git/commits/{quote(sha, safe="")}',
-                    headers=headers,
-                )
-        except Exception:
-            return ''
-        try:
-            if response.status_code != 200:
-                return ''
-            data = response.json()
-        except ValueError:
-            return ''
-        finally:
-            await response.aclose()
-        parents = data.get('parents') if isinstance(data, dict) else None
-        if isinstance(parents, list) and parents and isinstance(parents[0], dict):
-            parent = parents[0].get('sha')
-            if isinstance(parent, str) and valid_commit(parent):
-                return parent
-        return ''
 
 
 __all__ = [

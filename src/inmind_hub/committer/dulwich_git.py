@@ -35,9 +35,7 @@ import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
-import httpx
 import urllib3.exceptions
 from dulwich.client import HTTPUnauthorized, SendPackResult, get_transport_and_path
 from dulwich.object_store import generate_unpacked_objects
@@ -46,21 +44,16 @@ from dulwich.repo import Repo
 
 from ..config import HubConfig
 from ..errors import (
-    DatasetRepositoryNotFound,
     GiteaAuthenticationError,
     GiteaBaseBranchChanged,
-    GiteaDefaultBranchUnavailable,
-    GiteaError,
-    GiteaInvalidResponse,
-    GiteaPermissionDenied,
     GiteaPushRejected,
     InmindDefaultBranchOverwriteForbidden,
     InmindExportResultUnknown,
     InmindExportTimeout,
     InmindGitCommitFailed,
 )
-from ..http import create_sync_client
-from ..paths import valid_branch_name, valid_commit, valid_relative_path
+from ..paths import valid_branch_name, valid_relative_path
+from ..providers.gitea_commit import GiteaCommitBackend
 from .base import (
     CommitOutcome,
     CommitRequest,
@@ -267,102 +260,12 @@ def _raise_if_ref_rejected(result: SendPackResult, ref: bytes) -> None:
         raise GiteaPushRejected
 
 
-def _raise_for_status(resp: httpx.Response) -> None:
-    """REST 状态码 → 固定文案异常（错误码语义平移 Label Studio gitea_client）。"""
-    if resp.status_code == 401:
-        raise GiteaAuthenticationError
-    if resp.status_code == 403:
-        raise GiteaPermissionDenied
-    if resp.status_code == 404:
-        raise DatasetRepositoryNotFound
-    if resp.status_code >= 400:
-        raise GiteaError
-
-
-class _RestRepoApi:
-    """默认 RepoApi：Gitea REST 读取仓库快照。
-
-    只读两个接口：仓库信息（默认分支名 + 是否为空）与分支头 SHA。
-    不 fetch 任何 git 对象 —— 提交器的父提交只需要默认分支头的 SHA
-    字符串，这是方案 A 相对"浅克隆"路线的流量优势（docs/08）。
-
-    每次请求自建同步客户端（进程级共享 SSL 上下文，开销可忽略），
-    因此本类无 close 生命周期，随提交器方法调用即用即弃。
-    """
-
-    def __init__(self, config: HubConfig) -> None:
-        if not config.base_url:
-            raise ValueError('config.base_url 不能为空（需先 resolve()）')
-        if config.connect_timeout is None or config.read_timeout is None:
-            raise ValueError('config 需先 resolve() 再创建 RepoApi')
-        self._config = config
-        self._base = config.base_url.rstrip('/')
-        self._token = config.token
-
-    def snapshot(self, repo: str, branch: str) -> RepoSnapshot:
-        info = self._get_json(f'/api/v1/repos/{quote(repo, safe="/")}')
-        try:
-            default_branch = info['default_branch']
-            empty = bool(info.get('empty', False))
-        except (KeyError, TypeError):
-            raise GiteaInvalidResponse from None
-        if not default_branch or empty:
-            # 空仓库没有有效提交可作父提交（git_client.py 语义平移）
-            raise GiteaDefaultBranchUnavailable
-        base_commit = self._branch_head(repo, default_branch, missing_ok=False)
-        assert base_commit is not None  # missing_ok=False 时缺失即抛错
-        target_head = self._branch_head(repo, branch, missing_ok=True)
-        return RepoSnapshot(
-            default_branch=default_branch,
-            base_commit=base_commit,
-            target_exists=target_head is not None,
-            target_head=target_head,
-        )
-
-    # ---- REST 小工具 ----
-
-    def _request(self, method: str, path: str) -> httpx.Response:
-        headers = {'Authorization': f'token {self._token}'} if self._token else {}
-        with create_sync_client(self._config) as client:
-            # 完整 URL = base + 路径；REST 地址固定，path 由调用方拼装
-            return client.request(method, f'{self._base}{path}', headers=headers)
-
-    def _get_json(self, path: str) -> dict:
-        resp = self._request('GET', path)
-        _raise_for_status(resp)
-        try:
-            data = resp.json()
-        except ValueError:
-            raise GiteaInvalidResponse from None
-        if not isinstance(data, dict):
-            raise GiteaInvalidResponse
-        return data
-
-    def _branch_head(self, repo: str, branch: str, *, missing_ok: bool) -> str | None:
-        quoted_repo = quote(repo, safe='/')
-        resp = self._request('GET', f'/api/v1/repos/{quoted_repo}/branches/{quote(branch, safe="")}')
-        if resp.status_code == 404:
-            # missing_ok：目标分支不存在是正常业务路径（新建分支）；
-            # 默认分支不存在则说明仓库处于异常/空状态
-            if missing_ok:
-                return None
-            raise GiteaDefaultBranchUnavailable
-        _raise_for_status(resp)
-        try:
-            head = resp.json()['commit']['id']
-        except (KeyError, TypeError, ValueError):
-            raise GiteaInvalidResponse from None
-        if not valid_commit(head):
-            raise GiteaInvalidResponse
-        return head
-
-
 class DulwichCommitter:
     """基于 dulwich 的无 git 二进制提交器（同步）。
 
     api 与 transport_factory 都是可注入的测试缝：
 
-    - ``api``               RepoApi，默认 ``_RestRepoApi``（Gitea REST）；
+    - ``api``               RepoApi，默认 ``GiteaCommitBackend``（Gitea REST）；
     - ``transport_factory`` ``(repo) -> (client, path)``，默认用
       ``get_transport_and_path`` 构造 dulwich 智能 HTTP 客户端
       （HTTPS Basic：任意非空 username + token 作 password，spike A5）。
@@ -379,7 +282,7 @@ class DulwichCommitter:
         if config.connect_timeout is None or config.read_timeout is None:
             raise ValueError('config 需先 resolve() 再创建提交器')
         self._config = config
-        self._api = api if api is not None else _RestRepoApi(config)
+        self._api = api if api is not None else GiteaCommitBackend(config)
         self._transport_factory = transport_factory if transport_factory is not None else self._default_transport
 
     # ---- 公开入口 ----

@@ -121,6 +121,18 @@ class RepoApi(Protocol):
         ...
 
 
+class CommitProbe(Protocol):
+    """candidate_commit 核对的最小接口；单测注入假实现即可离线验证重试路径。"""
+
+    async def head_equals(self, repo: str, branch: str, sha: str) -> bool:
+        """目标分支头是否等于给定 SHA（分支不存在或探测失败返回 False）。"""
+        ...
+
+    async def commit_parent(self, repo: str, sha: str) -> str:
+        """读取提交的父提交 SHA（尽力而为；任何失败返回 ''）。"""
+        ...
+
+
 class Committer(Protocol):
     """提交器协议：整体覆盖目标分支，返回新提交。"""
 

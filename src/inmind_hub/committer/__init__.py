@@ -7,13 +7,14 @@
 模块划分（与 downloader/uploader 子包同风格）：
 
 - ``base``        —— 契约：CommitRequest / CommitOutcome / RepoSnapshot /
-  GitattributesPolicy 三策略 / RepoApi 与 Committer 协议；
+  GitattributesPolicy 三策略 / RepoApi、CommitProbe 与 Committer 协议；
 - ``dulwich_git`` —— 实现：树/提交构造、显式对象清单收集、底层 send_pack
   推送（绕过 porcelain.push 的缺父下钻，C13 spike A2c 路线）。
 """
 
 from .base import (
     CommitOutcome,
+    CommitProbe,
     CommitRequest,
     Committer,
     GitattributesPolicy,
@@ -25,6 +26,7 @@ from .dulwich_git import DulwichCommitter
 
 __all__ = [
     'CommitOutcome',
+    'CommitProbe',
     'CommitRequest',
     'Committer',
     'DulwichCommitter',

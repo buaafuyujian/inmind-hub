@@ -5,8 +5,7 @@
 - .gitattributes 三策略（AUTO 渲染覆盖、CUSTOM 覆盖、NONE 保留调用方内容）；
 - 推送 CAS 冲突 → GiteaBaseBranchChanged(retryable)；
 - ref_status 拒绝 → GiteaPushRejected（固定文案，不携带服务端原文）；
-- 网络异常 → InmindExportResultUnknown(candidate_commit=40 位 hex)；
-- REST 快照的状态码映射（pytest-httpserver 本地服务，不经外网）。
+- 网络异常 → InmindExportResultUnknown(candidate_commit=40 位 hex)。
 
 dulwich 1.x 表示约定（实测）：对象 id 一律是 40 字节 ASCII hex（bytes），
 commit() 对外返回时 decode() 为 40 位字符串（valid_commit 兼容）。
@@ -32,19 +31,14 @@ from inmind_hub.committer import (
 from inmind_hub.committer.dulwich_git import (
     _merge_gitattributes,
     _render_gitattributes,
-    _RestRepoApi,
     build_commit,
     build_tree,
     collect_local_objects,
 )
 from inmind_hub.config import HubConfig
 from inmind_hub.errors import (
-    DatasetRepositoryNotFound,
     GiteaAuthenticationError,
     GiteaBaseBranchChanged,
-    GiteaDefaultBranchUnavailable,
-    GiteaInvalidResponse,
-    GiteaPermissionDenied,
     GiteaPushRejected,
     InmindDefaultBranchOverwriteForbidden,
     InmindExportResultUnknown,
@@ -540,86 +534,3 @@ def test_invalid_author_rejected(author):
 def test_unresolved_config_rejected():
     with pytest.raises(ValueError):
         DulwichCommitter(HubConfig())
-
-
-# ---------------------------------------------------------------------------
-# REST 快照（pytest-httpserver 本地服务，不经外网）
-# ---------------------------------------------------------------------------
-
-
-def _rest_api(server) -> _RestRepoApi:
-    return _RestRepoApi(_config(base_url=f'http://127.0.0.1:{server.port}'))
-
-
-def test_rest_snapshot_full(threaded_server):
-    server = threaded_server
-    server.expect_request('/api/v1/repos/fyjuser/fyj-test').respond_with_json(
-        {'default_branch': 'main', 'empty': False})
-    server.expect_request('/api/v1/repos/fyjuser/fyj-test/branches/main').respond_with_json(
-        {'commit': {'id': MAIN_HEAD}})
-    server.expect_request('/api/v1/repos/fyjuser/fyj-test/branches/dataset-v1').respond_with_json(
-        {'commit': {'id': OLD_HEAD}})
-
-    snapshot = _rest_api(server).snapshot('fyjuser/fyj-test', 'dataset-v1')
-    assert snapshot == RepoSnapshot(default_branch='main', base_commit=MAIN_HEAD,
-                                    target_exists=True, target_head=OLD_HEAD)
-
-
-def test_rest_snapshot_new_branch(threaded_server):
-    server = threaded_server
-    server.expect_request('/api/v1/repos/fyjuser/fyj-test').respond_with_json(
-        {'default_branch': 'main', 'empty': False})
-    server.expect_request('/api/v1/repos/fyjuser/fyj-test/branches/main').respond_with_json(
-        {'commit': {'id': MAIN_HEAD}})
-    server.expect_request('/api/v1/repos/fyjuser/fyj-test/branches/dataset-v1').respond_with_json(
-        {}, status=404)
-
-    snapshot = _rest_api(server).snapshot('fyjuser/fyj-test', 'dataset-v1')
-    assert snapshot.target_exists is False
-    assert snapshot.target_head is None
-
-
-def test_rest_snapshot_empty_repo(threaded_server):
-    server = threaded_server
-    server.expect_request('/api/v1/repos/fyjuser/fyj-test').respond_with_json(
-        {'default_branch': 'main', 'empty': True})
-    with pytest.raises(GiteaDefaultBranchUnavailable):
-        _rest_api(server).snapshot('fyjuser/fyj-test', 'dataset-v1')
-
-
-@pytest.mark.parametrize(
-    'status, expected',
-    [
-        (401, GiteaAuthenticationError),
-        (403, GiteaPermissionDenied),
-        (404, DatasetRepositoryNotFound),
-    ],
-)
-def test_rest_repo_error_mapping(threaded_server, status, expected):
-    server = threaded_server
-    server.expect_request('/api/v1/repos/fyjuser/fyj-test').respond_with_json({}, status=status)
-    with pytest.raises(expected):
-        _rest_api(server).snapshot('fyjuser/fyj-test', 'dataset-v1')
-
-
-def test_rest_snapshot_invalid_json(threaded_server):
-    server = threaded_server
-    server.expect_request('/api/v1/repos/fyjuser/fyj-test').respond_with_data('not json', status=200)
-    with pytest.raises(GiteaInvalidResponse):
-        _rest_api(server).snapshot('fyjuser/fyj-test', 'dataset-v1')
-
-    server.clear()
-    server.expect_request('/api/v1/repos/fyjuser/fyj-test').respond_with_json(['not', 'dict'])
-    with pytest.raises(GiteaInvalidResponse):
-        _rest_api(server).snapshot('fyjuser/fyj-test', 'dataset-v1')
-
-
-def test_rest_snapshot_bad_commit_shape(threaded_server):
-    server = threaded_server
-    server.expect_request('/api/v1/repos/fyjuser/fyj-test').respond_with_json(
-        {'default_branch': 'main', 'empty': False})
-    server.expect_request('/api/v1/repos/fyjuser/fyj-test/branches/main').respond_with_json(
-        {'commit': {'id': 'not-a-sha'}})
-    with pytest.raises(GiteaInvalidResponse):
-        _rest_api(server).snapshot('fyjuser/fyj-test', 'dataset-v1')
-

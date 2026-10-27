@@ -2,5 +2,6 @@
 
 from .base import BranchInfo, FileEntry, RepoProvider
 from .gitea import GiteaProvider
+from .gitea_commit import GiteaCommitBackend
 
-__all__ = ['BranchInfo', 'FileEntry', 'GiteaProvider', 'RepoProvider']
+__all__ = ['BranchInfo', 'FileEntry', 'GiteaCommitBackend', 'GiteaProvider', 'RepoProvider']
