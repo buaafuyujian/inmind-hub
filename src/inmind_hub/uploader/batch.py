@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 import httpx
 
 from ..errors import GiteaLfsUploadError, InmindExportTimeout
+from ..http import raise_for_unexpected_status
 
 if TYPE_CHECKING:
     from .core import UploadArtifact  # 仅类型标注，避免运行时循环导入
@@ -65,24 +66,27 @@ class LfsBatchRequester:
             'User-Agent': self._lfs_ua,
             **self._auth_headers(),
         }
+        response: httpx.Response | None = None
         try:
             response = await self._client.post(self._url, headers=headers, json=body)
+            # S4：非 200 与非 JSON 媒体类型分别处理，保留真实 HTTP 状态码。
+            if response.status_code != 200:
+                raise_for_unexpected_status(response, GiteaLfsUploadError, message='Git LFS 对象申请失败')
+            if _media_type(response) not in _BATCH_JSON_TYPES:
+                raise GiteaLfsUploadError('Git LFS 对象申请失败')
+            try:
+                payload = response.json()
+            except ValueError:
+                raise GiteaLfsUploadError('Git LFS 对象申请响应无效') from None
         except httpx.TimeoutException:
             # S5：超时映射统一异常，"尚未发布分支"提示调用方可以安全重试。
             raise InmindExportTimeout('Git LFS 对象申请超时，尚未发布分支') from None
         except httpx.HTTPError:
             # S5：原始异常可能携带凭证，统一映射且不携带原文。
             raise GiteaLfsUploadError('Git LFS 对象申请失败') from None
-        try:
-            # S4：非 200 或非 JSON 媒体类型都拒绝（错误页可能伪装成 200）。
-            if response.status_code != 200 or _media_type(response) not in _BATCH_JSON_TYPES:
-                raise GiteaLfsUploadError('Git LFS 对象申请失败')
-            try:
-                payload = response.json()
-            except ValueError:
-                raise GiteaLfsUploadError('Git LFS 对象申请响应无效') from None
         finally:
-            await response.aclose()
+            if response is not None:
+                await response.aclose()
             self._client.cookies.clear()  # S2：Batch 的 Cookie 不带给后续 action
         expected = {item.sha256: item for item in group}
         return _parse_batch(payload, expected)

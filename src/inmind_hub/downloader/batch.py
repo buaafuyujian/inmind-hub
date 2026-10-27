@@ -16,13 +16,8 @@ from __future__ import annotations
 
 import httpx
 
-from ..errors import (
-    GiteaAuthenticationError,
-    GiteaLfsBatchError,
-    GiteaLfsInvalidResponse,
-    GiteaLfsObjectError,
-    GiteaPermissionDenied,
-)
+from ..errors import GiteaLfsBatchError, GiteaLfsInvalidResponse, GiteaLfsObjectError
+from ..http import raise_for_unexpected_status
 from .rules import action_headers, http_url, origin
 
 
@@ -57,23 +52,25 @@ class LfsBatchRequester:
             'User-Agent': self._lfs_ua,
             **self._auth_headers(),
         }
+        response: httpx.Response | None = None
         try:
             response = await self._client.post(self._url, headers=headers, json=body)
-        except httpx.HTTPError:
-            raise GiteaLfsBatchError('Git LFS 对象查询失败', path=path) from None
-        try:
-            if response.status_code == 401:
-                raise GiteaAuthenticationError(path=path)
-            if response.status_code == 403:
-                raise GiteaPermissionDenied(path=path)
             if response.status_code != 200:
-                raise GiteaLfsBatchError('Git LFS 对象查询失败', path=path)
+                raise_for_unexpected_status(
+                    response,
+                    GiteaLfsBatchError,
+                    message='Git LFS 对象查询失败',
+                    path=path,
+                )
             try:
                 payload = response.json()
             except ValueError:
                 raise GiteaLfsInvalidResponse('Git LFS 对象响应无效', path=path) from None
+        except httpx.HTTPError:
+            raise GiteaLfsBatchError('Git LFS 对象查询失败', path=path) from None
         finally:
-            await response.aclose()
+            if response is not None:
+                await response.aclose()
             self._client.cookies.clear()
         return self._parse_action(payload, pointer, path)
 

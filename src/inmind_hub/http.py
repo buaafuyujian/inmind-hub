@@ -14,10 +14,12 @@ import ssl
 import threading
 from collections.abc import Iterable
 from importlib import metadata
+from typing import NoReturn
 
 import httpx
 
 from .config import HubConfig
+from .errors import GiteaAuthenticationError, GiteaError, GiteaPermissionDenied
 from .filters import HttpFilter, build_filter_chain
 from .middlewares import (
     AsyncHttpMiddleware,
@@ -38,6 +40,26 @@ except metadata.PackageNotFoundError:  # 源码直跑、未安装元数据时的
 # 复现：REST 元数据与 git smart HTTP 全部拿到 HTML）。与 raw_user_agent /
 # lfs_user_agent 的同款约定对齐。
 DEFAULT_USER_AGENT = f'git/2.40.0 (inmind-hub/{__version__})'
+
+
+def raise_for_unexpected_status(
+    response: httpx.Response,
+    error_type: type[GiteaError],
+    *,
+    message: str | None = None,
+    path: str | None = None,
+    not_found: type[GiteaError] | None = None,
+) -> NoReturn:
+    """将调用方判定为非预期的 HTTP 状态统一映射为安全的业务异常。"""
+    if response.status_code == 401:
+        raise GiteaAuthenticationError(path=path)
+    if response.status_code == 403:
+        raise GiteaPermissionDenied(path=path)
+    if response.status_code == 404 and not_found is not None:
+        # Gitea 可能用 404 隐藏无权访问的资源，不据此断言资源一定不存在。
+        raise not_found()
+    raise error_type(message, path=path, status_code=response.status_code)
+
 
 # 进程级共享的默认 SSL 上下文。httpx 会为每个 AsyncClient 新建
 # ssl.create_default_context()，其中加载系统 CA 证书库在 Windows 上实测

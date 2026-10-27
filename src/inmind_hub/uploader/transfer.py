@@ -64,6 +64,7 @@ async def put_entity(
         不携带 URL、请求头或凭证。
     """
     request_headers = {**headers, 'content-length': str(size)}
+    response: httpx.Response | None = None
     try:
         # S1：客户端 follow_redirects=False；3xx 落白名单外即失败。
         response = await client.put(
@@ -71,18 +72,18 @@ async def put_entity(
             headers=request_headers,
             content=_file_chunks(local_path, chunk_size, on_bytes),
         )
+        # S4：成功码白名单 + text/html 拒绝（错误页可能伪装 200）。
+        if response.status_code not in _PUT_OK or _looks_like_html(response):
+            # 携带真实状态码：4xx/3xx 不烧重试预算立即上抛（C15 重试分类依据）。
+            raise GiteaLfsUploadError('Git LFS 实体上传失败', path=path, status_code=response.status_code)
     except httpx.TimeoutException:
         raise InmindExportTimeout('Git LFS 实体上传超时，尚未发布分支') from None
     except httpx.HTTPError:
         # S5：原始异常可能携带签名 URL / 凭证头，统一映射且不携带原文。
         raise GiteaLfsUploadError('Git LFS 实体上传失败', path=path) from None
-    try:
-        # S4：成功码白名单 + text/html 拒绝（错误页可能伪装 200）。
-        if response.status_code not in _PUT_OK or _looks_like_html(response):
-            # 携带真实状态码：4xx/3xx 不烧重试预算立即上抛（C15 重试分类依据）。
-            raise GiteaLfsUploadError('Git LFS 实体上传失败', path=path, status_code=response.status_code)
     finally:
-        await response.aclose()
+        if response is not None:
+            await response.aclose()
         client.cookies.clear()  # S2：每个 action 结束清 Cookie
     return size
 
@@ -102,20 +103,21 @@ async def verify_object(
     action，没有就不调用（编排层决定）。成功无需进度事件——done 已由
     PUT 阶段发出。
     """
+    response: httpx.Response | None = None
     try:
         response = await client.post(
             url, headers=headers, json={'oid': oid, 'size': size}
         )
+        if response.status_code != 200 or _looks_like_html(response):
+            # 携带真实状态码：4xx/3xx 不烧重试预算立即上抛（C15 重试分类依据）。
+            raise GiteaLfsVerifyError('Git LFS 实体验证失败', path=path, status_code=response.status_code)
     except httpx.TimeoutException:
         raise InmindExportTimeout('Git LFS 实体校验超时，尚未发布分支') from None
     except httpx.HTTPError:
         raise GiteaLfsVerifyError('Git LFS 实体验证失败', path=path) from None
-    try:
-        if response.status_code != 200 or _looks_like_html(response):
-            # 携带真实状态码：4xx/3xx 不烧重试预算立即上抛（C15 重试分类依据）。
-            raise GiteaLfsVerifyError('Git LFS 实体验证失败', path=path, status_code=response.status_code)
     finally:
-        await response.aclose()
+        if response is not None:
+            await response.aclose()
         client.cookies.clear()  # S2：每个 action 结束清 Cookie
 
 

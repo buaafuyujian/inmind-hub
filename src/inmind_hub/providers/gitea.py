@@ -19,14 +19,12 @@ import httpx
 from ..config import DEFAULT_RAW_USER_AGENT, HubConfig
 from ..errors import (
     DatasetRepositoryNotFound,
-    GiteaAuthenticationError,
     GiteaError,
     GiteaFileNotFound,
     GiteaInvalidResponse,
     GiteaNotDirectory,
-    GiteaPermissionDenied,
 )
-from ..http import create_async_client
+from ..http import create_async_client, raise_for_unexpected_status
 from ..paths import valid_commit, valid_relative_path
 from .base import BranchInfo, FileEntry
 
@@ -92,15 +90,8 @@ class GiteaProvider:
             # 原始异常可能携带请求头或外部响应，禁止传递或记录。
             raise GiteaError() from None
         try:
-            if response.status_code == 401:
-                raise GiteaAuthenticationError()
-            if response.status_code == 403:
-                raise GiteaPermissionDenied()
-            if response.status_code == 404:
-                # Gitea 可能用 404 隐藏无权访问的资源，不据此断言资源一定不存在。
-                raise not_found()
             if response.status_code != 200:
-                raise GiteaError()
+                raise_for_unexpected_status(response, GiteaError, not_found=not_found)
             try:
                 return response.json()
             except ValueError:

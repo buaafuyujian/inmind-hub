@@ -299,8 +299,9 @@ async def test_403_maps_to_permission_denied(httpserver):
 async def test_500_maps_to_gitea_error(httpserver):
     httpserver.expect_request(f'{API}/branches').respond_with_json({}, status=500)
     async with GiteaProvider(make_config(httpserver)) as provider:
-        with pytest.raises(GiteaError):
+        with pytest.raises(GiteaError) as info:
             await provider.list_branches(REPO)
+    assert info.value.status_code == 500
 
 
 # ---------------------------------------------------------------------------

@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import httpx
 import pytest
 
 from inmind_hub.config import HubConfig
-from inmind_hub.http import DEFAULT_USER_AGENT, create_async_client
+from inmind_hub.errors import (
+    DatasetRepositoryNotFound,
+    GiteaAuthenticationError,
+    GiteaError,
+    GiteaLfsBatchError,
+    GiteaPermissionDenied,
+)
+from inmind_hub.http import DEFAULT_USER_AGENT, create_async_client, raise_for_unexpected_status
 
 
 @pytest.fixture
@@ -55,3 +63,37 @@ async def test_env_timeout_applies():
 def test_unresolved_config_rejected():
     with pytest.raises(ValueError, match='resolve'):
         create_async_client(HubConfig())
+
+
+@pytest.mark.parametrize(
+    ('status', 'error_type'),
+    [(401, GiteaAuthenticationError), (403, GiteaPermissionDenied)],
+)
+def test_unexpected_status_maps_credential_errors(status, error_type):
+    with pytest.raises(error_type) as info:
+        raise_for_unexpected_status(httpx.Response(status), GiteaError, path='a.bin')
+    assert info.value.status_code == status
+    assert info.value.path == 'a.bin'
+
+
+@pytest.mark.parametrize('status', [404, 418, 503])
+def test_unexpected_status_preserves_real_status(status):
+    with pytest.raises(GiteaLfsBatchError) as info:
+        raise_for_unexpected_status(
+            httpx.Response(status),
+            GiteaLfsBatchError,
+            message='Git LFS 对象查询失败',
+            path='a.bin',
+        )
+    assert info.value.status_code == status
+    assert info.value.path == 'a.bin'
+    assert str(info.value) == 'Git LFS 对象查询失败'
+
+
+def test_unexpected_status_uses_caller_not_found_type():
+    with pytest.raises(DatasetRepositoryNotFound):
+        raise_for_unexpected_status(
+            httpx.Response(404),
+            GiteaError,
+            not_found=DatasetRepositoryNotFound,
+        )

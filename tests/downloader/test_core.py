@@ -9,12 +9,14 @@ from __future__ import annotations
 import hashlib
 import json
 
+import httpx
 import pytest
 from pytest_httpserver import HTTPServer
 from werkzeug import Request, Response
 
 from inmind_hub.config import DEFAULT_LFS_USER_AGENT, DEFAULT_RAW_USER_AGENT
 from inmind_hub.downloader import DownloadedFile
+from inmind_hub.downloader.batch import LfsBatchRequester
 from inmind_hub.errors import (
     GiteaAuthenticationError,
     GiteaDownloadError,
@@ -445,8 +447,27 @@ async def test_batch_missing_action_rejected(httpserver, tmp_path):
 async def test_batch_error_status_rejected(httpserver, tmp_path):
     # oneshot 优先匹配：503 先于 helper 注册的永久 200 处理器。
     httpserver.expect_oneshot_request(BATCH_URI).respond_with_response(json_response({}, status=503))
-    with pytest.raises(GiteaLfsBatchError):
+    with pytest.raises(GiteaLfsBatchError) as info:
         await _lfs_action_for_href(httpserver, tmp_path, {})
+    assert info.value.status_code == 503
+
+
+async def test_batch_network_error_clears_cookies():
+    def fail_request(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError('连接失败', request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fail_request)) as client:
+        client.cookies.set('session', 'secret')
+        requester = LfsBatchRequester(
+            client,
+            base='https://gitea.example',
+            repo_quoted='owner/repo',
+            token=None,
+            lfs_user_agent='git-lfs/test',
+        )
+        with pytest.raises(GiteaLfsBatchError):
+            await requester.request_download_action({'oid': 'a' * 64, 'size': 1}, path='a.bin')
+        assert len(client.cookies) == 0
 
 
 # ---------------------------------------------------------------------------

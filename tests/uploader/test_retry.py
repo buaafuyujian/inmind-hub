@@ -21,10 +21,12 @@ import pytest
 from werkzeug import Response
 
 from inmind_hub.config import HubConfig
-from inmind_hub.errors import GiteaLfsUploadError, InmindHubRetryExhausted
+from inmind_hub.errors import GiteaLfsUploadError, GiteaLfsVerifyError, InmindHubRetryExhausted
 from inmind_hub.progress import TransferHandle
+from inmind_hub.uploader.transfer import put_entity, verify_object
 from tests.uploader.support import (
     BATCH_URI,
+    OID,
     REPO,
     SIZE,
     VERIFY_URI,
@@ -129,6 +131,86 @@ def object_server():
     server.clear()
     if server.is_running():
         server.stop()
+
+# ---------------------------------------------------------------------------
+# 网络异常与成功路径的资源清理
+# ---------------------------------------------------------------------------
+
+
+async def test_put_network_error_clears_cookies(tmp_path):
+    def fail_request(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError('连接失败', request=request)
+
+    item = make_artifact(tmp_path)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fail_request)) as client:
+        client.cookies.set('session', 'secret')
+        with pytest.raises(GiteaLfsUploadError):
+            await put_entity(
+                client,
+                'https://objects.example/obj',
+                {},
+                local_path=item.local_path,
+                size=item.size,
+                path=item.path,
+                chunk_size=7,
+            )
+        assert len(client.cookies) == 0
+
+
+async def test_verify_network_error_clears_cookies():
+    def fail_request(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError('连接失败', request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fail_request)) as client:
+        client.cookies.set('session', 'secret')
+        with pytest.raises(GiteaLfsVerifyError):
+            await verify_object(
+                client,
+                'https://gitea.example/verify',
+                {},
+                oid=OID,
+                size=SIZE,
+                path='a.png',
+            )
+        assert len(client.cookies) == 0
+
+
+async def test_put_and_verify_success_close_responses_and_clear_cookies(tmp_path):
+    responses: list[httpx.Response] = []
+
+    def succeed(request: httpx.Request) -> httpx.Response:
+        response = httpx.Response(200)
+        responses.append(response)
+        return response
+
+    item = make_artifact(tmp_path)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(succeed)) as client:
+        client.cookies.set('session', 'secret')
+        assert await put_entity(
+            client,
+            'https://objects.example/obj',
+            {},
+            local_path=item.local_path,
+            size=item.size,
+            path=item.path,
+            chunk_size=7,
+        ) == SIZE
+        assert len(client.cookies) == 0
+
+        client.cookies.set('session', 'secret')
+        await verify_object(
+            client,
+            'https://gitea.example/verify',
+            {},
+            oid=OID,
+            size=SIZE,
+            path='a.png',
+        )
+        assert len(client.cookies) == 0
+
+    assert len(responses) == 2
+    assert all(response.is_closed for response in responses)
+
 
 # ---------------------------------------------------------------------------
 # PUT 状态码路径（真实 HTTP 服务；对象存活在 object_server 上）

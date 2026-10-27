@@ -12,17 +12,21 @@ import json
 import re
 import time
 
+import httpx
 import pytest
 from pytest_httpserver import HTTPServer
 from werkzeug import Request, Response
 
 from inmind_hub.config import DEFAULT_LFS_USER_AGENT, HubConfig
 from inmind_hub.errors import (
+    GiteaAuthenticationError,
     GiteaLfsUploadError,
+    GiteaPermissionDenied,
     InmindExportTimeout,
     InmindHubRetryExhausted,
 )
 from inmind_hub.uploader import LfsUploader, UploadResult, valid_branch_name
+from inmind_hub.uploader.batch import LfsBatchRequester
 from tests.uploader.support import (
     BATCH_URI,
     BRANCH,
@@ -186,6 +190,60 @@ async def test_invalid_batch_prevents_put(httpserver, tmp_path, object_server, k
     assert 'secret' not in str(error.value)
     # object_server 没有任何 handler：发出 PUT 即连接失败，这里断言没发生请求。
     assert not object_server.log
+
+
+@pytest.mark.parametrize(
+    ('status', 'error_type'),
+    [(401, GiteaAuthenticationError), (403, GiteaPermissionDenied)],
+)
+async def test_batch_credential_status_uses_specific_error(httpserver, tmp_path, status, error_type):
+    httpserver.expect_oneshot_request(re.compile(BATCH_URI)).respond_with_response(
+        Response(response=json.dumps({}), status=status, content_type='application/json')
+    )
+    async with make_uploader(httpserver) as uploader:
+        with pytest.raises(error_type) as info:
+            await uploader.upload([make_artifact(tmp_path)])
+    assert info.value.status_code == status
+
+
+async def test_batch_error_preserves_real_status(httpserver, tmp_path):
+    httpserver.expect_oneshot_request(re.compile(BATCH_URI)).respond_with_response(
+        Response(response=json.dumps({}), status=400, content_type='application/json')
+    )
+    async with make_uploader(httpserver) as uploader:
+        with pytest.raises(GiteaLfsUploadError) as info:
+            await uploader.upload([make_artifact(tmp_path)])
+    assert info.value.status_code == 400
+
+
+async def test_batch_invalid_media_type_preserves_response_error_contract(httpserver, tmp_path):
+    """HTTP 200 的媒体类型错误仍按响应格式失败处理。"""
+    httpserver.expect_oneshot_request(re.compile(BATCH_URI)).respond_with_response(
+        Response(response=b'<html>error</html>', status=200, content_type='text/html')
+    )
+    async with make_uploader(httpserver) as uploader:
+        with pytest.raises(GiteaLfsUploadError) as info:
+            await uploader.upload([make_artifact(tmp_path)])
+    assert info.value.status_code == 502
+
+
+async def test_batch_network_error_clears_cookies(tmp_path):
+    def fail_request(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError('连接失败', request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fail_request)) as client:
+        client.cookies.set('session', 'secret')
+        requester = LfsBatchRequester(
+            client,
+            base='https://gitea.example',
+            repo_quoted='owner/repo',
+            token=None,
+            lfs_user_agent='git-lfs/test',
+            branch='out',
+        )
+        with pytest.raises(GiteaLfsUploadError):
+            await requester.request_upload_actions([make_artifact(tmp_path)])
+        assert len(client.cookies) == 0
 
 
 # ---------------------------------------------------------------------------
