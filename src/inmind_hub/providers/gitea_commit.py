@@ -54,13 +54,15 @@ class GiteaCommitBackend:
     def snapshot(self, repo: str, branch: str) -> RepoSnapshot:
         info = self._get_json(f'/api/v1/repos/{quote(repo, safe="/")}')
         try:
-            default_branch = info['default_branch']
+            default_branch = info.get('default_branch') or 'main'
             empty = bool(info.get('empty', False))
-        except (KeyError, TypeError):
+        except AttributeError:
             raise GiteaInvalidResponse from None
-        if not default_branch or empty:
-            # 空仓库没有有效提交可作父提交（git_client.py 语义平移）
-            raise GiteaDefaultBranchUnavailable
+        if not isinstance(default_branch, str):
+            raise GiteaInvalidResponse
+        if empty:
+            # 空仓库允许首个无父根提交；默认分支名仅作为仓库元数据保留。
+            return RepoSnapshot(default_branch=default_branch, base_commit=None, target_exists=False, target_head=None)
         base_commit = self._branch_head(repo, default_branch, missing_ok=False)
         assert base_commit is not None  # missing_ok=False 时缺失即抛错
         target_head = self._branch_head(repo, branch, missing_ok=True)
@@ -117,7 +119,7 @@ class GiteaCommitBackend:
                     f'{self._base}/api/v1/repos/{quoted}/branches/{quote(branch, safe="")}',
                     headers=headers,
                 )
-        except Exception:
+        except httpx.HTTPError:
             # 探测本身网络失败：无法确认落地，按未落地处理（调用方重试）。
             return False
         try:
@@ -132,7 +134,7 @@ class GiteaCommitBackend:
         head = data.get('commit', {}).get('id') if isinstance(data, dict) else None
         return isinstance(head, str) and head == sha
 
-    async def commit_parent(self, repo: str, sha: str) -> str:
+    async def commit_parent(self, repo: str, sha: str) -> str | None:
         quoted = quote(repo, safe='/')
         headers = {'Authorization': f'token {self._token}'} if self._token else {}
         try:
@@ -141,14 +143,14 @@ class GiteaCommitBackend:
                     f'{self._base}/api/v1/repos/{quoted}/git/commits/{quote(sha, safe="")}',
                     headers=headers,
                 )
-        except Exception:
-            return ''
+        except httpx.HTTPError:
+            return None
         try:
             if response.status_code != 200:
-                return ''
+                return None
             data = response.json()
         except ValueError:
-            return ''
+            return None
         finally:
             await response.aclose()
         parents = data.get('parents') if isinstance(data, dict) else None
@@ -156,4 +158,4 @@ class GiteaCommitBackend:
             parent = parents[0].get('sha')
             if isinstance(parent, str) and valid_commit(parent):
                 return parent
-        return ''
+        return None

@@ -9,9 +9,9 @@
 | 提交/推送 | git smart HTTP（dulwich 纯 Python 实现） | 标准 | 传输层 committer/dulwich_git.py |
 | 仓库快照/提交结果核对 | 各家 REST | 私有 | providers/gitea_commit.py |
 | 大文件传输 | Git LFS Batch + basic | 开放规范 | 传输层 lfs.py / uploader.py |
-| 分支列表 | 各家 REST | 私有 | Provider |
+| 分支列表 | 各家 REST | 私有 | RepoProvider |
 | 文件树 | 各家 REST | 私有 | Provider |
-| 单文件下载 URL | 各家 REST | 私有 | Provider |
+| 单文件下载 URL | 各家 REST | 私有 | RepoProvider |
 
 若 M2 spike 后回退到 Gitea ChangeFiles API（方案 B），提交能力随之降为 Provider 私有接口，GitLab 对应物为 POST /repository/commits（actions 数组），需各写适配器；此时"换后端零改动"的承诺范围缩小为下载与 LFS 传输。
 
@@ -32,7 +32,7 @@ class RepoProvider(Protocol):
 | `committer.base.RepoApi` | 同步 | 读取默认分支、父提交及目标分支头组成的仓库快照 | `GiteaCommitBackend` |
 | `committer.base.CommitProbe` | 异步 | 核对候选提交是否成为分支头，并读取其父提交 | `GiteaCommitBackend` |
 
-`GiteaCommitBackend` 同时实现后两个上传契约，但不会合入 `RepoProvider`。GitLab 若要覆盖完整上传，
+`GiteaBackend` 组合元数据、传输端点及后两个上传契约；`GiteaCommitBackend` 仅负责 Gitea REST 提交核对。其他后端若要覆盖完整上传，需同时实现 `TransportProvider`；GitLab 还
 除下载 Provider 外还需提供仓库快照和提交结果核对后端；dulwich 提交器与上传编排本身不变。
 `inmind_hub.uploader.CommitProbe` 是原导入路径的兼容导出，契约定义位于 `committer.base`。
 

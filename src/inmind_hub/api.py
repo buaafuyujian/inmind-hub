@@ -22,7 +22,7 @@ from .committer import Committer, GitattributesPolicy
 from .config import HubConfig
 from .downloader import DownloadedFile
 from .progress import TransferHandle
-from .providers import FileEntry, RepoProvider
+from .providers import FileEntry, HubBackend, RepoProvider
 from .requests import DownloadRequest, UploadRequest
 from .uploader import UploadOutcome
 
@@ -74,6 +74,7 @@ def upload(
     gitattributes_content: bytes | None = None,
     committer: Committer | None = None,
     progress: TransferHandle | None = None,
+    backend: HubBackend | None = None,
 ) -> UploadOutcome:
     """同步上传本地文件并整体覆盖目标分支（不存在则新建），返回发布汇总。
 
@@ -81,8 +82,8 @@ def upload(
     UploadRequest（请求对象形态，不得再传其他参数）。
 
     ``files`` 为 {仓库相对路径: 本地路径} 映射或 (路径, 本地路径) 对清单。
-    ``config`` 未 resolve 时在此自动 resolve。目标分支为仓库默认分支时
-    由提交器在推送前拒绝（客户端校验，零写入）。
+    ``config`` 未 resolve 时在此自动 resolve。已存在分支保留目标父提交；
+    新分支创建无父根提交。默认分支允许写入。
     """
     _ensure_no_running_loop()
     return asyncio.run(
@@ -98,6 +99,7 @@ def upload(
             gitattributes_content=gitattributes_content,
             committer=committer,
             progress=progress,
+            backend=backend,
         )
     )
 

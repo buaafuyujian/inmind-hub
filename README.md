@@ -13,7 +13,7 @@
 - **零系统二进制依赖**：不依赖 git / git-lfs 可执行文件，pip 安装即用。
 - **传输性能**：文件级并发、指数退避重试、Range 断点续传（下载）、LFS 服务端去重（上传）。
 - **安全约束内建**：禁跳/逐跳重定向验证、跨源不携带凭证、SHA-256 强制校验、凭证不落盘。
-- **Provider 边界**：Gitea 内置；`RepoProvider` 的 3 个方法仅覆盖下载元数据。GitLab 当前仍为占位，实现这些方法并不等于完整上传链路可用；上传还依赖仓库快照与提交结果核对等 Gitea REST 适配。
+- **多后端边界**：`HubBackend` 组合仓库元数据、LFS 端点、Git 传输和提交核对能力；目前仅内置 `GiteaBackend`，传输层不依赖 Gitea REST 路径。
 
 ## 安装
 
@@ -48,12 +48,13 @@ files = inmind_hub.download(
     repo='owner/dataset',
     # 当前要求 40/64 位完整提交 SHA，不是分支名
     commit='0123456789abcdef0123456789abcdef01234567',
-    directory='./dataset',  # 不存在时自动创建
+    directory='./dataset',  # 自动创建，并按仓库目录树恢复 images/a.jpg 等路径
 )
 for f in files:
     print(f.path, f.local)
 
-# 上传：整体覆盖目标分支（不存在则新建，不保留旧历史）
+# 上传：完整替换目标分支文件树（默认分支也允许写入）
+# 已存在分支保留目标 HEAD 为父提交；新分支创建无父根提交
 outcome = inmind_hub.upload(
     config,
     repo='owner/dataset',
@@ -65,6 +66,13 @@ outcome = inmind_hub.upload(
 )
 print(outcome.commit_sha)
 ```
+上传语义：
+
+- 上传清单是目标分支的完整文件树，旧文件不会保留；
+- 目标分支已存在（含默认分支）时，以其当前 HEAD 为父提交，保留分支历史；
+- 目标分支不存在时，创建只含本次文件清单的无父根提交；
+- 空仓库同样从根提交开始。
+
 
 进度观测（轮询快照或事件回调二选一）：
 
@@ -112,7 +120,7 @@ print(handle.snapshot())  # 不可变快照，适合 UI 轮询
 
 ## 错误处理
 
-所有 SDK 异常继承自 `inmind_hub.InmindHubError`，携带固定文案、错误码与仓库相对路径，
+所有 SDK 异常继承自 `inmind_hub.InmindHubError`；异常类以后端中立名称为主，旧 Gitea 名称保留兼容别名，携带固定文案、错误码与仓库相对路径，
 绝不携带 URL、token 或响应正文；`to_dict()` 可跨 API 边界安全序列化。
 `retryable` 属性提示传输层是否可重试（None = 由 status_code 推导）。
 

@@ -21,8 +21,15 @@ from .api import download, upload
 from .committer import GitattributesPolicy
 from .config import HubConfig
 from .downloader import DownloadedFile
-from .errors import InmindExportResultUnknown, InmindHubError, InmindHubRetryExhausted
+from .errors import (
+    InmindExportResultUnknown,
+    InmindHubError,
+    InmindHubRetryExhausted,
+    PublishResultUnknown,
+    RepositoryError,
+)
 from .progress import TransferHandle
+from .providers import GiteaBackend, HubBackend
 from .requests import DownloadRequest, UploadRequest
 from .uploader import UploadOutcome
 
@@ -30,10 +37,14 @@ __all__ = [
     'DownloadRequest',
     'DownloadedFile',
     'GitattributesPolicy',
+    'GiteaBackend',
+    'HubBackend',
     'HubConfig',
     'InmindExportResultUnknown',
     'InmindHubError',
     'InmindHubRetryExhausted',
+    'PublishResultUnknown',
+    'RepositoryError',
     'TransferHandle',
     'UploadOutcome',
     'UploadRequest',

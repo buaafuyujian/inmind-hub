@@ -81,7 +81,7 @@ def test_sync_download_via_package_facade(httpserver, tmp_path):
 
     assert [r.path for r in results] == [f'dir/f{i}.json' for i in range(6)]
     for i in range(6):
-        assert (tmp_path / str(i)).read_bytes() == PAYLOAD
+        assert (tmp_path / 'dir' / f'f{i}.json').read_bytes() == PAYLOAD
 
 
 async def test_async_download_via_package_facade(httpserver, tmp_path):
@@ -92,7 +92,7 @@ async def test_async_download_via_package_facade(httpserver, tmp_path):
 
     assert [r.path for r in results] == [f'dir/f{i}.json' for i in range(6)]
     for i in range(6):
-        assert (tmp_path / str(i)).read_bytes() == PAYLOAD
+        assert (tmp_path / 'dir' / f'f{i}.json').read_bytes() == PAYLOAD
 
 
 # ---------------------------------------------------------------------------
@@ -181,7 +181,7 @@ async def test_default_provider_created_and_closed(httpserver, tmp_path, monkeyp
         created.append(provider)
         return provider
 
-    monkeypatch.setattr(aio, 'GiteaProvider', factory)
+    monkeypatch.setattr(aio, 'GiteaBackend', factory)
 
     results = await inmind_hub.download_async(
         make_config(httpserver), 'owner/repo', COMMIT, tmp_path, files=[entry('f.json', len(PAYLOAD))]

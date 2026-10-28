@@ -40,7 +40,7 @@ def test_sync_download_serial(httpserver, tmp_path):
     results = sync.download(make_config(httpserver, max_workers=1), 'owner/repo', COMMIT, tmp_path, files=files)
     assert [r.path for r in results] == [f'dir/f{i}.json' for i in range(6)]
     for i in range(6):
-        assert (tmp_path / str(i)).read_bytes() == PAYLOAD
+        assert (tmp_path / 'dir' / f'f{i}.json').read_bytes() == PAYLOAD
 
 
 def test_sync_download_resolves_partial_config(httpserver, tmp_path, monkeypatch):
@@ -57,7 +57,7 @@ def test_sync_download_resolves_partial_config(httpserver, tmp_path, monkeypatch
     results = sync.download(cfg, 'owner/repo', COMMIT, tmp_path, files=[entry('a.txt', len(PAYLOAD))])
 
     assert [result.path for result in results] == ['a.txt']
-    assert (tmp_path / '0').read_bytes() == PAYLOAD
+    assert (tmp_path / 'a.txt').read_bytes() == PAYLOAD
 
 
 def test_sync_download_concurrent(threaded_server, tmp_path):
@@ -66,7 +66,7 @@ def test_sync_download_concurrent(threaded_server, tmp_path):
     results = sync.download(make_config(threaded_server, max_workers=8), 'owner/repo', COMMIT, tmp_path, files=files)
     assert len(results) == 30
     for i in range(30):
-        assert (tmp_path / str(i)).read_bytes() == PAYLOAD
+        assert (tmp_path / 'dir' / f'f{i}.json').read_bytes() == PAYLOAD
 
 
 def test_sync_download_walks_tree_when_files_none(httpserver, tmp_path):
@@ -83,8 +83,8 @@ def test_sync_download_walks_tree_when_files_none(httpserver, tmp_path):
 
     results = sync.download(make_config(httpserver, max_workers=1), 'owner/repo', COMMIT, tmp_path)
     assert {r.path for r in results} == {'a.txt', 'images/b.txt'}
-    assert (tmp_path / '0').exists()
-    assert (tmp_path / '1').exists()
+    assert (tmp_path / 'a.txt').exists()
+    assert (tmp_path / 'images' / 'b.txt').exists()
 
 
 async def test_sync_download_rejects_running_loop(httpserver, tmp_path):

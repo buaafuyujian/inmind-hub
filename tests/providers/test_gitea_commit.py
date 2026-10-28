@@ -9,7 +9,6 @@ from inmind_hub.config import HubConfig
 from inmind_hub.errors import (
     DatasetRepositoryNotFound,
     GiteaAuthenticationError,
-    GiteaDefaultBranchUnavailable,
     GiteaInvalidResponse,
     GiteaPermissionDenied,
 )
@@ -69,8 +68,10 @@ def test_rest_snapshot_new_branch(threaded_server):
 def test_rest_snapshot_empty_repo(threaded_server):
     server = threaded_server
     server.expect_request('/api/v1/repos/fyjuser/fyj-test').respond_with_json({'default_branch': 'main', 'empty': True})
-    with pytest.raises(GiteaDefaultBranchUnavailable):
-        _rest_api(server).snapshot('fyjuser/fyj-test', 'dataset-v1')
+    snapshot = _rest_api(server).snapshot('fyjuser/fyj-test', 'dataset-v1')
+    assert snapshot.base_commit is None
+    assert snapshot.target_exists is False
+    assert snapshot.target_head is None
 
 
 @pytest.mark.parametrize(
@@ -139,7 +140,7 @@ async def test_probe_non_200_returns_safe_default(threaded_server, status):
     backend = _rest_api(server)
 
     assert await backend.head_equals('fyjuser/fyj-test', 'dataset-v1', CANDIDATE) is False
-    assert await backend.commit_parent('fyjuser/fyj-test', CANDIDATE) == ''
+    assert await backend.commit_parent('fyjuser/fyj-test', CANDIDATE) is None
 
 
 @pytest.mark.parametrize('payload', ['not json', '[]', '{}', '{"commit": {}}'])
@@ -173,4 +174,4 @@ async def test_probe_invalid_parent_json_returns_empty(threaded_server, payload)
         payload, status=200, content_type='application/json'
     )
 
-    assert await _rest_api(server).commit_parent('fyjuser/fyj-test', CANDIDATE) == ''
+    assert await _rest_api(server).commit_parent('fyjuser/fyj-test', CANDIDATE) is None

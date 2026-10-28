@@ -5,7 +5,7 @@
 - 输入校验   ``_validate_request`` / ``_validate_tree_file``   调用方参数
 - 策略合并   ``_merge_gitattributes`` / ``_render_gitattributes``  .gitattributes 三策略
 - 树构造     ``build_tree``            递归写 blob/子树（dulwich 自动排序）
-- 提交构造   ``build_commit``          父提交 = 默认分支头 SHA 的新提交
+- 提交构造   ``build_commit``          父提交 = 已存在目标分支头 SHA；新分支为无父根提交
 - 清单收集   ``collect_local_objects`` 缺父自然截断的显式对象清单
 - 推送       ``DulwichCommitter._push`` 底层 send_pack + CAS + 结果判定
 
@@ -47,7 +47,6 @@ from ..errors import (
     GiteaAuthenticationError,
     GiteaBaseBranchChanged,
     GiteaPushRejected,
-    InmindDefaultBranchOverwriteForbidden,
     InmindExportResultUnknown,
     InmindExportTimeout,
     InmindGitCommitFailed,
@@ -286,26 +285,23 @@ class DulwichCommitter:
     # ---- 公开入口 ----
 
     def commit(self, request: CommitRequest) -> CommitOutcome:
-        """整体覆盖目标分支：不存在则新建、存在则强制覆盖。
+        """完整替换目标分支文件树：已存在分支延续历史，新分支创建根提交。
 
         失败语义（对应错误码体系）：
         - 调用方参数非法           → ValueError（编程错误，应立即修复）；
-        - 目标是仓库默认分支       → InmindDefaultBranchOverwriteForbidden；
         - 目标分支推送前被他人改动 → GiteaBaseBranchChanged（retryable，整体重试）；
         - 服务端拒绝（分支保护等） → GiteaPushRejected（固定文案，服务端原文只进 debug 日志）；
         - 网络异常、推送结果未知   → InmindExportResultUnknown(candidate_commit=...)。
         """
         _validate_request(request)
         snapshot = self._api.snapshot(request.repo, request.branch)
-        if request.branch == snapshot.default_branch:
-            raise InmindDefaultBranchOverwriteForbidden
         files = _merge_gitattributes(request, self._config.effective_lfs_patterns)
         ref = f'refs/heads/{request.branch}'
         commit_id = self._build_and_push(request, snapshot, files, ref)
         return CommitOutcome(
             # dulwich 1.x 的对象 id 是 40 字节 ASCII hex（bytes），decode 为 40 位字符串
             commit_sha=commit_id.decode(),
-            base_commit=snapshot.base_commit,
+            base_commit=snapshot.target_head if snapshot.target_exists else None,
             created=not snapshot.target_exists,
         )
 
@@ -327,13 +323,15 @@ class DulwichCommitter:
         # 若误传 bytes.fromhex() 的 20 字节原始 SHA，线上 pack 的 parent 行会是二进制乱码，
         # 服务端 receive-pack 的 fsck/connectivity 检查必然拒绝（missing necessary objects）——
         # 抓包对比实验实锤，勿回退（见 C14 排查记录）。
-        base_hex = snapshot.base_commit.encode()
+        # 已存在目标分支延续其历史；新分支从一条无父根提交开始。
+        parent = snapshot.target_head if snapshot.target_exists else None
+        parents = [parent.encode()] if parent is not None else []
         author = f'{request.author_name} <{request.author_email}>'.encode()
         with tempfile.TemporaryDirectory(prefix='inmind-commit-', ignore_cleanup_errors=True) as tmp:
             repo = Repo.init(tmp)
             try:
                 tree_id = build_tree(repo.object_store, files)
-                commit_id = build_commit(repo.object_store, tree_id, [base_hex], request.message, author)
+                commit_id = build_commit(repo.object_store, tree_id, parents, request.message, author)
                 objects = collect_local_objects(repo.object_store, commit_id)
                 self._push(request.repo, ref, commit_id, objects, repo.object_store, snapshot)
                 return commit_id
@@ -394,7 +392,7 @@ class DulwichCommitter:
         except (TimeoutError, urllib3.exceptions.TimeoutError):
             # 超时与结果未知同属一类语义，但错误码沿用品义区分（S5）
             raise InmindExportTimeout from None
-        except Exception:
+        except (urllib3.exceptions.HTTPError, OSError):
             # 连接中断类异常：push 可能已被服务端接收但应答丢失，
             # 结果未知，调用方凭 candidate_commit 核对（错误码契约），
             # 绝不允许在这一层盲目重试。

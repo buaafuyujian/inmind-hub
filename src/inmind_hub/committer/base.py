@@ -1,16 +1,16 @@
 """提交器契约：请求/结果/仓库快照/协议定义（C14）。
 
 提交器负责 git 层的最后一步：把调用方准备好的小文件（普通文本、LFS
-pointer、.gitattributes）写成一棵新提交树，基于默认分支当前头提交生成
-新提交，整体覆盖目标分支（不存在则新建、存在则强制覆盖），不保留目标
-分支旧历史。
+pointer、.gitattributes）写成一棵新提交树，完整替换目标分支文件树。
+已存在分支以目标 HEAD 为父提交并延续历史；
+新分支从无父根提交开始。
 
 设计决策（对应 docs/08 与 C13 spike 结论）：
 
 - **无 git 二进制**：实现走 dulwich 纯 Python git 协议（方案 A），pack
   发送用底层 ``client.send_pack`` + 显式对象清单（spike A2c 路线），
   绕过 ``porcelain.push`` —— 后者在"本地缺失父对象"场景必然 KeyError；
-- **父提交 = 默认分支头 SHA**：只经 REST 读 SHA，不 fetch 任何 git 对象；
+- **父提交 = 已存在目标分支头 SHA**：新分支使用无父根提交；只经 REST 读 SHA，不 fetch 任何 git 对象；
   新提交在本地临时仓库构造后即推，缺失的父对象由服务端持有；
 - **candidate_commit 契约**：网络异常导致推送结果未知时抛
   ``InmindExportResultUnknown(candidate_commit=<新提交 SHA>)``，
@@ -60,11 +60,10 @@ class TreeFile:
 class CommitRequest:
     """一次提交的全部输入。
 
-    repo 为 owner/repo；branch 为目标分支（不允许是仓库默认分支——
-    覆盖默认分支会被 ``InmindDefaultBranchOverwriteForbidden`` 拦截）；
-    files 是整棵树的**完整清单**（语义为整体覆盖：不合并、不保留目标
-    分支旧文件，旧历史也不保留）；message / author_name / author_email
-    原样写入提交对象。
+    repo 为 owner/repo；branch 为目标分支（默认分支也允许写入）；
+    files 是整棵树的**完整清单**（不合并、不保留目标分支旧文件）。
+    已存在分支以目标 HEAD 为父提交，新分支创建无父根提交；
+    message / author_name / author_email 原样写入提交对象。
 
     extra_lfs_patterns 是阈值兜底的产物：编排层把"大小达到 lfs_threshold
     但未命中任何内置/自定义 pattern"的文件转成根锚定字面模式（
@@ -95,7 +94,7 @@ class CommitOutcome:
     """
 
     commit_sha: str
-    base_commit: str
+    base_commit: str | None
     created: bool
 
 
@@ -104,9 +103,9 @@ class RepoSnapshot:
     """推送前从服务端读取的仓库状态快照（推送 CAS 校验的基准）。"""
 
     default_branch: str  # 仓库默认分支名
-    base_commit: str  # 默认分支头 SHA（新提交的父提交）
+    base_commit: str | None  # 默认分支头 SHA；空仓库为 None
     target_exists: bool  # 目标分支是否已存在
-    target_head: str | None  # 目标分支头 SHA（不存在时为 None）
+    target_head: str | None  # 已存在目标分支头 SHA，同时是新提交的父提交
 
 
 class RepoApi(Protocol):
@@ -128,8 +127,8 @@ class CommitProbe(Protocol):
         """目标分支头是否等于给定 SHA（分支不存在或探测失败返回 False）。"""
         ...
 
-    async def commit_parent(self, repo: str, sha: str) -> str:
-        """读取提交的父提交 SHA（尽力而为；任何失败返回 ''）。"""
+    async def commit_parent(self, repo: str, sha: str) -> str | None:
+        """读取提交的父提交 SHA；根提交或读取失败返回 None。"""
         ...
 
 

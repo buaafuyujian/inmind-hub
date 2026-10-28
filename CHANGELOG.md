@@ -20,8 +20,8 @@
   凭证不落盘、错误信息脱敏（异常不携带 URL/token/响应正文）。
 - **可观测性扩展点**：HTTP 观察型过滤器链（`HttpFilter`）与改写型中间件链，
   内建脱敏日志（`http_log` 配置开启）。
-- **可移植 Provider**：`RepoProvider` 协议仅 3 个元数据方法，Gitea 内置，
-  GitLab 占位骨架（C17 搁置，见 providers/gitlab.py）。
+- **多后端契约**：`RepoProvider`、`TransportProvider` 与 `HubBackend` 分层组合，
+  当前内置完整 `GiteaBackend`。
 - **配置**：`HubConfig` 显式参数 > `INMIND_HUB_*` 环境变量 > 默认值；
   LFS pattern 模板为 HF ∪ ModelScope 并集，支持阈值兜底字面声明。
 
@@ -32,3 +32,8 @@
 - 打包：PEP 561 `py.typed` 标记、PEP 639 SPDX license 表达式。
 - 测试：tests/ 按 src 结构分子目录（downloader/uploader/committer/providers），
   共享设施收口于各子包 support 模块。
+### 变更
+
+- 下载产物改为仓库目录树，重复 LFS 对象仅传输一次但分别落盘。
+- 默认分支允许写入；已存在分支保留目标 HEAD 为父提交，新分支与空仓库使用无父根提交。
+- 异常类改为后端中立命名，旧 Gitea 名称保留兼容别名；网络探测不再吞掉编程错误。

@@ -8,7 +8,7 @@
   更新，预期被服务端拒绝（C13 spike 实测 ref_status="pre-receive hook
   declined"），不会留下写入；若服务端配置变更导致推送意外成功，
   测试会立即把分支头推送回原值再 fail，绝不留下脏数据；
-- 默认分支守卫在客户端校验阶段就中止，不发起推送。
+- 默认分支用例先检查保护状态，未受保护时验证父提交并在 finally 中恢复原 HEAD。
 
 环境（缺失则整个模块 skip，不产生任何网络访问）::
 
@@ -37,7 +37,7 @@ from inmind_hub.committer import (
     TreeFile,
 )
 from inmind_hub.config import DEFAULT_LFS_PATTERNS, HubConfig
-from inmind_hub.errors import GiteaPushRejected, InmindDefaultBranchOverwriteForbidden
+from inmind_hub.errors import GiteaPushRejected
 from inmind_hub.http import DEFAULT_USER_AGENT
 
 pytestmark = pytest.mark.e2e
@@ -107,7 +107,7 @@ def temp_branch(config: HubConfig, repo: str):
     branch = f'committer-e2e/{uuid.uuid4().hex[:8]}'
     yield branch
     quoted = quote(repo, safe='/')
-    _rest(config, 'DELETE', f'/api/v1/repos/{quoted}/branches/{quote(branch, safe="")}')
+    _rest(config, 'DELETE', f'/api/v1/repos/{quoted}/branches/{quote(branch, safe="")}').raise_for_status()
 
 
 def _request(repo: str, branch: str, files: tuple[TreeFile, ...], message: str = 'e2e commit') -> CommitRequest:
@@ -158,6 +158,7 @@ def test_create_branch_and_verify_via_rest(config, repo, temp_branch):
     outcome = DulwichCommitter(config).commit(_request(repo, temp_branch, files))
 
     assert outcome.created is True
+    assert outcome.base_commit is None
     # 服务端视角：分支头必须等于 SDK 返回的新提交
     assert _branch_head(config, repo, temp_branch) == outcome.commit_sha
     # 文件内容逐项交叉验证（raw 端点走服务端读路径，与推送路径独立）
@@ -181,8 +182,8 @@ def test_second_commit_overwrites_branch(config, repo, temp_branch):
 
     second = committer.commit(_request(repo, temp_branch, (TreeFile('new.txt', b'new\n'),), message='overwrite'))
     assert second.created is False
-    # 两次提交的父提交相同（都以推送前一刻的默认分支头为基线）
-    assert second.base_commit == first.base_commit
+    # 已存在分支延续目标分支历史：第二次提交的父提交是第一次提交。
+    assert second.base_commit == first.commit_sha
     assert _branch_head(config, repo, temp_branch) == second.commit_sha
     assert _raw_file(config, repo, temp_branch, 'new.txt').content == b'new\n'
     # 整体覆盖语义：旧文件必须消失
@@ -190,18 +191,41 @@ def test_second_commit_overwrites_branch(config, repo, temp_branch):
 
 
 # ---------------------------------------------------------------------------
-# 用例 3：默认分支守卫（客户端校验中止，不发起推送）
+# 用例 3：默认分支保留父提交（确认未受保护，结束时恢复原 HEAD）
 # ---------------------------------------------------------------------------
 
 
-def test_default_branch_overwrite_forbidden(config, repo):
-    """目标是仓库默认分支 → 客户端直接拒绝，对服务端零写入。"""
+def test_default_branch_commit_and_restore(config, repo):
     resp = _rest(config, 'GET', f'/api/v1/repos/{quote(repo, safe="/")}')
     resp.raise_for_status()
     default_branch = resp.json()['default_branch']
+    branch_info = _rest(
+        config, 'GET', f'/api/v1/repos/{quote(repo, safe="/")}/branches/{quote(default_branch, safe="")}'
+    )
+    branch_info.raise_for_status()
+    if branch_info.json().get('protected', False):
+        pytest.skip('默认分支受保护，不在真实环境执行写入/恢复测试')
 
-    with pytest.raises(InmindDefaultBranchOverwriteForbidden):
-        DulwichCommitter(config).commit(_request(repo, default_branch, (TreeFile('x.txt', b'x\n'),)))
+    original_head = _branch_head(config, repo, default_branch)
+    try:
+        outcome = DulwichCommitter(config).commit(
+            _request(
+                repo,
+                default_branch,
+                (TreeFile('default-branch-e2e.txt', b'temporary\n'),),
+                message='e2e default branch',
+            )
+        )
+        assert outcome.created is False
+        assert outcome.base_commit == original_head
+        assert _branch_head(config, repo, default_branch) == outcome.commit_sha
+        commit_resp = _rest(config, 'GET', f'/api/v1/repos/{quote(repo, safe="/")}/git/commits/{outcome.commit_sha}')
+        commit_resp.raise_for_status()
+        assert commit_resp.json()['parents'][0]['sha'] == original_head
+    finally:
+        if _branch_head(config, repo, default_branch) != original_head:
+            _force_reset_branch(config, repo, default_branch, original_head)
+        assert _branch_head(config, repo, default_branch) == original_head
 
 
 # ---------------------------------------------------------------------------
@@ -210,7 +234,7 @@ def test_default_branch_overwrite_forbidden(config, repo):
 
 
 def test_protected_branch_push_rejected(config, repo):
-    """覆盖语义 = 非快进更新 → spike/protected 应被服务端拒绝。
+    """保护分支写入 → spike/protected 应被服务端拒绝。
 
     C13 spike 实测映射：ref_status="pre-receive hook declined"，
     SDK 层归类为 GiteaPushRejected。若未来保护规则被放宽导致推送
@@ -220,11 +244,11 @@ def test_protected_branch_push_rejected(config, repo):
     try:
         DulwichCommitter(config).commit(_request(repo, PROTECTED_BRANCH, (TreeFile('blocked.txt', b'x\n'),)))
     except GiteaPushRejected:
-        return  # 预期路径：服务端拒绝了非快进更新
+        return  # 预期路径：服务端拒绝了分支写入
 
     # —— 意外路径：服务端接受了推送 ——
     try:
         _force_reset_branch(config, repo, PROTECTED_BRANCH, original_head)
     except Exception as restore_err:  # noqa: BLE001
         pytest.fail(f'保护分支未被拒绝且回滚失败，请人工检查 {PROTECTED_BRANCH} 分支头: {restore_err}')
-    pytest.fail('服务端接受了受保护分支的非快进更新，保护规则可能已被修改')
+    pytest.fail('服务端接受了受保护分支的写入，保护规则可能已被修改')

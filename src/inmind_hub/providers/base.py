@@ -1,13 +1,15 @@
 """RepoProvider 接口：唯一随宿主变化的部分（docs/05 可移植性设计）。
 
-三个适配点：分支列表、单目录文件树、单文件下载 URL 组装。
+元数据、LFS 端点与 Git 传输地址均由后端提供；上传快照协议在 committer.base 中定义。
 其余传输层（下载、LFS、git 提交）只讲标准协议，不随宿主变化。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
+
+from ..committer.base import RepoSnapshot
 
 
 @dataclass(frozen=True)
@@ -46,3 +48,36 @@ class RepoProvider(Protocol):
     def file_download_url(self, repo: str, commit: str, path: str) -> tuple[str, dict[str, str]]:
         """组装单文件下载 URL 与请求头；调用方负责同源判定与凭证发送策略。"""
         ...
+
+
+@runtime_checkable
+class TransportProvider(Protocol):
+    """标准 Git/LFS 传输所需的后端端点与凭证工厂。"""
+
+    def lfs_batch_url(self, repo: str) -> str:
+        """返回指定仓库的 Git LFS Batch 端点。"""
+        ...
+
+    def lfs_auth_headers(self) -> dict[str, str]:
+        """返回 LFS Batch 请求头；不得用于跨源对象传输。"""
+        ...
+
+    def git_transport(self, repo: str) -> tuple[Any, str]:
+        """创建指定仓库的 Git smart HTTP 传输及仓库路径。"""
+        ...
+
+
+@runtime_checkable
+class RepoBackend(RepoProvider, TransportProvider, Protocol):
+    """下载方向完整后端；上传方向还需实现 RepoApi 与 CommitProbe。"""
+
+
+@runtime_checkable
+class HubBackend(RepoBackend, Protocol):
+    """上传/下载完整后端组合，避免把各能力塞入单个巨型方法集。"""
+
+    def snapshot(self, repo: str, branch: str) -> RepoSnapshot: ...
+
+    async def head_equals(self, repo: str, branch: str, sha: str) -> bool: ...
+
+    async def commit_parent(self, repo: str, sha: str) -> str | None: ...

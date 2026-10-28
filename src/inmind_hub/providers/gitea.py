@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from urllib.parse import quote
 
 import httpx
@@ -98,6 +99,18 @@ class GiteaProvider:
                 raise GiteaInvalidResponse() from None
         finally:
             await response.aclose()
+
+    def lfs_batch_url(self, repo: str) -> str:
+        return f'{self._base}/{quote(repo, safe="/")}.git/info/lfs/objects/batch'
+
+    def lfs_auth_headers(self) -> dict[str, str]:
+        return {'Authorization': f'token {self._token}'} if self._token else {}
+
+    def git_transport(self, repo: str) -> tuple[Any, str]:
+        from dulwich.client import get_transport_and_path
+
+        url = f'{self._base}/{repo}'
+        return get_transport_and_path(url, username='inmind-hub', password=self._token or '')
 
     async def list_branches(self, repo: str) -> list[BranchInfo]:
         """读取全部分支分页，返回供调用方选择并固定目录版本的 name、commit。"""

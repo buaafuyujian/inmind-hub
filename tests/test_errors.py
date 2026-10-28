@@ -147,7 +147,7 @@ class TestPathAndOverrides:
 class TestRepr:
     def test_repr_shows_class_code_path(self):
         err = GiteaLfsHashMismatch(path='data/big.bin')
-        assert repr(err) == "GiteaLfsHashMismatch(code='GITEA_LFS_HASH_MISMATCH', path='data/big.bin')"
+        assert repr(err) == "LfsHashMismatch(code='GITEA_LFS_HASH_MISMATCH', path='data/big.bin')"
 
     def test_repr_leaks_nothing(self):
         err = GiteaDownloadError(path='data/a.jpg')

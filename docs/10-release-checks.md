@@ -32,8 +32,8 @@ python -m twine check dist/*
 1. 在受保护的 `release` Environment 中配置审批，并准备以下值：
    - Secrets：`INMIND_HUB_BASE_URL`、`INMIND_HUB_TOKEN`。
    - Variables：`INMIND_HUB_E2E_REPO`、`INMIND_HUB_E2E_LFS_REPO`；缺省分别为 `fyjuser/fyj-test` 和 `fyjuser/fyj-test-label-lfs`。
-2. 使用专用测试账号和两个专用测试仓库，令牌仅授予必要权限；禁止使用生产仓库或向 `main` 写入。
-3. 测试会写入随机分支 `committer-e2e/{uuid8}`、`upload-e2e/{uuid8}`。
+2. 使用专用测试账号和专用测试仓库，令牌仅授予必要权限；禁止使用生产仓库。默认分支用例会先检查保护状态，未受保护时临时提交并在 `finally` 中恢复原 HEAD，受保护则跳过。
+3. 测试会写入随机分支 `committer-e2e/{uuid8}`、`upload-e2e/{uuid8}`，结束后删除；默认分支恢复测试只使用专用仓库。
 4. `test_committer_e2e.py` 会访问 `spike/protected` 验证保护分支拒绝写入，运行前必须确认该分支在服务端确实受保护。
 5. 删除分支不会删除 LFS 对象，反复运行后需要按测试仓库策略清理遗留对象。
 6. 不打印令牌、认证头或完整敏感响应；工作流会先检查环境变量是否存在，但不输出其值。

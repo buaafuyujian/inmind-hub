@@ -37,7 +37,7 @@
 - unit：pointer 解析、退避序列、路径安全、配置合并（参数/环境变量优先级）、oid 去重并发。
 - contract：pytest-httpserver 模拟 Gitea/LFS 端点，覆盖全部安全约束（跨源凭证、UA、重定向、校验失败）。
 - e2e：Docker Gitea 1.24.2，普通文件 + LFS + 分支保护全链路；同步/异步双入口。
-- Windows 兼容：.part 原子替换、路径编号策略、事件循环嵌套检测，专项测试。
+- Windows 兼容：.part 原子替换、仓库目录树安全落盘策略、事件循环嵌套检测，专项测试。
 
 ## 风险
 

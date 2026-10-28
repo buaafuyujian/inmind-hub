@@ -44,6 +44,7 @@ from ..lfs import LfsActionMap
 from ..paths import valid_relative_path
 from ..pool import ClientPool
 from ..progress import TransferHandle
+from ..providers.base import TransportProvider
 from ..retry import RetryPolicy, with_retry
 from . import batch as _batch
 from . import rules as _rules
@@ -79,6 +80,7 @@ class LfsUploader:
         repo: str,
         branch: str,
         progress: TransferHandle | None = None,
+        provider: TransportProvider | None = None,
     ):
         if not valid_relative_path(repo) or len(repo.split('/')) != 2:
             raise GiteaLfsUploadError('仓库名必须是 owner/repo 形式')
@@ -100,7 +102,9 @@ class LfsUploader:
         # 重试策略快照（None 字段回落 retry 模块默认）；与下载器同一策略（C12）。
         self._retry = RetryPolicy.from_config(config)
         # 同源判断基准，构造时算一次。
-        self._base_origin = _rules.origin(base)
+        batch_url = provider.lfs_batch_url(repo) if provider is not None else None
+        self._auth_headers = provider.lfs_auth_headers() if provider is not None else None
+        self._base_origin = _rules.origin(batch_url or base)
         # 不传 progress 时自建私有句柄，多个上传器互不干扰（与下载器同一约定）。
         self.progress = progress if progress is not None else TransferHandle()
         self._client = create_async_client(config)
@@ -111,6 +115,8 @@ class LfsUploader:
             token=self._token,
             lfs_user_agent=self._lfs_ua,
             branch=branch,
+            url=batch_url,
+            auth_headers=self._auth_headers,
         )
 
     # ---- 生命周期 ----
@@ -275,6 +281,7 @@ class LfsUploader:
             verify=False,
             token=self._token,
             base_origin=self._base_origin,
+            auth_headers=self._auth_headers,
             lfs_user_agent=self._lfs_ua,
         )
 
@@ -313,6 +320,7 @@ class LfsUploader:
             verify=True,
             token=self._token,
             base_origin=self._base_origin,
+            auth_headers=self._auth_headers,
             lfs_user_agent=self._lfs_ua,
         )
         await with_retry(

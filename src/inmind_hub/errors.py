@@ -2,7 +2,7 @@
 
 平移 Label Studio ``data_import/inmind`` 与 ``data_export/inmind`` 的传输层错误码
 （GITEA_* 及上传编排相关的 INMIND_*），并新增 INMIND_HUB_RETRY_EXHAUSTED。
-SDK 只面向 Gitea/LFS 传输，不连接 InMind 平台后端，因此后端错误码不在此列。
+异常类名以后端中立的仓库/传输语义为主，旧 Gitea 名称保留为兼容别名。
 
 安全约束（与原实现一致）：异常只携带固定文案、错误码与仓库相对路径，
 绝不携带下载 URL、token、Authorization 头等凭证；``str()`` / ``repr()`` /
@@ -75,132 +75,132 @@ class InmindHubError(Exception):
         }
 
 
-class GiteaError(InmindHubError):
+class RepositoryError(InmindHubError):
     """Gitea 仓库访问与传输错误（gitea_client / downloader / lfs_client / git_client 平移）。"""
 
     status_code = 502
     code = 'GITEA_UNAVAILABLE'
-    message = 'Gitea 服务暂时不可用，请稍后重试'
+    message = '仓库服务暂时不可用，请稍后重试'
 
 
-class GiteaCredentialMissing(GiteaError):
+class CredentialMissingError(RepositoryError):
     status_code = 401
     code = 'GITEA_CREDENTIAL_MISSING'
-    message = '未绑定 Gitea 账号或凭证不可用，请重新登录'
+    message = '未绑定仓库账号或凭证不可用，请重新登录'
 
 
-class GiteaAuthenticationError(GiteaError):
+class RepositoryAuthenticationError(RepositoryError):
     status_code = 401
     code = 'GITEA_AUTHENTICATION_ERROR'
-    message = 'Gitea 凭证无效或已过期，请重新登录'
+    message = '仓库凭证无效或已过期，请重新登录'
 
 
-class GiteaPermissionDenied(GiteaError):
+class RepositoryPermissionDenied(RepositoryError):
     status_code = 403
     code = 'GITEA_PERMISSION_DENIED'
     message = '当前用户没有仓库访问权限'
 
 
-class DatasetRepositoryNotFound(GiteaError):
+class RepositoryNotFound(RepositoryError):
     status_code = 404
     code = 'DATASET_REPOSITORY_NOT_FOUND'
     message = '仓库不存在或对当前用户不可见'
 
 
-class GiteaBranchNotFound(GiteaError):
+class BranchNotFound(RepositoryError):
     status_code = 404
     code = 'GITEA_BRANCH_NOT_FOUND'
     message = '所选分支不存在'
 
 
-class GiteaFileNotFound(GiteaError):
+class RepositoryFileNotFound(RepositoryError):
     status_code = 404
     code = 'GITEA_FILE_NOT_FOUND'
     message = '所选目录或文件不存在，请刷新后重试'
 
 
-class GiteaFileTypeMismatch(GiteaError):
+class RepositoryFileTypeMismatch(RepositoryError):
     status_code = 400
     code = 'GITEA_FILE_TYPE_MISMATCH'
     message = '所选路径的实际类型不匹配'
 
 
-class GiteaInvalidResponse(GiteaError):
+class InvalidProviderResponse(RepositoryError):
     retryable = False  # 响应格式错误是确定性故障，重试不会变好
 
     code = 'GITEA_INVALID_RESPONSE'
     message = 'Gitea 返回的仓库信息格式错误'
 
 
-class GiteaNotDirectory(GiteaError):
+class RepositoryNotDirectory(RepositoryError):
     status_code = 400
     code = 'GITEA_NOT_DIRECTORY'
     message = '请求路径不是普通目录'
 
 
-class GiteaDownloadError(GiteaError):
+class DownloadError(RepositoryError):
     """下载连接失败或超时（downloader.py 平移）。"""
 
     code = 'GITEA_DOWNLOAD_ERROR'
     message = '文件下载连接失败或超时'
 
 
-class GiteaDownloadSizeMismatch(GiteaError):
+class DownloadSizeMismatch(RepositoryError):
     retryable = False  # 内容损坏是永久性错误，重试只会再失败
 
     code = 'GITEA_DOWNLOAD_SIZE_MISMATCH'
     message = '下载文件大小不匹配'
 
 
-class GiteaLfsBatchError(GiteaError):
+class LfsBatchError(RepositoryError):
     code = 'GITEA_LFS_BATCH_ERROR'
     message = 'Git LFS 对象查询失败'
 
 
-class GiteaLfsInvalidPointer(GiteaError):
+class LfsInvalidPointer(RepositoryError):
     retryable = False  # pointer 格式错误是确定性故障
 
     code = 'GITEA_LFS_INVALID_POINTER'
     message = 'Git LFS 指针格式无效或包含尚不支持的扩展'
 
 
-class GiteaLfsInvalidResponse(GiteaError):
+class LfsInvalidResponse(RepositoryError):
     retryable = False  # 响应格式错误是确定性故障，重试不会变好
 
     code = 'GITEA_LFS_INVALID_RESPONSE'
     message = 'Git LFS 响应无效'
 
 
-class GiteaLfsObjectError(GiteaError):
+class LfsObjectError(RepositoryError):
     retryable = False  # 对象缺失/不可下载是确定性状态
 
     code = 'GITEA_LFS_OBJECT_ERROR'
     message = 'Git LFS 对象不存在或不可下载'
 
 
-class GiteaLfsHashMismatch(GiteaError):
+class LfsHashMismatch(RepositoryError):
     retryable = False  # 内容损坏是永久性错误，重试只会再失败
 
     code = 'GITEA_LFS_HASH_MISMATCH'
     message = 'Git LFS 文件 SHA-256 校验失败'
 
 
-class GiteaLfsDownloadError(GiteaError):
+class LfsDownloadError(RepositoryError):
     code = 'GITEA_LFS_DOWNLOAD_ERROR'
     message = 'Git LFS 对象下载失败'
 
 
-class GiteaLfsUploadError(GiteaError):
+class LfsUploadError(RepositoryError):
     code = 'GITEA_LFS_UPLOAD_ERROR'
     message = 'Git LFS 对象上传失败'
 
 
-class GiteaLfsVerifyError(GiteaError):
+class LfsVerifyError(RepositoryError):
     code = 'GITEA_LFS_VERIFY_ERROR'
     message = 'Git LFS 对象校验失败'
 
 
-class GiteaDefaultBranchUnavailable(GiteaError):
+class DefaultBranchUnavailable(RepositoryError):
     """默认分支没有有效提交（git_client.py 平移）。"""
 
     status_code = 409
@@ -208,31 +208,31 @@ class GiteaDefaultBranchUnavailable(GiteaError):
     message = '默认分支没有有效提交'
 
 
-class GiteaDefaultBranchChanged(GiteaError):
+class DefaultBranchChanged(RepositoryError):
     status_code = 409
     code = 'GITEA_DEFAULT_BRANCH_CHANGED'
     message = '默认分支已变化，请重试'
 
 
-class GiteaBaseBranchChanged(GiteaError):
+class BranchChanged(RepositoryError):
     status_code = 409
     code = 'GITEA_BASE_BRANCH_CHANGED'
     message = '基础分支持续变化，请重试'
 
 
-class GiteaPushRejected(GiteaError):
+class PushRejected(RepositoryError):
     status_code = 502
     code = 'GITEA_PUSH_REJECTED'
     message = 'Git 服务拒绝更新目标分支'
 
 
-class InmindDefaultBranchOverwriteForbidden(GiteaError):
+class InmindDefaultBranchOverwriteForbidden(RepositoryError):
     status_code = 400
     code = 'INMIND_DEFAULT_BRANCH_OVERWRITE_FORBIDDEN'
     message = '不能将仓库默认分支作为上传目标'
 
 
-class InmindGitCommitFailed(GiteaError):
+class GitCommitFailed(RepositoryError):
     """提交生成 / 提交树校验失败（纯 Python 提交器共用）。"""
 
     retryable = False  # 本地提交构造错误，重试无意义
@@ -241,7 +241,7 @@ class InmindGitCommitFailed(GiteaError):
     message = 'Git 提交失败'
 
 
-class InmindExportTimeout(GiteaError):
+class PublishTimeout(RepositoryError):
     """传输请求超时且结果未知。错误码沿用语义，文案去除导出业务措辞。"""
 
     status_code = 504
@@ -249,7 +249,7 @@ class InmindExportTimeout(GiteaError):
     message = '请求超时，发布结果未知'
 
 
-class InmindExportResultUnknown(GiteaError):
+class PublishResultUnknown(RepositoryError):
     """提交结果不确定：可能已成功，调用方凭 candidate_commit 核对。"""
 
     retryable = False  # 结果未知时盲目重试可能产生副作用
@@ -297,3 +297,33 @@ class InmindHubRetryExhausted(InmindHubError):
         data['original_code'] = self.original_code
         data['attempts'] = self.attempts
         return data
+
+
+# 兼容旧导入路径与异常捕获；新代码应使用后端中立名称。
+GiteaError = RepositoryError
+GiteaCredentialMissing = CredentialMissingError
+GiteaAuthenticationError = RepositoryAuthenticationError
+GiteaPermissionDenied = RepositoryPermissionDenied
+DatasetRepositoryNotFound = RepositoryNotFound
+GiteaBranchNotFound = BranchNotFound
+GiteaFileNotFound = RepositoryFileNotFound
+GiteaFileTypeMismatch = RepositoryFileTypeMismatch
+GiteaInvalidResponse = InvalidProviderResponse
+GiteaNotDirectory = RepositoryNotDirectory
+GiteaDownloadError = DownloadError
+GiteaDownloadSizeMismatch = DownloadSizeMismatch
+GiteaLfsBatchError = LfsBatchError
+GiteaLfsInvalidPointer = LfsInvalidPointer
+GiteaLfsInvalidResponse = LfsInvalidResponse
+GiteaLfsObjectError = LfsObjectError
+GiteaLfsHashMismatch = LfsHashMismatch
+GiteaLfsDownloadError = LfsDownloadError
+GiteaLfsUploadError = LfsUploadError
+GiteaLfsVerifyError = LfsVerifyError
+GiteaDefaultBranchUnavailable = DefaultBranchUnavailable
+GiteaDefaultBranchChanged = DefaultBranchChanged
+GiteaBaseBranchChanged = BranchChanged
+GiteaPushRejected = PushRejected
+InmindGitCommitFailed = GitCommitFailed
+InmindExportTimeout = PublishTimeout
+InmindExportResultUnknown = PublishResultUnknown

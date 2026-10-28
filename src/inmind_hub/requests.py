@@ -23,7 +23,7 @@ from pathlib import Path
 from .committer import Committer, GitattributesPolicy
 from .config import HubConfig
 from .progress import TransferHandle
-from .providers import FileEntry, RepoProvider
+from .providers import FileEntry, HubBackend, RepoProvider
 
 
 @dataclass(frozen=True)
@@ -54,6 +54,7 @@ class UploadRequest:
     gitattributes_content: bytes | None = None
     committer: Committer | None = None
     progress: TransferHandle | None = None
+    backend: HubBackend | None = None
 
 
 def _reject_extras(kind: str, extras: dict[str, object]) -> None:
@@ -111,6 +112,7 @@ def coerce_upload_request(
     gitattributes_content: bytes | None,
     committer: Committer | None,
     progress: TransferHandle | None,
+    backend: HubBackend | None = None,
 ) -> UploadRequest:
     """把 upload 的两种调用形态归一化为 UploadRequest。
 
@@ -132,6 +134,7 @@ def coerce_upload_request(
                 'gitattributes_content': gitattributes_content,
                 'committer': committer,
                 'progress': progress,
+                'backend': backend,
             },
         )
         return config
@@ -166,4 +169,5 @@ def coerce_upload_request(
         gitattributes_content=gitattributes_content,
         committer=committer,
         progress=progress,
+        backend=backend,
     )

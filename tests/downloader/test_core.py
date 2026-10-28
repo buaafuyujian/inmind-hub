@@ -110,16 +110,16 @@ async def test_ordinary_stream_and_fixed_commit(httpserver, tmp_path):
     httpserver.expect_oneshot_request(RAW_RE).respond_with_handler(handler)
     async with make_downloader(httpserver, tmp_path) as downloader:
         result = await downloader.download([entry('训练 #1/a.json', len(DATA))])
-    assert result == [DownloadedFile(path='训练 #1/a.json', local=tmp_path / '0', size=len(DATA))]
-    assert (tmp_path / '0').read_bytes() == DATA
+    assert result == [DownloadedFile(path='训练 #1/a.json', local=tmp_path / '训练 #1' / 'a.json', size=len(DATA))]
+    assert (tmp_path / '训练 #1' / 'a.json').read_bytes() == DATA
     assert seen['path'] == '/api/v1/repos/owner/repo/raw/训练 #1/a.json'
     assert seen['query'] == f'ref={COMMIT}'
     assert seen['auth'] == f'token {TOKEN}'
     assert seen['encoding'] == 'identity'
     # raw 下载携带 raw_user_agent（网关按 UA 分流，S3 同款约束）。
     assert seen['ua'] == DEFAULT_RAW_USER_AGENT
-    # .part 已替换，目录里只剩编号产物。
-    assert list(tmp_path.iterdir()) == [tmp_path / '0']
+    # .part 已替换，根目录只保留仓库中的目录。
+    assert list(tmp_path.iterdir()) == [tmp_path / '训练 #1']
 
 
 async def test_raw_request_carries_configured_user_agent(httpserver, tmp_path):
@@ -243,9 +243,10 @@ async def test_mixed_lfs_and_repeated_oid_downloaded_once(httpserver, tmp_path):
             ]
         )
     assert [row.path for row in result] == ['normal.json', 'one.json', 'two.json']
-    assert (tmp_path / '1').read_bytes() == DATA
-    # 同 oid 只下载一次，第二个文件复用同一编号产物。
-    assert result[1].local == result[2].local == tmp_path / '1'
+    assert (tmp_path / 'one.json').read_bytes() == DATA
+    assert (tmp_path / 'two.json').read_bytes() == DATA
+    # 同 oid 只下载一次，但两个仓库路径各自拥有独立产物。
+    assert result[1].local != result[2].local
     # Batch 也只申请一次。
     assert seen_batch['auth'] == f'token {TOKEN}'
     assert seen_batch['body']['operation'] == 'download'

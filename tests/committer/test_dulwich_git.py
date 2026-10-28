@@ -40,7 +40,6 @@ from inmind_hub.errors import (
     GiteaAuthenticationError,
     GiteaBaseBranchChanged,
     GiteaPushRejected,
-    InmindDefaultBranchOverwriteForbidden,
     InmindExportResultUnknown,
     InmindExportTimeout,
     InmindGitCommitFailed,
@@ -148,7 +147,7 @@ def test_commit_creates_new_branch():
     outcome = _committer(_snapshot_new(), transport).commit(_request())
 
     assert outcome.created is True
-    assert outcome.base_commit == MAIN_HEAD
+    assert outcome.base_commit is None
     assert valid_commit(outcome.commit_sha)
 
     # 传输层收到的路径与新提交进入显式对象清单逐一核对
@@ -162,11 +161,12 @@ def test_commit_creates_new_branch():
         update_refs({REF: b'c' * 40})
 
 
-def test_commit_force_overwrites_existing_branch():
+def test_commit_existing_branch_preserves_target_parent():
     transport = FakeTransport(result=_ok_result(), advertised={REF: OLD_HEAD.encode()})
     outcome = _committer(_snapshot_existing(), transport).commit(_request())
 
     assert outcome.created is False
+    assert outcome.base_commit == OLD_HEAD
     assert bytes.fromhex(outcome.commit_sha) in transport.produced_shas
     _path, update_refs, _gen = transport.pack_calls[0]
     # 快照头与服务端通告一致 → 非快进覆盖成立（force 的协议层表达）
@@ -233,15 +233,16 @@ def test_unauthorized_maps_auth_error():
         committer.commit(_request())
 
 
-def test_default_branch_overwrite_forbidden():
+def test_default_branch_commit_allowed_and_preserves_parent():
     snapshot = _snapshot_existing()
     transport = FakeTransport(result=_ok_result())
     committer = _committer(snapshot, transport)
 
-    with pytest.raises(InmindDefaultBranchOverwriteForbidden):
-        committer.commit(_request(branch=snapshot.default_branch))
-    # 守卫在推送前生效：不应产生任何 send_pack
-    assert transport.pack_calls == []
+    outcome = committer.commit(_request(branch=snapshot.default_branch))
+
+    assert outcome.created is False
+    assert outcome.base_commit == OLD_HEAD
+    assert len(transport.pack_calls) == 1
 
 
 def test_snapshot_requested_before_push():
@@ -532,3 +533,28 @@ def test_invalid_author_rejected(author):
 def test_unresolved_config_rejected():
     with pytest.raises(ValueError):
         DulwichCommitter(HubConfig())
+
+
+def test_new_branch_builds_root_commit(monkeypatch):
+    from inmind_hub.committer import dulwich_git as module
+
+    seen_parents = []
+    original = module.build_commit
+
+    def spy(store, tree_id, parents, *args):
+        seen_parents.append(list(parents))
+        return original(store, tree_id, parents, *args)
+
+    monkeypatch.setattr(module, 'build_commit', spy)
+    transport = FakeTransport(result=_ok_result())
+    _committer(_snapshot_new(), transport).commit(_request())
+
+    assert seen_parents == [[]]
+
+
+def test_programming_error_is_not_mislabeled_as_unknown_result():
+    transport = FakeTransport(error=ValueError('local implementation bug'))
+    committer = _committer(_snapshot_new(), transport)
+
+    with pytest.raises(ValueError, match='local implementation bug'):
+        committer.commit(_request())

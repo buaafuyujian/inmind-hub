@@ -32,10 +32,11 @@ async def test_download_serial_order_and_content(threaded_server, tmp_path):
         results = await downloader.download_serial(files)
 
     assert results == [
-        DownloadedFile(path=f'dir/f{i}.json', local=tmp_path / str(i), size=len(PAYLOAD)) for i in range(20)
+        DownloadedFile(path=f'dir/f{i}.json', local=tmp_path / 'dir' / f'f{i}.json', size=len(PAYLOAD))
+        for i in range(20)
     ]
     for i in range(20):
-        assert (tmp_path / str(i)).read_bytes() == PAYLOAD
+        assert (tmp_path / 'dir' / f'f{i}.json').read_bytes() == PAYLOAD
     # 串行：任意时刻在飞请求不超过 1
     assert meter.max_seen == 1
     assert meter.total == 20
@@ -92,4 +93,4 @@ async def test_download_creates_missing_target_directory(threaded_server, tmp_pa
         results = await downloader.download([entry('a.json', len(PAYLOAD))])
 
     assert len(results) == 1
-    assert (nested / '0').read_bytes() == PAYLOAD
+    assert (nested / 'a.json').read_bytes() == PAYLOAD

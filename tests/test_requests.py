@@ -219,7 +219,7 @@ def test_sync_download_with_request_object(httpserver, tmp_path):
     results = inmind_hub.download(request)
 
     assert [r.path for r in results] == ['dir/f.json']
-    assert (tmp_path / '0').read_bytes() == PAYLOAD
+    assert (tmp_path / 'dir' / 'f.json').read_bytes() == PAYLOAD
 
 
 async def test_async_download_with_request_object(httpserver, tmp_path):

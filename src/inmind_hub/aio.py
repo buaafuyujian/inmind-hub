@@ -23,7 +23,7 @@ from .committer import Committer, GitattributesPolicy
 from .config import HubConfig
 from .downloader import DownloadedFile, Downloader
 from .progress import TransferHandle
-from .providers import FileEntry, GiteaProvider, RepoProvider
+from .providers import FileEntry, GiteaBackend, GiteaProvider, HubBackend, RepoProvider
 from .requests import (
     DownloadRequest,
     UploadRequest,
@@ -68,15 +68,15 @@ async def download_async(
     ``config`` 未 resolve 时在此自动 resolve（显式参数 > 环境变量 > 默认值）。
 
     ``provider`` 为元数据适配器注入点（RepoProvider 协议）：缺省创建
-    GiteaProvider 并由本函数负责关闭；显式传入时生命周期归调用方
-    （本函数不关闭），换宿主后端只需传入对应适配器，门面零改动。
+    GiteaBackend 并由本函数负责关闭；显式传入时生命周期归调用方
+    （本函数不关闭），完整下载后端需同时实现 RepoProvider 与 TransportProvider。
     """
     request = coerce_download_request(config, repo, commit, directory, files, progress, provider)
     cfg = request.config.resolve()
     provider = request.provider
     owned: GiteaProvider | None = None
     if provider is None:
-        owned = GiteaProvider(cfg)
+        owned = GiteaBackend(cfg)
         provider = owned
     try:
         entries = request.files
@@ -104,6 +104,7 @@ async def upload_async(
     gitattributes_content: bytes | None = None,
     committer: Committer | None = None,
     progress: TransferHandle | None = None,
+    backend: HubBackend | None = None,
 ) -> UploadOutcome:
     """异步上传本地文件并整体覆盖目标分支（不存在则新建），返回发布汇总。
 
@@ -111,7 +112,7 @@ async def upload_async(
     UploadRequest（请求对象形态，不得再传其他参数）。
 
     ``files`` 为 {仓库相对路径: 本地路径} 映射或 (路径, 本地路径) 对清单。
-    目标分支为仓库默认分支时由提交器在推送前拒绝（客户端校验，零写入）。
+    已存在分支以目标 HEAD 为父提交；新分支创建无父根提交。默认分支允许写入。
     失败时已上传实体不回滚（幂等可重跑）。
     """
     request = coerce_upload_request(
@@ -126,6 +127,7 @@ async def upload_async(
         gitattributes_content=gitattributes_content,
         committer=committer,
         progress=progress,
+        backend=backend,
     )
     cfg = request.config.resolve()
     return await upload_files(
@@ -140,6 +142,7 @@ async def upload_async(
         gitattributes_content=request.gitattributes_content,
         committer=request.committer,
         progress=request.progress,
+        backend=request.backend,
     )
 
 

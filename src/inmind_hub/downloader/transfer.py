@@ -1,6 +1,6 @@
 """单文件传输：把一个字节流 chunk 写到磁盘，在边界处校验凭据与格式。
 
-路径即落盘位置唯一且"编号为交付"的地方；交接对象：
+路径即目录树中的最终落盘位置；交接对象：
 
 - 先写 ``<目标><part_suffix>``（默认 ``.part``），全部校验通过后才原子替换
   为正式文件；
@@ -164,7 +164,9 @@ async def _stream_once(
     max_redirect_hops: int = MAX_REDIRECT_HOPS,
 ) -> None:
     """单次传输尝试（不带重试）；参数与重试语义见 stream_file_to_disk。"""
-    partial = destination.with_suffix(part_suffix)
+    # 追加而非替换后缀：a.bin 与 a.txt 的碎片不能都退化成 a.part。
+    partial = destination.with_name(destination.name + part_suffix)
+    destination.parent.mkdir(parents=True, exist_ok=True)
     original_url = url
     state, downloaded = _prepare_resume(partial, url, size, lfs, oid)
     digest = hashlib.sha256() if oid else None

@@ -126,6 +126,7 @@ def decide_action(
     *,
     verify: bool,
     token: str | None,
+    auth_headers: dict[str, str] | None = None,
     base_origin: tuple[str, str | None, int],
     lfs_user_agent: str,
 ) -> ActionPlan:
@@ -141,8 +142,10 @@ def decide_action(
     url = upload_url(action.get('href'), path, verify=verify)
     headers = action_headers(action.get('header', {}), path, verify=verify)
     headers['user-agent'] = lfs_user_agent  # S3：网关按 git-lfs/ 前缀路由
-    if token and origin(url) == base_origin and 'authorization' not in headers:
-        # 同源且 action 未指定凭证：Gitea 自己的端点，回退 token 头。
-        headers['authorization'] = f'token {token}'
+    if origin(url) == base_origin and 'authorization' not in headers:
+        # 同源且 action 未指定凭证：回退后端 Batch 凭证；跨源绝不携带。
+        fallback = auth_headers if auth_headers is not None else ({'authorization': f'token {token}'} if token else {})
+        for key, value in fallback.items():
+            headers.setdefault(key.lower(), value)
     headers['content-type'] = 'application/vnd.git-lfs+json' if verify else 'application/octet-stream'
     return ActionPlan(url=url, headers=headers)

@@ -52,10 +52,11 @@ async def test_concurrent_download_all_files_with_pool_limit(threaded_server, tm
         results = await downloader.download(files)
 
     assert results == [
-        DownloadedFile(path=f'dir/f{i}.json', local=tmp_path / str(i), size=len(PAYLOAD)) for i in range(40)
+        DownloadedFile(path=f'dir/f{i}.json', local=tmp_path / 'dir' / f'f{i}.json', size=len(PAYLOAD))
+        for i in range(40)
     ]
     for i in range(40):
-        assert (tmp_path / str(i)).read_bytes() == PAYLOAD
+        assert (tmp_path / 'dir' / f'f{i}.json').read_bytes() == PAYLOAD
     # 池大小即并发上限：观测到的峰值不能超过 max_workers；
     # 同时必须真的并发过（峰值 > 1），否则并发实现有名无实。
     assert meter.max_seen <= 8
@@ -188,13 +189,15 @@ async def test_same_oid_downloaded_once_under_concurrency(threaded_server, tmp_p
             threaded_object.stop()
 
     assert meter.total == 1  # 实体只下载一次
-    assert results[0].local == results[1].local  # waiter 复用 owner 产物
+    assert results[0].local != results[1].local  # waiter 复制 owner 产物到自己的路径
     assert results[0].local.read_bytes() == content
+    assert results[1].local.read_bytes() == content
     assert results[1].path == 'b.bin'
-    # file_skip 不发事件（progress 契约）：skip 会把条目从进度快照中注销，
-    # 快照里只剩 owner 文件即为 waiter 走了复用路径的证据。
+    # file_skip 不发事件（progress 契约）：skip 会把 waiter 从快照中注销。
+    # 并发下 a.bin 或 b.bin 都可能成为 owner，但只能剩一个进度条目。
     snapshot = handle.snapshot()
-    assert {f.path for f in snapshot.files} == {'a.bin'}
+    assert len(snapshot.files) == 1
+    assert snapshot.files[0].path in {'a.bin', 'b.bin'}
     assert snapshot.files_total == 1
 
 
@@ -296,7 +299,7 @@ async def test_concurrent_beats_serial_threshold(benchmark_server, tmp_path):
     parallel_seconds = time.perf_counter() - start
 
     assert len(parallel_results) == 100
-    assert (parallel_dir / '99').read_bytes() == b'k' * 1024
+    assert (parallel_dir / 'bulk' / 'f99.dat').read_bytes() == b'k' * 1024
     # 16 并发下峰值应贴近池大小（keep-alive 每连接一线程，可真实观测）。
     assert benchmark_server.meter.max_seen <= 16
     # 串行应显著慢于并发：假服务与事件循环同进程，靠 50ms/请求的 I/O

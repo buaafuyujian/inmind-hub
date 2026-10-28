@@ -13,7 +13,7 @@
    文件），普通文件读原始字节；根 .gitattributes 按
    ``GitattributesPolicy`` 三策略处理（AUTO/CUSTOM/NONE）；
 4. 提交：``committer.Committer``（默认 DulwichCommitter，同步实现，
-   以 asyncio.to_thread 包装不阻塞事件循环）整体覆盖目标分支。
+   以 asyncio.to_thread 包装不阻塞事件循环）完整替换目标分支文件树。
 
 candidate_commit 核对与整体重试（对应计划 C15）：
 
@@ -53,7 +53,8 @@ from ..gitattributes import is_lfs_path, literal_lfs_pattern, matches_pattern
 from ..lfs import build_pointer
 from ..paths import valid_relative_path
 from ..progress import TransferHandle
-from ..providers.gitea_commit import GiteaCommitBackend
+from ..providers.base import HubBackend
+from ..providers.gitea_backend import GiteaBackend
 from .core import LfsUploader, UploadArtifact
 
 
@@ -66,7 +67,7 @@ class UploadOutcome:
     """
 
     commit_sha: str
-    base_commit: str
+    base_commit: str | None
     branch_created: bool
     uploaded: int  # 实际 PUT 的 LFS 实体数
     skipped: int  # 服务端已有而零流量跳过的实体数
@@ -77,7 +78,7 @@ class UploadOutcome:
 _COMMIT_ATTEMPTS = 3
 
 
-async def upload_files(
+async def _upload_files_impl(
     config: HubConfig,
     repo: str,
     branch: str,
@@ -91,8 +92,9 @@ async def upload_files(
     committer: Committer | None = None,
     probe: CommitProbe | None = None,
     progress: TransferHandle | None = None,
+    backend: HubBackend,
 ) -> UploadOutcome:
-    """上传本地文件并整体覆盖目标分支；失败时已上传实体不回滚（幂等可重跑）。
+    """上传本地文件并完整替换目标分支文件树；失败时已上传实体不回滚（幂等可重跑）。
 
     files 为 {仓库相对路径: 本地路径} 映射或 (路径, 本地路径) 对清单。
     committer / probe 是可注入的测试缝；默认 DulwichCommitter + Gitea REST。
@@ -108,10 +110,14 @@ async def upload_files(
     # pointer 文本本身（AUTO 策略下由提交器追加渲染这些字面模式）。
     extra_patterns = _threshold_literal_patterns(artifacts, patterns)
 
-    async with LfsUploader(config, repo, branch, progress=progress) as uploader:
+    async with LfsUploader(config, repo, branch, progress=progress, provider=backend) as uploader:
         transfer = await uploader.upload(artifacts)
 
-    active_committer = committer if committer is not None else DulwichCommitter(config)
+    active_committer = (
+        committer
+        if committer is not None
+        else DulwichCommitter(config, api=backend, transport_factory=backend.git_transport)
+    )
     # 仅默认实现及其子类支持路径延迟读取；自定义提交器继续接收完整 bytes。
     defer_non_lfs = isinstance(active_committer, DulwichCommitter)
     if defer_non_lfs:
@@ -129,7 +135,7 @@ async def upload_files(
         gitattributes_content=gitattributes_content,
         extra_lfs_patterns=extra_patterns,
     )
-    active_probe = probe if probe is not None else GiteaCommitBackend(config)
+    active_probe = probe if probe is not None else backend
     outcome = await _commit_with_recovery(active_committer, request, active_probe)
     return UploadOutcome(
         commit_sha=outcome.commit_sha,
@@ -258,6 +264,49 @@ async def _commit_with_recovery(
             last = exc
     assert last is not None
     raise last
+
+
+async def upload_files(
+    config: HubConfig,
+    repo: str,
+    branch: str,
+    message: str,
+    author_name: str,
+    author_email: str,
+    files: Mapping[str, Path] | Iterable[tuple[str, Path]],
+    *,
+    policy: GitattributesPolicy = GitattributesPolicy.AUTO,
+    gitattributes_content: bytes | None = None,
+    committer: Committer | None = None,
+    probe: CommitProbe | None = None,
+    progress: TransferHandle | None = None,
+    backend: HubBackend | None = None,
+) -> UploadOutcome:
+    """使用指定后端完整发布文件树；缺省创建并关闭 GiteaBackend。"""
+    config = config.resolve()
+    owned: GiteaBackend | None = None
+    if backend is None:
+        owned = GiteaBackend(config)
+        backend = owned
+    try:
+        return await _upload_files_impl(
+            config,
+            repo,
+            branch,
+            message,
+            author_name,
+            author_email,
+            files,
+            policy=policy,
+            gitattributes_content=gitattributes_content,
+            committer=committer,
+            probe=probe,
+            progress=progress,
+            backend=backend,
+        )
+    finally:
+        if owned is not None:
+            await owned.aclose()
 
 
 __all__ = [

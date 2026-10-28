@@ -12,7 +12,8 @@
   → 并发 PUT 实体 + 可选 verify
   → Committer 提交（pointer 文件 + 普通文件 + 根 .gitattributes）
      默认 Dulwich 提交器在写各 blob 前按需读取普通文件，避免预读整棵树
-     父提交 = default_branch 固定 SHA，覆盖目标分支
+     已存在分支：父提交 = target HEAD；新分支/空仓库：无父根提交
+     完整替换目标分支文件树
 ```
 
 按需读取意味着提交及重试时会重新读取普通文件，上传期间应保持本地文件不变。
@@ -44,7 +45,7 @@ Batch 响应中对象无 `upload` action 即服务端已有该 oid，跳过 PUT�
 ## 沿用不变的安全约束
 
 - 凭证全程在内存（dulwich 凭证回调），不再有 askpass 落盘脚本。
-- 目标分支禁止等于 default_branch；尊重分支保护；不使用 orphan；不保留目标旧文件。
+- 默认分支允许写入；尊重分支保护；已存在分支保留目标父提交，新分支使用根提交；不保留目标旧文件。
 - LFS action 第一期禁止重定向；跨源不带 Gitea Token 与 Cookie；UA 固定可配置。
 
 ## 验收标准（M2）

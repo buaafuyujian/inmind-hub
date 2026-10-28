@@ -39,14 +39,19 @@ class LfsBatchRequester:
         self,
         client: httpx.AsyncClient,
         *,
-        base: str,
-        repo_quoted: str,
+        base: str | None = None,
+        repo_quoted: str | None = None,
         token: str | None,
         lfs_user_agent: str,
+        url: str | None = None,
+        auth_headers: dict[str, str] | None = None,
         branch: str,
     ) -> None:
         self._client = client
-        self._url = f'{base}/{repo_quoted}.git/info/lfs/objects/batch'
+        if url is None and (base is None or repo_quoted is None):
+            raise ValueError('必须提供 LFS Batch url 或 base/repo_quoted')
+        self._url = url if url is not None else f'{base}/{repo_quoted}.git/info/lfs/objects/batch'
+        self._provided_auth_headers = auth_headers
         self._token = token
         self._lfs_ua = lfs_user_agent
         self._branch = branch
@@ -92,6 +97,8 @@ class LfsBatchRequester:
 
     def _auth_headers(self) -> dict[str, str]:
         """Gitea 自身端点（Batch）的凭证头；token 为空则匿名访问公开仓库。"""
+        if self._provided_auth_headers is not None:
+            return dict(self._provided_auth_headers)
         return {'Authorization': f'token {self._token}'} if self._token else {}
 
 

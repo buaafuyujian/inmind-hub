@@ -4,8 +4,8 @@
 
 - 成功路径的写入全部落在专用分支 ``upload-e2e/{uuid8}``，fixture 在
   测试结束后用 REST 删除该分支，仓库回到测试前状态；
-- 绝不触碰 main 与 spike/protected；目标分支不是默认分支，提交器自身的
-  默认分支守卫保持生效。
+- 成功路径的上传分支不是默认分支；默认分支提交语义由 committer e2e
+  在确认未受保护后单独验证并恢复。
 
 用例 1（fyjuser/fyj-test）：小文件全链路 —— 扫描 → 建树 → 提交 → REST
 交叉验证分支头与文件内容；二次上传验证整体覆盖语义（旧文件消失）。
@@ -37,6 +37,7 @@ import pytest
 
 from inmind_hub.config import HubConfig
 from inmind_hub.http import DEFAULT_USER_AGENT
+from inmind_hub.sync import download as sync_download
 from inmind_hub.sync import upload as sync_upload
 
 pytestmark = pytest.mark.e2e
@@ -114,7 +115,7 @@ def temp_branch(config: HubConfig, repo: str):
     branch = f'upload-e2e/{uuid.uuid4().hex[:8]}'
     yield branch
     quoted = quote(repo, safe='/')
-    _rest(config, 'DELETE', f'/api/v1/repos/{quoted}/branches/{quote(branch, safe="")}')
+    _rest(config, 'DELETE', f'/api/v1/repos/{quoted}/branches/{quote(branch, safe="")}').raise_for_status()
 
 
 @pytest.fixture()
@@ -123,7 +124,7 @@ def temp_lfs_branch(config: HubConfig, lfs_repo: str):
     branch = f'upload-e2e/{uuid.uuid4().hex[:8]}'
     yield branch
     quoted = quote(lfs_repo, safe='/')
-    _rest(config, 'DELETE', f'/api/v1/repos/{quoted}/branches/{quote(branch, safe="")}')
+    _rest(config, 'DELETE', f'/api/v1/repos/{quoted}/branches/{quote(branch, safe="")}').raise_for_status()
 
 
 # ---------------------------------------------------------------------------
@@ -149,7 +150,7 @@ def test_upload_small_files_full_chain(config, repo, temp_branch, tmp_path):
     assert _raw_file(config, repo, temp_branch, 'README.md').content == b'# upload e2e\n'
     assert _raw_file(config, repo, temp_branch, 'data/records.jsonl').content == b'{"a": 1}\n{"a": 2}\n'
 
-    # 二次上传：整体覆盖语义（旧文件消失、created=False、父提交不变）
+    # 二次上传：完整替换文件树，父提交为第一次提交
     second = sync_upload(
         config,
         repo,
@@ -160,10 +161,16 @@ def test_upload_small_files_full_chain(config, repo, temp_branch, tmp_path):
         {'README.md': readme},
     )
     assert second.branch_created is False
-    assert second.base_commit == outcome.base_commit
+    assert second.base_commit == outcome.commit_sha
     assert _branch_head(config, repo, temp_branch) == second.commit_sha
     assert _raw_file(config, repo, temp_branch, 'README.md').status_code == 200
     assert _raw_file(config, repo, temp_branch, 'data/records.jsonl').status_code == 404
+
+    downloaded = sync_download(config, repo, second.commit_sha, tmp_path / 'downloaded-small')
+    by_path = {item.path: item for item in downloaded}
+    assert by_path['README.md'].local == tmp_path / 'downloaded-small' / 'README.md'
+    assert by_path['README.md'].local.read_bytes() == readme.read_bytes()
+    assert 'data/records.jsonl' not in by_path
 
 
 # ---------------------------------------------------------------------------
@@ -203,3 +210,9 @@ def test_upload_lfs_entity_full_chain(config, lfs_repo, temp_lfs_branch, tmp_pat
     with httpx.Client(timeout=30) as client:
         resp = client.post(url, headers=headers, json={'oid': oid, 'size': len(content)})
     assert resp.status_code == 200, f'LFS 实体未落地: {resp.status_code} {resp.text}'
+
+    downloaded = sync_download(config, lfs_repo, outcome.commit_sha, tmp_path / 'downloaded-lfs')
+    by_path = {item.path: item for item in downloaded}
+    local_image = by_path['images/sample.png'].local
+    assert local_image == tmp_path / 'downloaded-lfs' / 'images' / 'sample.png'
+    assert local_image.read_bytes() == content

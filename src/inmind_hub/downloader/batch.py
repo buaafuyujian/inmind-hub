@@ -29,14 +29,18 @@ class LfsBatchRequester:
         self,
         client: httpx.AsyncClient,
         *,
-        base: str,
-        repo_quoted: str,
+        base: str | None = None,
+        repo_quoted: str | None = None,
         token: str | None,
         lfs_user_agent: str,
+        url: str | None = None,
+        auth_headers: dict[str, str] | None = None,
     ) -> None:
         self._client = client
-        self._base = base
-        self._url = f'{base}/{repo_quoted}.git/info/lfs/objects/batch'
+        if url is None and (base is None or repo_quoted is None):
+            raise ValueError('必须提供 LFS Batch url 或 base/repo_quoted')
+        self._url = url if url is not None else f'{base}/{repo_quoted}.git/info/lfs/objects/batch'
+        self._provided_auth_headers = auth_headers
         self._token = token
         self._lfs_ua = lfs_user_agent
 
@@ -76,6 +80,8 @@ class LfsBatchRequester:
         return self._parse_action(payload, pointer, path)
 
     def _auth_headers(self) -> dict[str, str]:
+        if self._provided_auth_headers is not None:
+            return dict(self._provided_auth_headers)
         return {'Authorization': f'token {self._token}'} if self._token else {}
 
     def _parse_action(self, payload: object, pointer: LfsPointer, path: str) -> tuple[str, dict[str, str]]:
@@ -105,15 +111,12 @@ class LfsBatchRequester:
             raise GiteaLfsInvalidResponse('Git LFS 响应缺少下载动作', path=path)
         href = http_url(action.get('href'), path)
         out = action_headers(action.get('header', {}), path)
-        # action 明确提供的 Authorization 优先；只有同源且需要凭证时才回退到 Gitea Token。
+        # action 明确提供的 Authorization 优先；只有同源且需要凭证时才回退到后端 Batch 凭证。
         # 外部 href 绝不自动携带 Gitea Token，签名 URL 或 action headers 自己负责对象授权。
-        if (
-            self._token
-            and origin(href) == origin(self._base)
-            and not obj.get('authenticated', False)
-            and 'authorization' not in out
-        ):
-            out['authorization'] = f'token {self._token}'
+        if origin(href) == origin(self._url) and not obj.get('authenticated', False) and 'authorization' not in out:
+            fallback = self._auth_headers()
+            for key, value in fallback.items():
+                out.setdefault(key.lower(), value)
         out['accept-encoding'] = 'identity'
         # 官方 Git LFS 在发送请求时设置自身 User-Agent，action 中同名字段也不能覆盖它。
         out['user-agent'] = self._lfs_ua

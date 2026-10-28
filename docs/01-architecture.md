@@ -16,7 +16,7 @@
 │ 传输与提交层         │  │ Provider 层（宿主适配）     │
 │  downloader/        │  │  providers/base.py  接口    │
 │  uploader/          │  │  providers/gitea.py         │
-│  lfs.py             │  │  providers/gitea_commit.py  │
+│  lfs.py             │  │  providers/gitea_backend.py │
 │  committer/         │  │  providers/gitlab.py（占位）│
 │   └ dulwich_git.py  │  │                             │
 └─────────────────────┘  └─────────────────────────────┘
@@ -29,10 +29,9 @@
 └────────────────────────────────────────┘
 ```
 
-原则：下载侧通过 `RepoProvider` 适配分支列表、单级文件树与单文件下载 URL，字节传输使用 HTTP 与标准 Git LFS。
-上传侧由 `uploader` 与 `committer` 编排 LFS 实体和 git 提交，`GiteaCommitBackend` 同时实现同步 `RepoApi` 仓库快照与异步
-`CommitProbe` 提交结果核对，分别供默认 `DulwichCommitter` 和上传编排使用。`RepoProvider` 的三个方法只覆盖下载元数据，
-并不代表接入完整上传链路；`GitLabProvider` 当前为占位实现。
+原则：`RepoProvider` 适配分支列表、单级文件树与单文件下载 URL，`TransportProvider` 提供 LFS Batch 端点、认证头与 Git 传输。
+`HubBackend` 再组合 `RepoApi` 和 `CommitProbe`，形成上传/下载完整后端契约。目前仅内置 `GiteaBackend`，其内部组合
+`GiteaProvider` 与 `GiteaCommitBackend`；通用传输层不依赖 Gitea REST 路径。
 
 ## 同步与异步（D4 修订）
 
@@ -87,7 +86,7 @@ inmind_hub/
 │   │   └── dulwich_git.py      # 纯 Python git 树构造、提交与推送
 │   └── providers/
 │       ├── __init__.py         # Provider 公开导出
-│       ├── base.py             # 下载元数据 RepoProvider 协议与数据类型
+│       ├── base.py             # RepoProvider/TransportProvider/HubBackend 协议
 │       ├── gitea.py            # Gitea 下载元数据 REST 适配
 │       ├── gitea_commit.py     # Gitea 仓库快照与提交结果核对后端
 │       └── gitlab.py           # GitLab 占位实现，方法抛 NotImplementedError
@@ -203,7 +202,7 @@ outcome = await inmind_hub.upload_async(upload_request)
 
 - `repo` 固定为 `owner/name`；下载的 `commit` 当前要求 40/64 位完整提交 SHA。
 - 下载的 `files=None` 表示递归下载整个提交，也可显式传入 `FileEntry` 清单；`directory` 不存在时自动创建。
-- 上传的 `files` 接受路径映射或路径对清单，目标分支不存在时新建，存在时整体覆盖且不保留旧历史。
+- 上传的 `files` 是完整文件树；已存在分支（含默认分支）以目标 HEAD 为父提交，新分支与空仓库创建无父根提交。
 - 返回值、进度快照与异常不包含 base_url 凭证段、token 或 LFS 授权头。
 
 ## Provider 接口

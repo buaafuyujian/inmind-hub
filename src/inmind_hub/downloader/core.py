@@ -1,11 +1,11 @@
-"""下载编排：编号落位、pointer 识别、LFS 实体替换、并发调度、结果汇总。
+"""下载编排：目录树落位、pointer 识别、LFS 实体替换、并发调度、结果汇总。
 
 Downloader 不直接处理网络细节，它只做五件事：
 
-1. 为每个 FileEntry 分配编号目标文件（``directory/<index>``）；
+1. 按仓库相对路径生成本地目标文件（``directory/<path>``）；
 2. 先按 REST raw 地址下载（可能是普通文件，也可能只是 LFS pointer）；
 3. 读到 pointer 时改用 LFS Batch 下载真实实体；同一 oid 只下载一次，
-   重复出现的 pointer 复用首个产物（并发去重表 registry）；
+   重复出现的 pointer 从首个产物复制到各自路径（并发去重表 registry）；
 4. 以 ``config.max_workers`` 个协程并发推进各文件（client 工作池限流）；
 5. 汇总为 DownloadedFile 列表返回。
 
@@ -24,7 +24,7 @@ pointer 文本而不是实体，pointer 只有 100+ 字节，这一跳成本很�
 
 安全/可移植约定（对应 Label Studio 契约）：
 
-- 仓库路径从不用于本地拼接（只用编号），避免 Windows 保留名/盘符/大小写碰撞；
+- 仓库路径经 local_paths 校验后拼接，拒绝目录逃逸、Windows 非法名称和路径冲突；
 - 返回值不含服务地址、Token 或 LFS 授权头；
 - 既有单文件契约测试依赖 ``_client``/``_stream``/``_lfs_action`` 的委托
   形式，新增 client 参数仅服务并发路径，默认行为不变。
@@ -33,6 +33,7 @@ pointer 文本而不是实体，pointer 只有 100+ 字节，这一跳成本很�
 from __future__ import annotations
 
 import asyncio
+import shutil
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,9 +48,10 @@ from ..lfs import LfsPointer, read_pointer
 from ..paths import valid_commit, valid_relative_path
 from ..pool import ClientPool
 from ..progress import TransferHandle
-from ..providers.base import FileEntry, RepoProvider
+from ..providers.base import FileEntry, RepoProvider, TransportProvider
 from ..retry import RetryPolicy
 from .batch import LfsBatchRequester
+from .local_paths import destination_for, plan_destinations
 from .registry import OidRegistry
 from .rules import MAX_REDIRECT_HOPS
 from .transfer import stream_file_to_disk
@@ -57,7 +59,7 @@ from .transfer import stream_file_to_disk
 
 @dataclass(frozen=True)
 class DownloadedFile:
-    """单个下载产物；local 为编号路径，path 为仓库相对路径。"""
+    """单个下载产物；local 为目录树中的本地路径，path 为仓库相对路径。"""
 
     path: str
     local: Path
@@ -68,6 +70,12 @@ def _raise_not_file(path: str) -> int:
     """FileEntry.size 缺失（目录条目）时给出明确错误，而不是隐式写空文件。"""
     # 条目类型是确定性事实，重试无意义
     raise GiteaDownloadError('所选条目不是可下载的普通文件', path=path, retryable=False)
+
+
+def _copy_file(source: Path, destination: Path) -> None:
+    """把去重命中的实体复制到另一个仓库路径，保持各返回产物相互独立。"""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, destination)
 
 
 class Downloader:
@@ -112,12 +120,15 @@ class Downloader:
         # 显式传入同一句柄则是调用方主动要求的聚合视图。
         self.progress = progress if progress is not None else TransferHandle()
         self._client = create_async_client(config)
+        transport = provider if isinstance(provider, TransportProvider) else None
         self._batch = LfsBatchRequester(
             self._client,
             base=self._base,
             repo_quoted=self._repo_quoted,
             token=self._token,
             lfs_user_agent=self._lfs_ua,
+            url=transport.lfs_batch_url(repo) if transport is not None else None,
+            auth_headers=transport.lfs_auth_headers() if transport is not None else None,
         )
 
     async def __aenter__(self) -> Downloader:
@@ -182,12 +193,15 @@ class Downloader:
         """
         if client is None or client is self._client:
             return await self._batch.request_download_action(pointer, path=path)
+        transport = self._provider if isinstance(self._provider, TransportProvider) else None
         requester = LfsBatchRequester(
             client,
             base=self._base,
             repo_quoted=self._repo_quoted,
             token=self._token,
             lfs_user_agent=self._lfs_ua,
+            url=transport.lfs_batch_url(self._repo) if transport is not None else None,
+            auth_headers=transport.lfs_auth_headers() if transport is not None else None,
         )
         return await requester.request_download_action(pointer, path=path)
 
@@ -198,6 +212,7 @@ class Downloader:
         失败（带 path），未开始的文件不再下载。
         """
         entries = list(files)
+        plan_destinations(self.directory, (entry.path for entry in entries))
         if not entries:
             return []
         # 池大小取 min(max_workers, 文件数)：小批次不空转客户端，池即限流器。
@@ -259,12 +274,13 @@ class Downloader:
         - max_workers=1 时 download() 会自动路由到这里。
         """
         entries = list(files)
+        plan_destinations(self.directory, (entry.path for entry in entries))
         if not entries:
             return []
         registry = OidRegistry()
         results: list[DownloadedFile] = []
         for entry in entries:
-            results.append(await self._download_one(len(results), entry, registry, self._client))
+            results.append(await self._download_one(entry, registry, self._client))
         return results
 
     async def _run_one(
@@ -277,11 +293,10 @@ class Downloader:
     ) -> None:
         """从池中检出客户端、下载单个文件、结果按下标落位。"""
         async with pool.checkout() as client:
-            results[index] = await self._download_one(index, entry, registry, client)
+            results[index] = await self._download_one(entry, registry, client)
 
     async def _download_one(
         self,
-        index: int,
         entry: FileEntry,
         registry: OidRegistry,
         client: httpx.AsyncClient,
@@ -291,8 +306,7 @@ class Downloader:
         size = entry.size if type(entry.size) is int else _raise_not_file(path)
         self.progress.file_start(self._repo, path, size)
         try:
-            # 仓库路径从不用于本地拼接：使用编号，避免 Windows 保留名、盘符及大小写碰撞。
-            destination = self.directory / str(index)
+            destination = destination_for(self.directory, path)
             url, headers = self._provider.file_download_url(self._repo, self._commit, path)
             await self._stream(
                 url,
@@ -324,8 +338,8 @@ class Downloader:
         """把 pointer 文件替换为真实 LFS 实体；同一 oid 只下载一次。
 
         owner（首个登记者）唯一负责 batch + 实体下载，成功后发布产物路径；
-        waiter 等待 owner 的结果：成功则复用产物、删除本 entry 的 pointer
-        占位文件并上报 file_skip；失败则拿到同一异常上抛（owner 已注销
+        waiter 等待 owner 的结果：成功则把产物复制到本 entry 的目录树路径
+        并上报 file_skip；失败则拿到同一异常上抛（owner 已注销
         登记，后续 entry 可重试）。大小声明不一致说明 pointer 被篡改。
         """
         oid = pointer['oid']
@@ -340,8 +354,8 @@ class Downloader:
                 raise GiteaLfsInvalidPointer('同一 LFS 对象的大小声明不一致', path=path)
             # 重复对象零流量完成：注销进度条目，实体字节只由 owner 统计一次。
             self.progress.file_skip(self._repo, path)
-            destination.unlink()
-            return real_file
+            await asyncio.to_thread(_copy_file, real_file, destination)
+            return destination
         # pointer 阶段只是探路（131 字节左右）：进度目标切换为实体大小，已收
         # 的 pointer 字节不计入（可忽略开销），让 UI 显示"实体下载进度"。
         self.progress.file_resize(self._repo, path, pointer['size'])

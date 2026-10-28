@@ -2,7 +2,7 @@
 
 下载一条文件要先后经过四个阶段，本包按阶段拆成模块：
 
-    core.Downloader.download()            编排：编号落位、并发调度、pointer 去重、汇总结果
+    core.Downloader.download()            编排：目录树落位、并发调度、pointer 去重、汇总结果
       └─ pool.ClientPool                  限流：max_workers 个长驻客户端的检出/归还
       └─ registry.OidRegistry             去重：同一 LFS oid 的 owner/waiter 协作
       └─ transfer.stream_file_to_disk()   阶段一：raw 内容流式落盘（REST 下载）
@@ -34,7 +34,7 @@ fail-fast（取消在途、未开始不再下载、抛序号最小的失败）�
   并发客户端池保证协程之间也不共享客户端。
 - LFS 实体逐 chunk 校验 SHA-256；下载字节数与声明不一致即失败。
 - 先写 .part，校验通过后原子替换；中断、截断、校验失败均不留可用文件。
-- 本地文件名使用编号而非仓库路径，避免 Windows 保留名、盘符及大小写碰撞。
+- 本地按仓库目录树落盘；拒绝目录逃逸、Windows 非法名称及本地路径冲突。
 - 同一 LFS oid 只下载一次；并发 waiter 复用 owner 产物，失败不缓存可重试。
 - Token 不进入返回值、异常信息或文件名；网络异常不外抛原始请求/响应。
 """
