@@ -2,8 +2,8 @@
 
 ``upload_files()`` 把三个已就位的模块串成一次完整发布：
 
-1. 扫描：本地文件清单 → UploadArtifact（流式算 SHA-256；按内置 LFS
-   pattern 或超过 lfs_threshold 判定实体走 LFS）；阈值兜底命中的文件
+1. 扫描：本地文件清单 → UploadArtifact（仅 LFS 实体流式算 SHA-256；
+   按内置 LFS pattern 或超过 lfs_threshold 判定）；阈值兜底命中的文件
    额外生成根锚定字面模式（``_threshold_literal_patterns``），随
    CommitRequest.extra_lfs_patterns 交给提交器追加进 AUTO 渲染的
    .gitattributes——保证"判定为 LFS"与"声明为 LFS"始终一致；
@@ -17,12 +17,12 @@
 
 candidate_commit 核对与整体重试（对应计划 C15）：
 
-- ``InmindExportResultUnknown``（推送应答丢失，结果未知）：先凭
+- ``InmindExportResultUnknown`` / ``InmindExportTimeout``（推送结果未知）：先凭
   candidate_commit 向服务端 REST 核对分支头——已落地则按服务端事实
   直接返回，**绝不重复提交**；未落地才重试，至多 2 次。重试时 LFS
   实体已全部就绪（batch 重跑全部 skip，PUT 数为 0），重复提交幂等安全；
-- ``GiteaBaseBranchChanged``（乐观锁发现快照过期）：提交器会重读快照
-  重建提交，同一重试预算内直接重试；
+- ``GiteaBaseBranchChanged``（乐观锁发现快照过期）：直接上抛，避免用完整
+  文件清单覆盖其他调用方刚刚提交的修改；
 - 两类错误之外的异常（分支保护拒绝、凭证失效等）是确定性失败，
   原样上抛，不烧重试预算。
 
@@ -48,7 +48,7 @@ from ..committer.base import (
 )
 from ..committer.dulwich_git import DulwichCommitter
 from ..config import DEFAULT_LFS_THRESHOLD, HubConfig
-from ..errors import GiteaBaseBranchChanged, InmindExportResultUnknown, InmindHubError
+from ..errors import InmindExportResultUnknown, InmindExportTimeout, InmindHubError
 from ..gitattributes import is_lfs_path, literal_lfs_pattern, matches_pattern
 from ..lfs import build_pointer
 from ..paths import valid_relative_path
@@ -74,7 +74,7 @@ class UploadOutcome:
     bytes_sent: int  # PUT 发送字节总数
 
 
-# 提交初始 1 次 + 结果未知/快照过期重试 2 次（计划 C15）。
+# 提交初始 1 次 + 确定未落地时重试 2 次；分支冲突不重试。
 _COMMIT_ATTEMPTS = 3
 
 
@@ -177,26 +177,22 @@ def _normalize_files(
 
 
 def _scan_one(path: str, local: Path, patterns: tuple[str, ...], threshold: int) -> UploadArtifact:
-    """stat + 流式 SHA-256；LFS 判定 = 命中内置 pattern 或大小达到阈值。
-
-    零字节文件不判 LFS（pointer 即空文件，没有实体可传）。
-    """
+    """所有文件只 stat；仅需要 LFS 对象 ID 的内容流式计算 SHA-256。"""
     if not local.is_file():
         raise ValueError(f'本地文件不存在: {local}')
+    size = local.stat().st_size
+    lfs = size > 0 and (is_lfs_path(path, patterns) or size >= threshold)
+    if not lfs:
+        return UploadArtifact(local_path=local, path=path, size=size, sha256='', lfs=False)
     digest = hashlib.sha256()
-    size = 0
+    hashed_size = 0
     with local.open('rb') as stream:
         while chunk := stream.read(1024 * 1024):
-            size += len(chunk)
+            hashed_size += len(chunk)
             digest.update(chunk)
-    lfs = size > 0 and (is_lfs_path(path, patterns) or size >= threshold)
-    return UploadArtifact(
-        local_path=local,
-        path=path,
-        size=size,
-        sha256=digest.hexdigest(),
-        lfs=lfs,
-    )
+    if hashed_size != size:
+        raise ValueError(f'本地文件在扫描期间发生变化: {local}')
+    return UploadArtifact(local_path=local, path=path, size=size, sha256=digest.hexdigest(), lfs=True)
 
 
 def _threshold_literal_patterns(artifacts: list[UploadArtifact], patterns: tuple[str, ...]) -> tuple[str, ...]:
@@ -239,29 +235,29 @@ async def _commit_with_recovery(
     request: CommitRequest,
     probe: CommitProbe,
 ) -> CommitOutcome:
-    """提交并在结果未知/快照过期时整体重试（至多 _COMMIT_ATTEMPTS 次）。
+    """结果未知时先核对 candidate；仅确定未落地才重试（至多 _COMMIT_ATTEMPTS 次）。
 
-    InmindExportResultUnknown：candidate 已落地 → 按服务端事实返回（绝不
-    重复提交）；未落地 → 重试。GiteaBaseBranchChanged：良性竞争，重读快照
-    重建提交。其余异常确定性失败，原样上抛。
+    candidate 已落地 → 按服务端事实返回；有效且不同的 HEAD → 确定未落地，
+    可以重试；探测失败、404 或无效响应 → 保持结果未知并立即上抛。
+    分支冲突与其余异常原样上抛，绝不自动整树覆盖。
     """
     last: InmindHubError | None = None
     for _attempt in range(_COMMIT_ATTEMPTS):
         try:
             return await asyncio.to_thread(committer.commit, request)
-        except InmindExportResultUnknown as exc:
+        except (InmindExportResultUnknown, InmindExportTimeout) as exc:
             last = exc
             candidate = exc.candidate_commit
-            if candidate and await probe.head_equals(request.repo, request.branch, candidate):
+            if not candidate:
+                raise
+            landed = await probe.head_equals(request.repo, request.branch, candidate)
+            if landed is True:
                 # 应答丢失但提交已落地：以服务端为准直接成功。
                 parent = await probe.commit_parent(request.repo, candidate)
                 return CommitOutcome(commit_sha=candidate, base_commit=parent, created=False)
-            # 未落地（或无法确认）：进入下一轮重试。LFS 实体已全部就绪，
-            # 重跑 batch 全部 skip，重建提交幂等安全。
-        except GiteaBaseBranchChanged as exc:
-            # 推送窗口内目标分支被他人改动：快照过期，下一轮提交器会
-            # 重读快照、以新的默认分支头为父重建提交。
-            last = exc
+            if landed is None:
+                raise
+            # 只有有效且不同的 HEAD 才能确定未落地；探测失败不能盲目重试。
     assert last is not None
     raise last
 

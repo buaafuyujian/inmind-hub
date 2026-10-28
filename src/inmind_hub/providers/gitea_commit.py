@@ -39,7 +39,7 @@ class GiteaCommitBackend:
     每次请求自建客户端，无需 close 生命周期，随方法调用即用即弃。
 
     仓库快照只读取仓库信息与分支头，不 fetch 任何 git 对象；提交结果
-    探测失败时按“未落地/无父”处理，由上传编排决定后续幂等重试。
+    HEAD 探测失败返回 None（无法确认），禁止编排层把它当作未落地重试。
     """
 
     def __init__(self, config: HubConfig) -> None:
@@ -110,7 +110,7 @@ class GiteaCommitBackend:
             raise GiteaInvalidResponse
         return head
 
-    async def head_equals(self, repo: str, branch: str, sha: str) -> bool:
+    async def head_equals(self, repo: str, branch: str, sha: str) -> bool | None:
         quoted = quote(repo, safe='/')
         headers = {'Authorization': f'token {self._token}'} if self._token else {}
         try:
@@ -120,19 +120,21 @@ class GiteaCommitBackend:
                     headers=headers,
                 )
         except httpx.HTTPError:
-            # 探测本身网络失败：无法确认落地，按未落地处理（调用方重试）。
-            return False
+            # 网络失败与“确定是其他 HEAD”必须区分，防止重复提交。
+            return None
         try:
             if response.status_code != 200:
-                # 404（分支不存在）与其余状态统一为"未落地"
-                return False
+                # 404 也可能隐藏权限问题；所有非 200 都无法安全确认。
+                return None
             data = response.json()
         except ValueError:
-            return False
+            return None
         finally:
             await response.aclose()
         head = data.get('commit', {}).get('id') if isinstance(data, dict) else None
-        return isinstance(head, str) and head == sha
+        if not isinstance(head, str) or not valid_commit(head):
+            return None
+        return head == sha
 
     async def commit_parent(self, repo: str, sha: str) -> str | None:
         quoted = quote(repo, safe='/')

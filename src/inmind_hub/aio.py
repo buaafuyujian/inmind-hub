@@ -23,7 +23,7 @@ from .committer import Committer, GitattributesPolicy
 from .config import HubConfig
 from .downloader import DownloadedFile, Downloader
 from .progress import TransferHandle
-from .providers import FileEntry, GiteaBackend, GiteaProvider, HubBackend, RepoProvider
+from .providers import FileEntry, GiteaBackend, GiteaProvider, HubBackend, RepoBackend, RepoProvider
 from .requests import (
     DownloadRequest,
     UploadRequest,
@@ -34,17 +34,24 @@ from .uploader import UploadOutcome, upload_files
 
 
 async def _walk_files(provider: RepoProvider, repo: str, commit: str, path: str = '') -> list[FileEntry]:
-    """递归列出 commit 下的全部文件（目录不入结果）。
-
-    ``list_files`` 只返回单级目录，这里逐层展开。
-    """
-    entries = await provider.list_files(repo, commit, path)
+    """迭代式 DFS；仅根目录遍历可使用 Provider 的递归 Tree 优化。"""
+    recursive_lister = getattr(provider, 'list_files_recursive', None)
+    if not path and callable(recursive_lister):
+        recursive = await recursive_lister(repo, commit)
+        if recursive is not None:
+            return recursive
     files: list[FileEntry] = []
-    for entry in entries:
-        if entry.is_directory:
-            files.extend(await _walk_files(provider, repo, commit, entry.path))
-        else:
-            files.append(entry)
+    pending = [path]
+    while pending:
+        current = pending.pop()
+        entries = await provider.list_files(repo, commit, current)
+        directories: list[str] = []
+        for entry in entries:
+            if entry.is_directory:
+                directories.append(entry.path)
+            else:
+                files.append(entry)
+        pending.extend(reversed(directories))
     return files
 
 
@@ -56,7 +63,7 @@ async def download_async(
     files: Iterable[FileEntry] | None = None,
     progress: TransferHandle | None = None,
     *,
-    provider: RepoProvider | None = None,
+    provider: RepoBackend | None = None,
 ) -> list[DownloadedFile]:
     """异步下载仓库 commit 下的文件到目录，返回下载结果列表。
 
@@ -67,7 +74,7 @@ async def download_async(
     ``directory`` 不存在时自动创建（含父级，由 Downloader 统一负责）。
     ``config`` 未 resolve 时在此自动 resolve（显式参数 > 环境变量 > 默认值）。
 
-    ``provider`` 为元数据适配器注入点（RepoProvider 协议）：缺省创建
+    ``provider`` 为完整下载后端注入点（RepoBackend 协议）：缺省创建
     GiteaBackend 并由本函数负责关闭；显式传入时生命周期归调用方
     （本函数不关闭），完整下载后端需同时实现 RepoProvider 与 TransportProvider。
     """

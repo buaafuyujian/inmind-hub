@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
+
 import pytest
 
 from inmind_hub.config import HubConfig
@@ -22,7 +25,7 @@ from inmind_hub.errors import (
     InmindHubError,
     InmindHubRetryExhausted,
 )
-from inmind_hub.retry import RetryPolicy, backoff_delay, is_retryable, with_retry
+from inmind_hub.retry import MAX_RETRY_AFTER, RetryPolicy, backoff_delay, is_retryable, parse_retry_after, with_retry
 
 
 class FakeClock:
@@ -218,3 +221,17 @@ class TestRetryPolicy:
         cfg = HubConfig(max_retries=2, backoff_base=0.1, backoff_cap=1.0).resolve(env={})
         policy = RetryPolicy.from_config(cfg)
         assert (policy.max_retries, policy.base, policy.cap) == (2, 0.1, 1.0)
+
+
+def test_retry_after_http_date_and_cap():
+    future = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=10), usegmt=True)
+    delay = parse_retry_after(future)
+    assert delay is not None
+    assert 0 < delay <= 10
+    assert parse_retry_after('999999') == MAX_RETRY_AFTER
+
+
+def test_retry_after_rejects_non_finite_and_invalid_values():
+    assert parse_retry_after('inf') is None
+    assert parse_retry_after('nan') is None
+    assert parse_retry_after('not-a-date') is None

@@ -22,7 +22,6 @@ from inmind_hub.errors import (
     GiteaAuthenticationError,
     GiteaDownloadError,
     GiteaDownloadSizeMismatch,
-    GiteaLfsBatchError,
     GiteaLfsDownloadError,
     GiteaLfsHashMismatch,
     GiteaLfsInvalidPointer,
@@ -31,6 +30,7 @@ from inmind_hub.errors import (
     GiteaPermissionDenied,
     InmindHubRetryExhausted,
 )
+from inmind_hub.retry import RetryPolicy
 from tests.downloader.support import (
     BATCH_URI,
     COMMIT,
@@ -342,7 +342,7 @@ async def test_lfs_object_error_does_not_leak_message(httpserver, tmp_path):
     payload = batch_dict(DATA, href=httpserver.url_for('/lfs-object'))
     payload['objects'][0]['error'] = {'code': 404, 'message': f'inner {TOKEN}'}
     httpserver.expect_request(BATCH_URI).respond_with_response(json_response(payload))
-    async with make_downloader(httpserver, tmp_path) as downloader:
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         with pytest.raises(GiteaLfsObjectError) as error:
             await downloader.download([entry('a.json', len(ptr))])
         assert TOKEN not in str(error.value)
@@ -416,7 +416,7 @@ async def test_oid_size_conflict_rejected(httpserver, tmp_path):
 async def _lfs_action_for_href(httpserver, tmp_path, payload):
     """直接调用 _lfs_action，仅 batch 响应相关。"""
     httpserver.expect_request(BATCH_URI).respond_with_response(json_response(payload))
-    async with make_downloader(httpserver, tmp_path) as downloader:
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         return await downloader._lfs_action({'oid': hashlib.sha256(DATA).hexdigest(), 'size': len(DATA)}, 'a.json')
 
 
@@ -477,7 +477,7 @@ async def test_batch_missing_action_rejected(httpserver, tmp_path):
 async def test_batch_error_status_rejected(httpserver, tmp_path):
     # oneshot 优先匹配：503 先于 helper 注册的永久 200 处理器。
     httpserver.expect_oneshot_request(BATCH_URI).respond_with_response(json_response({}, status=503))
-    with pytest.raises(GiteaLfsBatchError) as info:
+    with pytest.raises(InmindHubRetryExhausted) as info:
         await _lfs_action_for_href(httpserver, tmp_path, {})
     assert info.value.status_code == 503
 
@@ -494,8 +494,9 @@ async def test_batch_network_error_clears_cookies():
             repo_quoted='owner/repo',
             token=None,
             lfs_user_agent='git-lfs/test',
+            retry=RetryPolicy(max_retries=0),
         )
-        with pytest.raises(GiteaLfsBatchError):
+        with pytest.raises(InmindHubRetryExhausted):
             await requester.request_download_action({'oid': 'a' * 64, 'size': 1}, path='a.bin')
         assert len(client.cookies) == 0
 

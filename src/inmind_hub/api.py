@@ -22,7 +22,7 @@ from .committer import Committer, GitattributesPolicy
 from .config import HubConfig
 from .downloader import DownloadedFile
 from .progress import TransferHandle
-from .providers import FileEntry, HubBackend, RepoProvider
+from .providers import FileEntry, HubBackend, RepoBackend
 from .requests import DownloadRequest, UploadRequest
 from .uploader import UploadOutcome
 
@@ -44,7 +44,7 @@ def download(
     files: Iterable[FileEntry] | None = None,
     progress: TransferHandle | None = None,
     *,
-    provider: RepoProvider | None = None,
+    provider: RepoBackend | None = None,
 ) -> list[DownloadedFile]:
     """同步下载仓库 commit 下的文件到目录，返回下载结果列表。
 
@@ -55,7 +55,7 @@ def download(
     ``directory`` 不存在时自动创建（含父级，由 Downloader 统一负责）。
     ``config`` 未 resolve 时在此自动 resolve（显式参数 > 环境变量 > 默认值）。
     ``max_workers=1`` 走串行路径，大于 1 走并发路径。
-    ``provider`` 为元数据适配器注入点（RepoProvider 协议），缺省为 Gitea。
+    ``provider`` 为完整下载后端注入点（RepoBackend 协议），缺省为 Gitea。
     """
     _ensure_no_running_loop()
     return asyncio.run(download_async(config, repo, commit, directory, files, progress, provider=provider))

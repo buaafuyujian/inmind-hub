@@ -21,9 +21,9 @@
 
 断点续传（C11）：
 
-- sidecar ``<目标>.part.meta`` 记录 url/oid/size/etag/lfs：LFS 实体按
+- sidecar ``<目标>.part.meta`` 记录 key/oid/size/etag/lfs：LFS 实体按
   (oid, size) 匹配（预签名 URL 每次 Batch 都变，URL 不参与匹配），raw 按
-  (url, size) 匹配；任一不匹配视为残留垃圾，删除后全量重下；
+  (key, size) 匹配；key 是 URL 的 SHA-256 指纹，原始签名 URL 不落盘；
 - 续传发 ``Range: bytes=<已有>-``（有 etag 时附 ``If-Range``），
   206 追加写、200 截断重写（内容已变或服务端忽略 Range）、416 直接校验收尾；
 - 进度只上报新增字节，续传不重报已有部分。
@@ -53,11 +53,12 @@ from ..errors import (
     GiteaLfsHashMismatch,
     GiteaPermissionDenied,
 )
-from ..retry import RetryPolicy, with_retry
+from ..retry import RetryPolicy, parse_retry_after, with_retry
 from .resume import (
     ResumeState,
     clear_resume_state,
     read_resume_state,
+    resume_key_for_url,
     write_resume_state,
 )
 from .rules import MAX_REDIRECT_HOPS, REDIRECT_STATUSES, http_url, origin
@@ -168,7 +169,8 @@ async def _stream_once(
     partial = destination.with_name(destination.name + part_suffix)
     destination.parent.mkdir(parents=True, exist_ok=True)
     original_url = url
-    state, downloaded = _prepare_resume(partial, url, size, lfs, oid)
+    resume_key = resume_key_for_url(original_url)
+    state, downloaded = _prepare_resume(partial, resume_key, size, lfs, oid)
     digest = hashlib.sha256() if oid else None
     if digest is not None and downloaded:
         # 续传：把已有字节补喂给校验器，收尾时整体比对 oid
@@ -208,7 +210,7 @@ async def _stream_once(
                     write_resume_state(
                         partial,
                         ResumeState(
-                            url=original_url,
+                            key=resume_key,
                             size=size,
                             etag=response.headers.get('ETag'),
                             lfs=lfs,
@@ -255,7 +257,7 @@ async def _stream_once(
 
 def _prepare_resume(
     partial: Path,
-    url: str,
+    key: str,
     size: int,
     lfs: bool,
     oid: str | None,
@@ -263,13 +265,13 @@ def _prepare_resume(
     """决定续传起点；残留垃圾（不同源/超大小/无 sidecar）清空后从 0 开始。
 
     LFS 按 (oid, size) 匹配（URL 不参与，预签名 URL 每次 Batch 都变），
-    raw 按 (url, size) 匹配；正确性由收尾 SHA-256==oid 兜底。
+    raw 按 (key, size) 匹配；正确性由收尾 SHA-256==oid 兜底。
     """
     state = read_resume_state(partial)
     have = partial.stat().st_size if state is not None else 0
     garbage = (
         state is None  # 无 sidecar 的孤儿碎片
-        or not state.compatible_with(url, size, lfs, oid)
+        or not state.compatible_with(key, size, lfs, oid)
         or have > size  # 碎片比期望还大，只可能是残留
     )
     if garbage:
@@ -368,11 +370,4 @@ def _check_status(response: httpx.Response, path: str, lfs: bool) -> None:
 
 
 def _parse_retry_after(value: str | None) -> float | None:
-    """解析 Retry-After 头的秒数形式；HTTP-date 或非法值返回 None（回落退避）。"""
-    if not value:
-        return None
-    try:
-        seconds = float(value)
-    except ValueError:
-        return None
-    return max(0.0, seconds)
+    return parse_retry_after(value)

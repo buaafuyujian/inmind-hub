@@ -32,6 +32,7 @@ from ..errors import (
     GiteaLfsVerifyError,
     InmindExportTimeout,
 )
+from ..retry import parse_retry_after
 
 # PUT 成功码白名单（git-lfs basic transfer 规定）；verify 只接受 200。
 _PUT_OK = (200, 201, 202, 204)
@@ -76,7 +77,11 @@ async def put_entity(
         # S4：成功码白名单 + text/html 拒绝（错误页可能伪装 200）。
         if response.status_code not in _PUT_OK or _looks_like_html(response):
             # 携带真实状态码：4xx/3xx 不烧重试预算立即上抛（C15 重试分类依据）。
-            raise GiteaLfsUploadError('Git LFS 实体上传失败', path=path, status_code=response.status_code)
+            error = GiteaLfsUploadError('Git LFS 实体上传失败', path=path, status_code=response.status_code)
+            retry_after = parse_retry_after(response.headers.get('Retry-After'))
+            if retry_after is not None:
+                error.retry_after = retry_after
+            raise error
     except httpx.TimeoutException:
         raise InmindExportTimeout('Git LFS 实体上传超时，尚未发布分支') from None
     except httpx.HTTPError:
@@ -109,7 +114,11 @@ async def verify_object(
         response = await client.post(url, headers=headers, json={'oid': oid, 'size': size})
         if response.status_code != 200 or _looks_like_html(response):
             # 携带真实状态码：4xx/3xx 不烧重试预算立即上抛（C15 重试分类依据）。
-            raise GiteaLfsVerifyError('Git LFS 实体验证失败', path=path, status_code=response.status_code)
+            error = GiteaLfsVerifyError('Git LFS 实体验证失败', path=path, status_code=response.status_code)
+            retry_after = parse_retry_after(response.headers.get('Retry-After'))
+            if retry_after is not None:
+                error.retry_after = retry_after
+            raise error
     except httpx.TimeoutException:
         raise InmindExportTimeout('Git LFS 实体校验超时，尚未发布分支') from None
     except httpx.HTTPError:

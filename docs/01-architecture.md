@@ -56,6 +56,7 @@ inmind_hub/
 │   ├── errors.py               # 异常与错误码体系
 │   ├── retry.py                # 异步指数退避
 │   ├── http.py                 # httpx Client 工厂：trust_env=False、UA、超时
+│   ├── git_transport.py        # Dulwich 传输工厂：认证、连接/读取超时
 │   ├── filters.py              # 观察型 HTTP 过滤链与内建脱敏日志
 │   ├── middlewares.py          # 改写型 HTTP transport 中间件与异常脱敏日志
 │   ├── paths.py                # 仓库相对路径、分支名与完整提交 SHA 校验

@@ -329,3 +329,34 @@ async def test_concurrent_beats_serial_threshold(benchmark_server, tmp_path):
     # 假服务与事件循环同进程，靠 50ms/请求的 I/O 等待压制 GIL 竞争，
     # 使吞吐随并发扩展（本地实测并发约为串行的 1/8）。
     assert parallel_seconds <= serial_seconds * 0.5
+
+
+async def test_client_pool_is_reused_across_batches(httpserver, tmp_path, monkeypatch):
+    import inmind_hub.uploader.core as uploader_core
+    from inmind_hub.pool import ClientPool
+
+    config = HubConfig(
+        base_url=httpserver.url_for('/'),
+        token=TOKEN,
+        max_workers=2,
+        lfs_batch_size=2,
+        max_retries=0,
+    ).resolve(env={})
+    uploader = LfsUploader(config, REPO, BRANCH)
+    items = [make_artifact(tmp_path, name=f'{index}.bin', content=bytes([index])) for index in range(3)]
+    created = []
+
+    class CountingPool(ClientPool):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            created.append(self)
+
+    async def request_batch(group):
+        return [(item, {}) for item in group]
+
+    monkeypatch.setattr(uploader_core, 'ClientPool', CountingPool)
+    monkeypatch.setattr(uploader, '_request_batch', request_batch)
+    async with uploader:
+        result = await uploader.upload(items)
+    assert result.skipped == 3
+    assert len(created) == 1

@@ -48,7 +48,7 @@ from ..lfs import LfsPointer, read_pointer
 from ..paths import valid_commit, valid_relative_path
 from ..pool import ClientPool
 from ..progress import TransferHandle
-from ..providers.base import FileEntry, RepoProvider, TransportProvider
+from ..providers.base import FileEntry, RepoBackend, TransportProvider
 from ..retry import RetryPolicy
 from .batch import LfsBatchRequester
 from .local_paths import destination_for, plan_destinations
@@ -84,7 +84,7 @@ class Downloader:
     def __init__(
         self,
         config: HubConfig,
-        provider: RepoProvider,
+        provider: RepoBackend,
         repo: str,
         commit: str,
         directory: str | Path,
@@ -129,6 +129,7 @@ class Downloader:
             lfs_user_agent=self._lfs_ua,
             url=transport.lfs_batch_url(repo) if transport is not None else None,
             auth_headers=transport.lfs_auth_headers() if transport is not None else None,
+            retry=self._retry,
         )
 
     async def __aenter__(self) -> Downloader:
@@ -202,6 +203,7 @@ class Downloader:
             lfs_user_agent=self._lfs_ua,
             url=transport.lfs_batch_url(self._repo) if transport is not None else None,
             auth_headers=transport.lfs_auth_headers() if transport is not None else None,
+            retry=self._retry,
         )
         return await requester.request_download_action(pointer, path=path)
 

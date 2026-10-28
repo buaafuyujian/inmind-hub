@@ -16,11 +16,11 @@ from inmind_hub.config import DEFAULT_RAW_USER_AGENT, HubConfig
 from inmind_hub.errors import (
     DatasetRepositoryNotFound,
     GiteaAuthenticationError,
-    GiteaError,
     GiteaFileNotFound,
     GiteaInvalidResponse,
     GiteaNotDirectory,
     GiteaPermissionDenied,
+    InmindHubRetryExhausted,
 )
 from inmind_hub.providers import BranchInfo, FileEntry, GiteaProvider, RepoProvider
 
@@ -284,8 +284,8 @@ async def test_403_maps_to_permission_denied(httpserver):
 
 async def test_500_maps_to_gitea_error(httpserver):
     httpserver.expect_request(f'{API}/branches').respond_with_json({}, status=500)
-    async with GiteaProvider(make_config(httpserver)) as provider:
-        with pytest.raises(GiteaError) as info:
+    async with GiteaProvider(make_config(httpserver, max_retries=0)) as provider:
+        with pytest.raises(InmindHubRetryExhausted) as info:
             await provider.list_branches(REPO)
     assert info.value.status_code == 500
 
@@ -363,3 +363,50 @@ def test_file_download_url_validates_arguments(httpserver):
 def test_provider_satisfies_protocol(httpserver):
     provider = GiteaProvider(make_config(httpserver))
     assert isinstance(provider, RepoProvider)
+
+
+async def test_list_files_recursive_filters_special_entries_and_orders(httpserver):
+    httpserver.expect_request(f'{API}/git/trees/{SHA}', query_string={'recursive': 'true'}).respond_with_json(
+        {
+            'sha': SHA,
+            'tree': [
+                {'path': 'root.txt', 'mode': '100644', 'type': 'blob', 'size': 4},
+                {'path': 'data', 'mode': '040000', 'type': 'tree'},
+                {'path': 'data/a.bin', 'mode': '100644', 'type': 'blob', 'size': 8},
+                {'path': 'data/link', 'mode': '120000', 'type': 'blob', 'size': 1},
+                {'path': 'vendor', 'mode': '160000', 'type': 'commit'},
+            ],
+            'truncated': False,
+        }
+    )
+    async with GiteaProvider(make_config(httpserver, max_retries=0)) as provider:
+        entries = await provider.list_files_recursive(REPO, SHA)
+    assert entries == [
+        FileEntry(name='a.bin', path='data/a.bin', is_directory=False, size=8),
+        FileEntry(name='root.txt', path='root.txt', is_directory=False, size=4),
+    ]
+
+
+async def test_list_files_recursive_truncated_requests_fallback(httpserver):
+    httpserver.expect_request(f'{API}/git/trees/{SHA}', query_string={'recursive': 'true'}).respond_with_json(
+        {'sha': SHA, 'tree': [], 'truncated': True}
+    )
+    async with GiteaProvider(make_config(httpserver, max_retries=0)) as provider:
+        assert await provider.list_files_recursive(REPO, SHA) is None
+
+
+async def test_metadata_transient_500_is_retried(httpserver):
+    attempts = 0
+
+    def handler(request):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return Response(response='{}', status=500, content_type='application/json')
+        return Response(response='[]', content_type='application/json')
+
+    httpserver.expect_request(f'{API}/branches').respond_with_handler(handler)
+    config = make_config(httpserver, max_retries=1, backoff_base=0.001, backoff_cap=0.001)
+    async with GiteaProvider(config) as provider:
+        assert await provider.list_branches(REPO) == []
+    assert attempts == 2

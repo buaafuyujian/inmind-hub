@@ -31,10 +31,11 @@ from inmind_hub.errors import (
     GiteaBaseBranchChanged,
     GiteaPushRejected,
     InmindExportResultUnknown,
+    InmindExportTimeout,
 )
 from inmind_hub.lfs import build_pointer
 from inmind_hub.uploader import UploadOutcome, upload_files
-from inmind_hub.uploader.orchestrate import _COMMIT_ATTEMPTS
+from inmind_hub.uploader.orchestrate import _COMMIT_ATTEMPTS, _scan_one
 
 REPO = 'owner/repo'
 BRANCH = 'out'
@@ -121,6 +122,19 @@ async def run_upload(config, files, *, committer, probe, **kwargs: object) -> Up
 # ---------------------------------------------------------------------------
 # 提交阶段：candidate_commit 核对与整体重试（零网络：非 LFS 小文件）
 # ---------------------------------------------------------------------------
+
+
+def test_non_lfs_scan_does_not_read_file(tmp_path, monkeypatch):
+    local = write(tmp_path, 'note.txt', b'hello\n')
+
+    def fail_open(*args, **kwargs):
+        raise AssertionError('non-LFS scan must not read file content')
+
+    monkeypatch.setattr(Path, 'open', fail_open)
+    artifact = _scan_one('note.txt', local, (), 1024)
+    assert artifact.lfs is False
+    assert artifact.size == 6
+    assert artifact.sha256 == ''
 
 
 async def test_partial_config_is_resolved_before_upload(httpserver, tmp_path):
@@ -237,7 +251,35 @@ async def test_result_unknown_all_attempts_exhausted(httpserver, tmp_path):
     assert committer.calls == _COMMIT_ATTEMPTS
 
 
-async def test_base_branch_changed_retries(httpserver, tmp_path):
+async def test_result_unknown_probe_failure_does_not_retry(httpserver, tmp_path):
+    local = write(tmp_path, 'note.txt', b'hello\n')
+    error = InmindExportResultUnknown('ack lost', candidate_commit=CANDIDATE)
+    committer = FakeCommitter([error])
+    with pytest.raises(InmindExportResultUnknown) as info:
+        await run_upload(
+            make_config(httpserver.url_for('/')),
+            {'note.txt': local},
+            committer=committer,
+            probe=FakeProbe(landed=None),
+        )
+    assert info.value is error
+    assert committer.calls == 1
+
+
+async def test_push_timeout_landed_returns_without_retry(httpserver, tmp_path):
+    local = write(tmp_path, 'note.txt', b'hello\n')
+    committer = FakeCommitter([InmindExportTimeout(candidate_commit=CANDIDATE)])
+    outcome = await run_upload(
+        make_config(httpserver.url_for('/')),
+        {'note.txt': local},
+        committer=committer,
+        probe=FakeProbe(landed=True, parent=BASE),
+    )
+    assert outcome.commit_sha == CANDIDATE
+    assert committer.calls == 1
+
+
+async def test_base_branch_changed_fails_without_retry(httpserver, tmp_path):
     """乐观锁发现快照过期：良性竞争，同一预算内直接重试。"""
     local = write(tmp_path, 'note.txt', b'hello\n')
     committer = FakeCommitter(
@@ -246,14 +288,14 @@ async def test_base_branch_changed_retries(httpserver, tmp_path):
             CommitOutcome(commit_sha=CANDIDATE, base_commit=BASE, created=False),
         ]
     )
-    outcome = await run_upload(
-        make_config(httpserver.url_for('/')),
-        {'note.txt': local},
-        committer=committer,
-        probe=FakeProbe(landed=False),
-    )
-    assert committer.calls == 2
-    assert outcome.commit_sha == CANDIDATE
+    with pytest.raises(GiteaBaseBranchChanged):
+        await run_upload(
+            make_config(httpserver.url_for('/')),
+            {'note.txt': local},
+            committer=committer,
+            probe=FakeProbe(landed=False),
+        )
+    assert committer.calls == 1
 
 
 async def test_deterministic_error_propagates_without_retry(httpserver, tmp_path):

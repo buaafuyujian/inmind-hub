@@ -27,6 +27,7 @@ from ..errors import (
 )
 from ..http import create_async_client, raise_for_unexpected_status
 from ..paths import valid_commit, valid_relative_path
+from ..retry import RetryPolicy, with_retry
 from .base import BranchInfo, FileEntry
 
 _BRANCH_PAGE_LIMIT = 50
@@ -48,11 +49,13 @@ class GiteaProvider:
     def __init__(self, config: HubConfig):
         if not config.base_url:
             raise ValueError('config.base_url 不能为空（需先 resolve()）')
+        self._config = config
         self._base = config.base_url.rstrip('/')
         self._token = config.token
         # raw 下载经 InMind 网关按 UA 分流（S3 同款）：伪装 git 客户端。
         # or 兜底防御未 resolve 的 config（Provider 约定先 resolve，双保险）。
         self._raw_ua = config.raw_user_agent or DEFAULT_RAW_USER_AGENT
+        self._retry = RetryPolicy.from_config(config)
         self._client = create_async_client(config)
 
     async def __aenter__(self) -> GiteaProvider:
@@ -74,6 +77,21 @@ class GiteaProvider:
         return quote(repo, safe='/')
 
     async def _get_json(
+        self,
+        path: str,
+        *,
+        params: dict | None = None,
+        not_found: type[GiteaError] = DatasetRepositoryNotFound,
+    ) -> object:
+        policy = self._retry
+        return await with_retry(
+            lambda: self._get_json_once(path, params=params, not_found=not_found),
+            max_retries=policy.max_retries,
+            base=policy.base,
+            cap=policy.cap,
+        )
+
+    async def _get_json_once(
         self,
         path: str,
         *,
@@ -107,10 +125,9 @@ class GiteaProvider:
         return {'Authorization': f'token {self._token}'} if self._token else {}
 
     def git_transport(self, repo: str) -> tuple[Any, str]:
-        from dulwich.client import get_transport_and_path
+        from ..git_transport import create_git_transport
 
-        url = f'{self._base}/{repo}'
-        return get_transport_and_path(url, username='inmind-hub', password=self._token or '')
+        return create_git_transport(self._config, repo)
 
     async def list_branches(self, repo: str) -> list[BranchInfo]:
         """读取全部分支分页，返回供调用方选择并固定目录版本的 name、commit。"""
@@ -180,6 +197,57 @@ class GiteaProvider:
                 raise GiteaInvalidResponse()
         # 固定为目录优先、同类按名称排序，避免调用方依赖 Gitea 的原始返回顺序。
         return sorted(entries, key=lambda entry: (not entry.is_directory, entry.name))
+
+    async def list_files_recursive(self, repo: str, ref: str) -> list[FileEntry] | None:
+        """返回扁平 commit 文件树；服务端截断时返回 None 以回退逐目录遍历。"""
+        if not valid_commit(ref):
+            raise GiteaInvalidResponse()
+        repository_path = self._repo_path(repo)
+        payload = await self._get_json(
+            f'{repository_path}/git/trees/{quote(ref, safe="")}',
+            params={'recursive': 'true'},
+            not_found=GiteaFileNotFound,
+        )
+        if not isinstance(payload, dict) or not isinstance(payload.get('tree'), list):
+            raise GiteaInvalidResponse()
+        if payload.get('truncated') is True:
+            return None
+        if payload.get('truncated') is not False:
+            raise GiteaInvalidResponse()
+        entries: list[FileEntry] = []
+        seen: set[str] = set()
+        directories: set[str] = set()
+        for row in payload['tree']:
+            if not isinstance(row, dict) or not valid_relative_path(row.get('path')):
+                raise GiteaInvalidResponse()
+            filename = row['path']
+            if filename in seen:
+                raise GiteaInvalidResponse()
+            seen.add(filename)
+            parts = filename.split('/')
+            directories.update('/'.join(parts[:index]) for index in range(1, len(parts)))
+            kind = row.get('type')
+            if kind == 'tree':
+                directories.add(filename)
+                continue
+            if kind == 'commit':
+                continue
+            if kind != 'blob' or row.get('mode') not in ('100644', '100755', '120000'):
+                raise GiteaInvalidResponse()
+            if row['mode'] == '120000':
+                continue
+            size = row.get('size')
+            if type(size) is not int or size < 0:
+                raise GiteaInvalidResponse()
+            entries.append(FileEntry(name=filename.rsplit('/', 1)[-1], path=filename, is_directory=False, size=size))
+
+        def order(entry: FileEntry) -> tuple[tuple[int, str], ...]:
+            parts = entry.path.split('/')
+            return tuple(
+                (0 if '/'.join(parts[:index]) in directories else 1, part) for index, part in enumerate(parts, start=1)
+            )
+
+        return sorted(entries, key=order)
 
     def file_download_url(self, repo: str, commit: str, path: str) -> tuple[str, dict[str, str]]:
         """组装 raw 下载地址与请求头。

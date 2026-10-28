@@ -18,7 +18,7 @@ class GiteaBackend(GiteaProvider):
     def snapshot(self, repo: str, branch: str) -> RepoSnapshot:
         return self._commits.snapshot(repo, branch)
 
-    async def head_equals(self, repo: str, branch: str, sha: str) -> bool:
+    async def head_equals(self, repo: str, branch: str, sha: str) -> bool | None:
         return await self._commits.head_equals(repo, branch, sha)
 
     async def commit_parent(self, repo: str, sha: str) -> str | None:

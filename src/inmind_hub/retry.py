@@ -13,9 +13,12 @@ HubConfig 取 max_retries/backoff_base/backoff_cap，None 字段回落模块默�
 from __future__ import annotations
 
 import asyncio
+import math
 import random
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import TypeVar
 
 from .config import HubConfig
@@ -25,6 +28,26 @@ T = TypeVar('T')
 
 # 429 由 Retry-After 或退避处理；5xx 为服务端暂时性错误。
 RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+MAX_RETRY_AFTER = 300.0
+
+
+def parse_retry_after(value: str | None) -> float | None:
+    """Parse delay seconds or an HTTP date, rejecting non-finite values."""
+    if not value:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            date = parsedate_to_datetime(value)
+        except (TypeError, ValueError):
+            return None
+        if date.tzinfo is None:
+            date = date.replace(tzinfo=timezone.utc)
+        seconds = (date - datetime.now(timezone.utc)).total_seconds()
+    if not math.isfinite(seconds):
+        return None
+    return min(MAX_RETRY_AFTER, max(0.0, seconds))
 
 
 @dataclass(frozen=True)
@@ -73,8 +96,8 @@ def backoff_delay(base: float, cap: float, attempt: int, *, random_fn: Callable[
 def _retry_after_delay(exc: InmindHubError) -> float | None:
     """读取传输层挂在异常上的 Retry-After 秒数（仅 429 场景设置）。"""
     value = getattr(exc, 'retry_after', None)
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
-        return float(value)
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0 and math.isfinite(value):
+        return min(MAX_RETRY_AFTER, float(value))
     return None
 
 

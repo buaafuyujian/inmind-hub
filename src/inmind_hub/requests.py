@@ -23,7 +23,7 @@ from pathlib import Path
 from .committer import Committer, GitattributesPolicy
 from .config import HubConfig
 from .progress import TransferHandle
-from .providers import FileEntry, HubBackend, RepoProvider
+from .providers import FileEntry, HubBackend, RepoBackend
 
 
 @dataclass(frozen=True)
@@ -36,7 +36,7 @@ class DownloadRequest:
     directory: str | Path
     files: Iterable[FileEntry] | None = None
     progress: TransferHandle | None = None
-    provider: RepoProvider | None = None
+    provider: RepoBackend | None = None
 
 
 @dataclass(frozen=True)
@@ -76,7 +76,7 @@ def coerce_download_request(
     directory: str | Path | None,
     files: Iterable[FileEntry] | None,
     progress: TransferHandle | None,
-    provider: RepoProvider | None,
+    provider: RepoBackend | None,
 ) -> DownloadRequest:
     """把 download 的两种调用形态归一化为 DownloadRequest。"""
     if isinstance(config, DownloadRequest):

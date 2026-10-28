@@ -27,7 +27,7 @@
 
 ## M2 新增：并发 PUT
 
-- Batch 分组保持 50；组内 PUT 用 asyncio.Semaphore 并发（默认 4，可用 INMIND_HUB_MAX_WORKERS 调整）。
+- Batch 分组保持 50；组内 PUT 由 ClientPool 限流（默认 4，可用 INMIND_HUB_MAX_WORKERS 调整），整次上传复用同一个池。
 - 每协程独立 httpx.AsyncClient；Batch 与对象传输的客户端分离，保持现有凭证隔离结构。
 - 整批验证完再 PUT 的顺序不变：缺失对象不能被误判为已存在。
 - 单对象失败聚合上报；Committer 只在全部 LFS 对象就绪后执行。
@@ -36,7 +36,8 @@
 
 - PUT/verify：连接错误、超时、5xx 可重试（指数退避）；4xx 与结构非法不重试。
 - LFS basic PUT 是整对象语义，无 Range 上传，失败整对象重传。
-- 提交器：push/HTTP 提交结果不确定时按现有契约返回 `candidate_commit`，整体重试 2 次。
+- 提交器：push/HTTP 提交结果不确定（含超时）时返回 `candidate_commit` 并先核对；已落地直接返回，有效且不同的 HEAD 才可重试，探测失败保持结果未知并停止。
+- 目标分支发生并发变化时抛 `BranchChanged`，默认不自动重试，避免整树覆盖他人修改。
 
 ## 服务端去重（协议原生支持）
 

@@ -231,3 +231,21 @@ def test_sync_facade_accepts_provider(httpserver, tmp_path):
     import asyncio
 
     asyncio.run(provider.aclose())
+
+
+async def test_walk_files_handles_deep_trees_without_python_recursion():
+    depth = 1050
+
+    class DeepProvider:
+        async def list_files(self, repo, ref, path=''):
+            current = 0 if not path else len(path.split('/'))
+            if current < depth:
+                child = f'd{current}'
+                child_path = f'{path}/{child}' if path else child
+                return [FileEntry(name=child, path=child_path, is_directory=True)]
+            return [FileEntry(name='leaf.txt', path=f'{path}/leaf.txt', is_directory=False, size=1)]
+
+    entries = await aio._walk_files(DeepProvider(), 'owner/repo', COMMIT)
+    assert len(entries) == 1
+    assert entries[0].path.endswith('/leaf.txt')
+    assert len(entries[0].path.split('/')) == depth + 1

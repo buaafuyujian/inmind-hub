@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any
 
 import urllib3.exceptions
-from dulwich.client import HTTPUnauthorized, SendPackResult, get_transport_and_path
+from dulwich.client import HTTPUnauthorized, SendPackResult
 from dulwich.object_store import generate_unpacked_objects
 from dulwich.objects import Blob, Commit, ObjectID, Tree
 from dulwich.repo import Repo
@@ -51,6 +51,7 @@ from ..errors import (
     InmindExportTimeout,
     InmindGitCommitFailed,
 )
+from ..git_transport import create_git_transport
 from ..paths import valid_branch_name, valid_relative_path
 from ..providers.gitea_commit import GiteaCommitBackend
 from .base import (
@@ -264,7 +265,7 @@ class DulwichCommitter:
 
     - ``api``               RepoApi，默认 ``GiteaCommitBackend``（Gitea REST）；
     - ``transport_factory`` ``(repo) -> (client, path)``，默认用
-      ``get_transport_and_path`` 构造 dulwich 智能 HTTP 客户端
+      ``create_git_transport`` 构造带显式连接/读取超时的 HTTP 客户端
       （HTTPS Basic：任意非空 username + token 作 password，spike A5）。
     """
 
@@ -289,7 +290,7 @@ class DulwichCommitter:
 
         失败语义（对应错误码体系）：
         - 调用方参数非法           → ValueError（编程错误，应立即修复）；
-        - 目标分支推送前被他人改动 → GiteaBaseBranchChanged（retryable，整体重试）；
+        - 目标分支推送前被他人改动 → GiteaBaseBranchChanged（调用方决定如何处理）；
         - 服务端拒绝（分支保护等） → GiteaPushRejected（固定文案，服务端原文只进 debug 日志）；
         - 网络异常、推送结果未知   → InmindExportResultUnknown(candidate_commit=...)。
         """
@@ -352,7 +353,7 @@ class DulwichCommitter:
 
         CAS 基准：目标分支"快照时头 SHA"必须与服务端通告一致；不一致
         说明推送窗口内分支被其他客户端改动，抛 GiteaBaseBranchChanged
-        让调用方取新快照整体重试，避免静默覆盖他人提交。
+        直接上抛冲突，避免编排层自动用完整文件树覆盖他人提交。
         """
         client, path = self._transport_factory(repo_name)
         ref_b = ref.encode()
@@ -367,7 +368,7 @@ class DulwichCommitter:
             advertised_hex = advertised.decode() if isinstance(advertised, bytes) else advertised
             expected_hex = snapshot.target_head  # None 表示目标分支不应存在
             if advertised_hex != expected_hex:
-                raise GiteaBaseBranchChanged(retryable=True)
+                raise GiteaBaseBranchChanged
             return {ref_b: commit_id}
 
         def generate_pack_data(
@@ -391,7 +392,7 @@ class DulwichCommitter:
             raise GiteaAuthenticationError from None
         except (TimeoutError, urllib3.exceptions.TimeoutError):
             # 超时与结果未知同属一类语义，但错误码沿用品义区分（S5）
-            raise InmindExportTimeout from None
+            raise InmindExportTimeout(candidate_commit=commit_id.decode()) from None
         except (urllib3.exceptions.HTTPError, OSError):
             # 连接中断类异常：push 可能已被服务端接收但应答丢失，
             # 结果未知，调用方凭 candidate_commit 核对（错误码契约），
@@ -407,5 +408,4 @@ class DulwichCommitter:
         username 用任意非空字符串即可（Gitea 只校验 token，spike A5）；
         HTTPS Basic 由 dulwich 全程内存内处理，凭证不落盘。
         """
-        url = f'{self._config.base_url}/{repo}'
-        return get_transport_and_path(url, username='inmind-hub', password=self._config.token or '')
+        return create_git_transport(self._config, repo)

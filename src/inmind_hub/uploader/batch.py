@@ -24,6 +24,7 @@ import httpx
 from ..errors import GiteaLfsUploadError, InmindExportTimeout
 from ..http import raise_for_unexpected_status
 from ..lfs import LfsActionMap
+from ..retry import RetryPolicy, with_retry
 
 if TYPE_CHECKING:
     from .core import UploadArtifact  # 仅类型标注，避免运行时循环导入
@@ -46,6 +47,7 @@ class LfsBatchRequester:
         url: str | None = None,
         auth_headers: dict[str, str] | None = None,
         branch: str,
+        retry: RetryPolicy | None = None,
     ) -> None:
         self._client = client
         if url is None and (base is None or repo_quoted is None):
@@ -55,8 +57,20 @@ class LfsBatchRequester:
         self._token = token
         self._lfs_ua = lfs_user_agent
         self._branch = branch
+        self._retry = retry or RetryPolicy()
 
     async def request_upload_actions(self, group: list[UploadArtifact]) -> list[tuple[UploadArtifact, LfsActionMap]]:
+        policy = self._retry
+        return await with_retry(
+            lambda: self._request_upload_actions_once(group),
+            max_retries=policy.max_retries,
+            base=policy.base,
+            cap=policy.cap,
+        )
+
+    async def _request_upload_actions_once(
+        self, group: list[UploadArtifact]
+    ) -> list[tuple[UploadArtifact, LfsActionMap]]:
         """申请一批对象的上传 action；返回 [(artifact, actions)]，响应全字段校验。"""
         body = {
             'operation': 'upload',
@@ -77,11 +91,11 @@ class LfsBatchRequester:
             if response.status_code != 200:
                 raise_for_unexpected_status(response, GiteaLfsUploadError, message='Git LFS 对象申请失败')
             if _media_type(response) not in _BATCH_JSON_TYPES:
-                raise GiteaLfsUploadError('Git LFS 对象申请失败')
+                raise GiteaLfsUploadError('Git LFS 对象申请失败', retryable=False)
             try:
                 payload = response.json()
             except ValueError:
-                raise GiteaLfsUploadError('Git LFS 对象申请响应无效') from None
+                raise GiteaLfsUploadError('Git LFS 对象申请响应无效', retryable=False) from None
         except httpx.TimeoutException:
             # S5：超时映射统一异常，"尚未发布分支"提示调用方可以安全重试。
             raise InmindExportTimeout('Git LFS 对象申请超时，尚未发布分支') from None
@@ -93,7 +107,11 @@ class LfsBatchRequester:
                 await response.aclose()
             self._client.cookies.clear()  # S2：Batch 的 Cookie 不带给后续 action
         expected = {item.sha256: item for item in group}
-        return _parse_batch(payload, expected)
+        try:
+            return _parse_batch(payload, expected)
+        except GiteaLfsUploadError as exc:
+            exc.retryable = False
+            raise
 
     def _auth_headers(self) -> dict[str, str]:
         """Gitea 自身端点（Batch）的凭证头；token 为空则匿名访问公开仓库。"""

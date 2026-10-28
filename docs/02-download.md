@@ -36,21 +36,21 @@ file_download_url (Provider)
 
 下载/上传均返回 TransferHandle：
 
-- 主动查询：`handle.snapshot()` 返回线程安全快照（total_files / done / failed / bytes_done / bytes_total / 当前文件列表）。
-- 回调：构造时传入 `on_event`，事件为 `file_start(path)` / `file_bytes(path, n)` / `file_done(path, ok, error)`。
+- 主动查询：`handle.snapshot()` 返回线程安全快照（files_total / files_done / files / bytes_done / bytes_total）。
+- 回调：`handle.on_event(callback)` 注册并返回取消函数；事件为 `file_start` / `file_bytes` / `file_done` / `file_failed`。
 - SDK 不内置 tqdm。
 
 ## M1 新增：断点续传
 
 - `.part` 已存在且大小 < 声明 size：请求加 `Range: bytes=<已有>-`，响应须为 206，否则删 `.part` 从头下。
 - `.part` 大小 > 声明 size 或校验失败：删除重下（etag 变化场景）。
-- 续传仅用于实体文件；pointer（<1KB）不续传。
+- raw 与 LFS 实体都支持续传；sidecar 只保存 URL 的 SHA-256 指纹、oid、size、etag 与类型，原始签名 URL 和查询凭证不落盘。旧 URL 格式 sidecar 自动失效并全量重下。
 - SHA-256 校验需完整字节流：对已存在部分先流式补算 hash，再追加新数据（顺序一遍读，内存恒定）。
 
 ## M1 新增：重试
 
 - 指数退避 `min(8s, 0.5s * 2**attempt) + jitter(0~0.5s)`，最多 5 次，asyncio.sleep。
-- 只重试：连接错误、超时、5xx、实体下载截断（大小不足）。
+- 只重试：连接错误、超时、429、5xx；Provider 元数据与 LFS Batch 使用同一策略。
 - 不重试：4xx、SHA-256 不匹配、pointer 格式错误、响应结构非法。
 - 重试发生在流式层，每次自动走续传，不重复传输已得字节。
 

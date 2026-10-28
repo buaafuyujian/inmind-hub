@@ -139,19 +139,19 @@ async def test_probe_non_200_returns_safe_default(threaded_server, status):
     )
     backend = _rest_api(server)
 
-    assert await backend.head_equals('fyjuser/fyj-test', 'dataset-v1', CANDIDATE) is False
+    assert await backend.head_equals('fyjuser/fyj-test', 'dataset-v1', CANDIDATE) is None
     assert await backend.commit_parent('fyjuser/fyj-test', CANDIDATE) is None
 
 
 @pytest.mark.parametrize('payload', ['not json', '[]', '{}', '{"commit": {}}'])
-async def test_probe_invalid_head_json_returns_false(threaded_server, payload):
+async def test_probe_invalid_head_json_returns_unknown(threaded_server, payload):
     """非法 JSON 与不完整分支结构均不会误判提交已落地。"""
     server = threaded_server
     server.expect_request('/api/v1/repos/fyjuser/fyj-test/branches/dataset-v1').respond_with_data(
         payload, status=200, content_type='application/json'
     )
 
-    assert await _rest_api(server).head_equals('fyjuser/fyj-test', 'dataset-v1', CANDIDATE) is False
+    assert await _rest_api(server).head_equals('fyjuser/fyj-test', 'dataset-v1', CANDIDATE) is None
 
 
 @pytest.mark.parametrize(

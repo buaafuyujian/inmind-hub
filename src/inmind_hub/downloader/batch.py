@@ -19,6 +19,7 @@ import httpx
 from ..errors import GiteaLfsBatchError, GiteaLfsInvalidResponse, GiteaLfsObjectError
 from ..http import raise_for_unexpected_status
 from ..lfs import LfsPointer
+from ..retry import RetryPolicy, with_retry
 from .rules import action_headers, http_url, origin
 
 
@@ -35,6 +36,7 @@ class LfsBatchRequester:
         lfs_user_agent: str,
         url: str | None = None,
         auth_headers: dict[str, str] | None = None,
+        retry: RetryPolicy | None = None,
     ) -> None:
         self._client = client
         if url is None and (base is None or repo_quoted is None):
@@ -43,8 +45,18 @@ class LfsBatchRequester:
         self._provided_auth_headers = auth_headers
         self._token = token
         self._lfs_ua = lfs_user_agent
+        self._retry = retry or RetryPolicy()
 
     async def request_download_action(self, pointer: LfsPointer, *, path: str) -> tuple[str, dict[str, str]]:
+        policy = self._retry
+        return await with_retry(
+            lambda: self._request_download_action_once(pointer, path=path),
+            max_retries=policy.max_retries,
+            base=policy.base,
+            cap=policy.cap,
+        )
+
+    async def _request_download_action_once(self, pointer: LfsPointer, *, path: str) -> tuple[str, dict[str, str]]:
         """申请单个对象的下载地址，返回 ``(href, 请求头)``。
 
         返回的请求头已按凭证策略收尾（含 Accept-Encoding: identity 与

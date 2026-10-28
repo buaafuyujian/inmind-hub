@@ -149,3 +149,25 @@ async def test_size_mismatch_not_retried(httpserver, tmp_path):
             await _stream(downloader, tmp_path, size=PAYLOAD_SIZE - 1)
     assert len(stub.requests) == 1
     assert not (tmp_path / '0.part').exists()
+
+
+async def test_lfs_batch_transient_500_is_retried(httpserver, tmp_path):
+    attempts = 0
+    oid = 'a' * 64
+
+    def handler(request):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return Response(response='{}', status=500, content_type='application/json')
+        return Response(
+            response='{"transfer":"basic","objects":[{"oid":"' + oid + '","size":16,'
+            '"actions":{"download":{"href":"' + URL + '"}}}]}',
+            content_type='application/vnd.git-lfs+json',
+        )
+
+    httpserver.expect_request('/owner/repo.git/info/lfs/objects/batch').respond_with_handler(handler)
+    async with make_downloader(httpserver, tmp_path, **FAST_RETRY) as downloader:
+        href, _ = await downloader._lfs_action({'oid': oid, 'size': 16}, 'a.bin')
+    assert href == URL
+    assert attempts == 2

@@ -70,6 +70,9 @@ def test_sync_download_concurrent(threaded_server, tmp_path):
 
 
 def test_sync_download_walks_tree_when_files_none(httpserver, tmp_path):
+    httpserver.expect_request(f'{API}/git/trees/{COMMIT}', query_string={'recursive': 'true'}).respond_with_json(
+        {'sha': COMMIT, 'tree': [], 'truncated': True}
+    )
     httpserver.expect_request(f'{API}/contents', query_string={'ref': COMMIT}).respond_with_json(
         [
             {'name': 'images', 'path': 'images', 'type': 'dir'},

@@ -29,6 +29,7 @@ from .middlewares import (
     wrap_async_transport,
     wrap_sync_transport,
 )
+from .retry import parse_retry_after
 
 try:
     __version__ = metadata.version('inmind-hub')
@@ -58,7 +59,11 @@ def raise_for_unexpected_status(
     if response.status_code == 404 and not_found is not None:
         # Gitea 可能用 404 隐藏无权访问的资源，不据此断言资源一定不存在。
         raise not_found()
-    raise error_type(message, path=path, status_code=response.status_code)
+    error = error_type(message, path=path, status_code=response.status_code)
+    retry_after = parse_retry_after(response.headers.get('Retry-After'))
+    if retry_after is not None:
+        error.retry_after = retry_after
+    raise error
 
 
 # 进程级共享的默认 SSL 上下文。httpx 会为每个 AsyncClient 新建

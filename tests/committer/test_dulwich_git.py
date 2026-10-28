@@ -180,7 +180,7 @@ def test_commit_aborts_when_branch_head_changed():
 
     with pytest.raises(GiteaBaseBranchChanged) as exc_info:
         committer.commit(_request())
-    assert exc_info.value.retryable is True
+    assert exc_info.value.retryable is None
     assert len(transport.pack_calls) == 1
 
 
@@ -221,8 +221,9 @@ def test_timeout_maps_export_timeout(error):
     transport = FakeTransport(error=error)
     committer = _committer(_snapshot_new(), transport)
 
-    with pytest.raises(InmindExportTimeout):
+    with pytest.raises(InmindExportTimeout) as exc_info:
         committer.commit(_request())
+    assert valid_commit(exc_info.value.candidate_commit)
 
 
 def test_unauthorized_maps_auth_error():

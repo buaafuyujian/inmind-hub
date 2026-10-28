@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 import inmind_hub.downloader.transfer as download_transfer
-from inmind_hub.downloader.resume import ResumeState, meta_path, write_resume_state
+from inmind_hub.downloader.resume import ResumeState, meta_path, resume_key_for_url, write_resume_state
 from inmind_hub.errors import GiteaDownloadSizeMismatch, InmindHubRetryExhausted
 from tests.downloader.support import TOKEN, ScriptedClient, ScriptedResponse, make_downloader
 
@@ -30,7 +30,7 @@ def _stage_partial(tmp_path, cut: int = CUT) -> None:
     partial.write_bytes(PAYLOAD[:cut])
     write_resume_state(
         partial,
-        ResumeState(url=URL, size=len(PAYLOAD), etag='"v1"', lfs=False),
+        ResumeState(key=resume_key_for_url(URL), size=len(PAYLOAD), etag='"v1"', lfs=False),
     )
 
 
@@ -157,7 +157,7 @@ async def test_lfs_resume_seeds_digest_in_worker(httpserver, tmp_path, monkeypat
     partial.write_bytes(PAYLOAD[:CUT])
     write_resume_state(
         partial,
-        ResumeState(url=URL, size=len(PAYLOAD), etag='"v1"', lfs=True, oid=oid),
+        ResumeState(key=resume_key_for_url(URL), size=len(PAYLOAD), etag='"v1"', lfs=True, oid=oid),
     )
     response = ScriptedResponse(
         206,
@@ -241,7 +241,7 @@ async def test_pointer_redownload_keeps_lfs_fragment(httpserver, tmp_path):
     oid = hashlib.sha256(PAYLOAD).hexdigest()
     write_resume_state(
         entity_partial,
-        ResumeState(url=URL, size=len(PAYLOAD), etag='"v1"', lfs=True, oid=oid),
+        ResumeState(key=resume_key_for_url(URL), size=len(PAYLOAD), etag='"v1"', lfs=True, oid=oid),
     )
     # 同时残留一份无 sidecar 的 pointer 垃圾碎片
     (tmp_path / '0.part').write_bytes(b'x' * 50)
@@ -321,13 +321,13 @@ async def test_stale_fragment_restarts_full_download(httpserver, tmp_path, stage
         partial.write_bytes(PAYLOAD[:CUT])
         write_resume_state(
             partial,
-            ResumeState(url='http://other.example/x', size=len(PAYLOAD), etag=None, lfs=False),
+            ResumeState(key=resume_key_for_url('http://other.example/x'), size=len(PAYLOAD), etag=None, lfs=False),
         )
     elif staged == 'size_mismatch':
         partial.write_bytes(PAYLOAD[:CUT])
         write_resume_state(
             partial,
-            ResumeState(url=URL, size=len(PAYLOAD) + 1, etag=None, lfs=False),
+            ResumeState(key=resume_key_for_url(URL), size=len(PAYLOAD) + 1, etag=None, lfs=False),
         )
     else:  # corrupt_meta
         partial.write_bytes(PAYLOAD[:CUT])
@@ -356,7 +356,7 @@ async def test_lfs_resume_across_presigned_url_rotation(httpserver, tmp_path):
     entity_partial.write_bytes(PAYLOAD[:CUT])
     write_resume_state(
         entity_partial,
-        ResumeState(url=old_url, size=len(PAYLOAD), etag='"v1"', lfs=True, oid=oid),
+        ResumeState(key=resume_key_for_url(old_url), size=len(PAYLOAD), etag='"v1"', lfs=True, oid=oid),
     )
     rest = ScriptedResponse(
         206,
@@ -391,7 +391,7 @@ async def test_lfs_oid_mismatch_restarts_full(httpserver, tmp_path):
     partial.write_bytes(PAYLOAD[:CUT])
     write_resume_state(
         partial,
-        ResumeState(url=URL, size=len(PAYLOAD), etag=None, lfs=True, oid=other_oid),
+        ResumeState(key=resume_key_for_url(URL), size=len(PAYLOAD), etag=None, lfs=True, oid=other_oid),
     )
     stub = ScriptedClient([ScriptedResponse(200, {'ETag': '"v1"'}, chunks=[PAYLOAD])])
     async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
@@ -410,3 +410,45 @@ async def test_lfs_oid_mismatch_restarts_full(httpserver, tmp_path):
     # 全量重下：请求不带 Range 头
     _, sent = stub.requests[0]
     assert 'Range' not in sent
+
+
+async def test_sidecar_never_persists_signed_url(httpserver, tmp_path):
+    signed_url = 'http://objects.example/data?X-Amz-Signature=secret-signature&token=secret-token'
+    first = ScriptedResponse(
+        200,
+        {'ETag': '"v1"'},
+        chunks=[PAYLOAD[:CUT]],
+        error=httpx.RemoteProtocolError('connection lost'),
+    )
+    stub = ScriptedClient([first])
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        with pytest.raises(InmindHubRetryExhausted):
+            await downloader._stream(
+                signed_url,
+                tmp_path / '0',
+                'a.json',
+                len(PAYLOAD),
+                headers=dict(HEADERS),
+                lfs=True,
+                oid=hashlib.sha256(PAYLOAD).hexdigest(),
+            )
+    metadata = meta_path(tmp_path / '0.part').read_text(encoding='utf-8')
+    assert signed_url not in metadata
+    assert 'secret-signature' not in metadata
+    assert 'secret-token' not in metadata
+    assert 'X-Amz-Signature' not in metadata
+    assert '"url"' not in metadata
+
+
+def test_legacy_sidecar_with_raw_url_is_not_trusted(tmp_path):
+    partial = tmp_path / '0.part'
+    partial.write_bytes(PAYLOAD[:CUT])
+    meta_path(partial).write_text(
+        '{"url":"https://user:secret@example.test/object?signature=secret","size":16,'
+        '"etag":null,"lfs":false,"oid":null}',
+        encoding='utf-8',
+    )
+    from inmind_hub.downloader.resume import read_resume_state
+
+    assert read_resume_state(partial) is None

@@ -15,7 +15,8 @@
   PUT 没有 Range 续传语义，每次重试从头重发。进度上每次尝试先重新
   file_start（句柄会回滚上一轮计数，done <= total 恒成立），
   file_failed 只在最终失败时发一次。重试放在本模块而非 transfer 的
-  原因：进度生命周期（start 回滚）必须与重试闭包同层。
+  原因：进度生命周期（start 回滚）必须与重试闭包同层。并发路径在整次
+  upload() 中复用一个客户端池，Batch 分组不会反复断开 TLS 连接。
 
 范围说明：本模块只负责"LFS 实体就绪"；pointer 生成、本地文件扫描与
 分支创建/覆盖由 ``orchestrate.upload_files`` 全链路编排（C15）。
@@ -117,6 +118,7 @@ class LfsUploader:
             branch=branch,
             url=batch_url,
             auth_headers=self._auth_headers,
+            retry=self._retry,
         )
 
     # ---- 生命周期 ----
@@ -183,56 +185,48 @@ class LfsUploader:
         return UploadResult(uploaded=uploaded, skipped=skipped, bytes_sent=bytes_sent)
 
     async def _upload_concurrent(self, items: list[UploadArtifact]) -> UploadResult:
-        """并发上传：分批串行申请，组内对象并发传输，失败 fail-fast。"""
+        """分批申请并并发上传；整次调用复用同一个客户端池。"""
         uploaded = skipped = 0
         bytes_sent = 0
-        for offset in range(0, len(items), self._batch_size):
-            group = items[offset : offset + self._batch_size]
-            pairs = await self._request_batch(group)
-            for sent, was_skipped in await self._run_group(pairs):
-                bytes_sent += sent
-                if was_skipped:
-                    skipped += 1
-                else:
-                    uploaded += 1
-        return UploadResult(uploaded=uploaded, skipped=skipped, bytes_sent=bytes_sent)
-
-    async def _run_group(self, pairs: list[tuple[UploadArtifact, LfsActionMap]]) -> list[tuple[int, bool]]:
-        """组内并发传输一批对象；池大小取 min(max_workers, 对象数)。
-
-        失败 fail-fast：取消未开始/在途任务，多个任务几乎同时失败时
-        抛最小序号的那个（与串行版"先撞上的错误先抛"语义一致）。
-        """
-        pool = ClientPool(self._config, min(self._max_workers, len(pairs)))
-        results: list[tuple[int, bool] | None] = [None] * len(pairs)
+        pool = ClientPool(self._config, min(self._max_workers, self._batch_size, len(items)))
         try:
-            tasks = [
-                asyncio.ensure_future(self._run_pair(index, pair, pool, results)) for index, pair in enumerate(pairs)
-            ]
-            try:
-                _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
-            except BaseException:
-                # upload() 自身被取消（或 wait 出现异常）：取消全部任务并
-                # 等待收尾，避免泄漏在途协程，原异常继续向上传播。
-                for task in tasks:
-                    task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
-                raise
-            # fail-fast：取消未开始/在途的任务；已完成的成功对象不受影响。
-            for task in pending:
-                task.cancel()
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
-            for task in tasks:
-                if task.cancelled():
-                    continue
-                failure = task.exception()
-                if failure is not None:
-                    raise failure
-            # 无失败时全部任务已完成；results 按下标落位，天然保序。
-            return [result for result in results if result is not None]
+            for offset in range(0, len(items), self._batch_size):
+                group = items[offset : offset + self._batch_size]
+                pairs = await self._request_batch(group)
+                for sent, was_skipped in await self._run_group(pairs, pool):
+                    bytes_sent += sent
+                    if was_skipped:
+                        skipped += 1
+                    else:
+                        uploaded += 1
         finally:
             await pool.aclose()
+        return UploadResult(uploaded=uploaded, skipped=skipped, bytes_sent=bytes_sent)
+
+    async def _run_group(
+        self, pairs: list[tuple[UploadArtifact, LfsActionMap]], pool: ClientPool
+    ) -> list[tuple[int, bool]]:
+        """组内 fail-fast 并发；异常顺序与输入清单保持一致。"""
+        results: list[tuple[int, bool] | None] = [None] * len(pairs)
+        tasks = [asyncio.ensure_future(self._run_pair(index, pair, pool, results)) for index, pair in enumerate(pairs)]
+        try:
+            _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+        except BaseException:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        for task in tasks:
+            if task.cancelled():
+                continue
+            failure = task.exception()
+            if failure is not None:
+                raise failure
+        return [result for result in results if result is not None]
 
     async def _run_pair(
         self,

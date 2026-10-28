@@ -444,3 +444,23 @@ async def test_progress_failed_once_after_exhaustion(httpserver, tmp_path, objec
     snap = handle.snapshot()
     # 失败文件连同部分字节被剔除：done 不超过 total。
     assert snap.bytes_done <= snap.bytes_total
+
+
+async def test_lfs_batch_transient_500_is_retried(httpserver, tmp_path):
+    attempts = 0
+
+    def handler(request):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return Response(response='{}', status=500, content_type='application/json')
+        return Response(
+            response='{"transfer":"basic","objects":[{"oid":"' + OID + '","size":' + str(SIZE) + ',"actions":{}}]}',
+            content_type='application/vnd.git-lfs+json',
+        )
+
+    httpserver.expect_request(BATCH_URI).respond_with_handler(handler)
+    async with make_uploader(httpserver, max_retries=1, backoff_base=0.001, backoff_cap=0.001) as uploader:
+        result = await uploader.upload([make_artifact(tmp_path)])
+    assert result.skipped == 1
+    assert attempts == 2

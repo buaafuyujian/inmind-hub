@@ -23,9 +23,9 @@ from inmind_hub.errors import (
     GiteaAuthenticationError,
     GiteaLfsUploadError,
     GiteaPermissionDenied,
-    InmindExportTimeout,
     InmindHubRetryExhausted,
 )
+from inmind_hub.retry import RetryPolicy
 from inmind_hub.uploader import LfsUploader, UploadResult, valid_branch_name
 from inmind_hub.uploader.batch import LfsBatchRequester
 from tests.uploader.support import (
@@ -261,8 +261,9 @@ async def test_batch_network_error_clears_cookies(tmp_path):
             token=None,
             lfs_user_agent='git-lfs/test',
             branch='out',
+            retry=RetryPolicy(max_retries=0),
         )
-        with pytest.raises(GiteaLfsUploadError):
+        with pytest.raises(InmindHubRetryExhausted):
             await requester.request_upload_actions([make_artifact(tmp_path)])
         assert len(client.cookies) == 0
 
@@ -308,10 +309,11 @@ async def test_timeout_is_redacted(httpserver, tmp_path):
         return Response(status=200)
 
     httpserver.expect_oneshot_request(re.compile(BATCH_URI)).respond_with_handler(slow_handler)
-    async with make_uploader(httpserver, read_timeout=0.2) as uploader:
-        with pytest.raises(InmindExportTimeout) as error:
+    async with make_uploader(httpserver, read_timeout=0.2, max_retries=0) as uploader:
+        with pytest.raises(InmindHubRetryExhausted) as error:
             await uploader.upload([make_artifact(tmp_path)])
     assert TOKEN not in str(error.value)
+    assert error.value.original_code == 'INMIND_EXPORT_TIMEOUT'
 
 
 # ---------------------------------------------------------------------------

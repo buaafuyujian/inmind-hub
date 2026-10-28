@@ -13,11 +13,11 @@
 | backoff_cap | 8s | 单次退避上限 |
 | lfs_batch_size | 50 | LFS Batch 每组对象数 |
 
-退避公式：`min(cap, base * 2**attempt) + uniform(0, 0.5s)`，异步实现（asyncio.sleep）。
+退避公式：`min(cap, base * 2**attempt) + uniform(0, base)`，异步实现（asyncio.sleep）。
 
 ## 并发模型（D4 修订后）
 
-- 核心为 async：httpx.AsyncClient + asyncio.Semaphore(max_workers)。
+- 核心为 async：httpx.AsyncClient + ClientPool(max_workers)；上传池跨 Batch 复用。
 - 每协程独立 AsyncClient，保持"凭证隔离以客户端为单位"的现有约束。
 - 同步外观通过 asyncio.run 获得相同并发行为，Label Studio 无需改动并发模型。
 - oid 去重注册表用 asyncio.Lock；同 oid 只传一次，其余等待后复制文件（Windows 兼容优先复制）。
@@ -29,7 +29,7 @@
 | 文件级并发 | max_workers=8 | 有 | M1/M2，默认 4，环境变量可调 |
 | 断点续传 | .incomplete + Range | 有 | M1（仅下载） |
 | 指数退避重试 | http_backoff | 有 | M1/M2 |
-| 内容寻址缓存 | blobs/snapshots | 有 | 暂不做（Q3 待用户决策，见 07 文档） |
+| 内容寻址缓存 | blobs/snapshots | 有 | 暂不做（Q3 已确认，见 07 文档） |
 | 上传服务端去重 | preupload | 有 | 协议原生支持，M2 锁定测试 |
 | 单文件分块并行 | hf_transfer (Rust) | 无成熟方案 | 不做（场景不足） |
 | 切块去重存储 | Xet | 无 | 不做（需服务端支持） |
@@ -41,6 +41,8 @@
 - 触发条件：单文件 > 5 GiB 成为瓶颈时再立项。
 
 ## 性能验证方法
+
+当前实现的额外约束：Gitea 优先用递归 Git Tree 获取文件清单，截断时回退逐目录迭代遍历；非 LFS 文件不做预扫描 SHA-256，避免一次无用途的完整读盘。
 
 - 基准环境：Docker 本地 Gitea 1.24.2（与既有验收同版本）。
 - 数据集：1000×100KB 小文件、50×20MiB LFS 文件、混合集。

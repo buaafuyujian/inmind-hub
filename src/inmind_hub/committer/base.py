@@ -123,8 +123,8 @@ class RepoApi(Protocol):
 class CommitProbe(Protocol):
     """candidate_commit 核对的最小接口；单测注入假实现即可离线验证重试路径。"""
 
-    async def head_equals(self, repo: str, branch: str, sha: str) -> bool:
-        """目标分支头是否等于给定 SHA（分支不存在或探测失败返回 False）。"""
+    async def head_equals(self, repo: str, branch: str, sha: str) -> bool | None:
+        """True=已落地，False=确定是其他 HEAD，None=无法确认，禁止盲目重试。"""
         ...
 
     async def commit_parent(self, repo: str, sha: str) -> str | None:

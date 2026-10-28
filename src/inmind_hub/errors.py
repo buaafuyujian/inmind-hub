@@ -248,6 +248,15 @@ class PublishTimeout(RepositoryError):
     code = 'INMIND_EXPORT_TIMEOUT'
     message = '请求超时，发布结果未知'
 
+    def __init__(self, *args, candidate_commit: str | None = None, **kwargs):
+        self.candidate_commit = candidate_commit
+        super().__init__(*args, **kwargs)
+
+    def to_dict(self) -> dict[str, object]:
+        data = super().to_dict()
+        data['candidate_commit'] = self.candidate_commit
+        return data
+
 
 class PublishResultUnknown(RepositoryError):
     """提交结果不确定：可能已成功，调用方凭 candidate_commit 核对。"""
