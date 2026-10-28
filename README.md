@@ -130,6 +130,7 @@ print(handle.snapshot())  # 不可变快照，适合 UI 轮询
 | [docs/07-open-questions.md](docs/07-open-questions.md) | 开放问题确认状态 |
 | [docs/08-gitless-upload.md](docs/08-gitless-upload.md) | 无 git 二进制上传方案评估（dulwich vs ChangeFiles API） |
 | [docs/09-commit-plan.md](docs/09-commit-plan.md) | 提交计划（C01-C20），当前进度以该文档为准 |
+| [docs/10-release-checks.md](docs/10-release-checks.md) | CI、覆盖率、构建安装检查与手动 e2e 发布门禁 |
 
 版本变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 

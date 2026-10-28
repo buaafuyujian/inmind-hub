@@ -1,0 +1,38 @@
+name: E2E
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: inmind-hub-e2e
+  cancel-in-progress: false
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    env:
+      INMIND_HUB_BASE_URL: ${{ secrets.INMIND_HUB_BASE_URL }}
+      INMIND_HUB_TOKEN: ${{ secrets.INMIND_HUB_TOKEN }}
+      INMIND_HUB_E2E_REPO: ${{ vars.INMIND_HUB_E2E_REPO || 'fyjuser/fyj-test' }}
+      INMIND_HUB_E2E_LFS_REPO: ${{ vars.INMIND_HUB_E2E_LFS_REPO || 'fyjuser/fyj-test-label-lfs' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 检查 e2e 环境变量
+        shell: bash
+        run: |
+          for name in INMIND_HUB_BASE_URL INMIND_HUB_TOKEN INMIND_HUB_E2E_REPO INMIND_HUB_E2E_LFS_REPO; do
+            if [[ -z "${!name}" ]]; then
+              echo "缺少必需环境变量：$name"
+              exit 1
+            fi
+          done
+      - run: pip install -e ".[dev]"
+      - run: pytest -m e2e tests/e2e

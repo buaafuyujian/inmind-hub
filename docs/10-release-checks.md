@@ -1,0 +1,54 @@
+# 发布质量检查
+
+## 普通 CI
+
+每次推送到 `main` 和 Pull Request 会执行：
+
+- Ruff 格式检查、lint 和 mypy。
+- Ubuntu / Windows 与 Python 3.10 / 3.12 矩阵中的非 e2e 测试。
+- Ubuntu + Python 3.12 生成终端覆盖率明细和 `coverage.xml`，并上传覆盖率产物。
+- 覆盖率门槛为 **90%**；当前相同统计口径（排除 e2e）的基线约为 **96%**，未启用分支覆盖率。
+
+## 构建与安装检查
+
+独立 `package` 任务在 Ubuntu + Python 3.12 中执行：
+
+```bash
+python -m pip install build twine
+python -m build
+python -m twine check dist/*
+```
+
+随后在 `$RUNNER_TEMP/wheel-smoke` 新建虚拟环境安装 wheel，从仓库外目录以 `python -I` 导入包及主要公开入口，并确认导入路径位于 `site-packages`。该检查不使用 editable 环境，也不使用 `--no-deps`。
+
+这些步骤只验证构建产物，**不会自动上传 PyPI，也不会自动创建发布**。
+
+## 手动真实 Gitea e2e
+
+真实 e2e 只能通过 GitHub Actions 的 **E2E** 工作流手动触发，普通 Pull Request 和推送不会运行。
+
+前置条件：
+
+1. 在受保护的 `release` Environment 中配置审批，并准备以下值：
+   - Secrets：`INMIND_HUB_BASE_URL`、`INMIND_HUB_TOKEN`。
+   - Variables：`INMIND_HUB_E2E_REPO`、`INMIND_HUB_E2E_LFS_REPO`；缺省分别为 `fyjuser/fyj-test` 和 `fyjuser/fyj-test-label-lfs`。
+2. 使用专用测试账号和两个专用测试仓库，令牌仅授予必要权限；禁止使用生产仓库或向 `main` 写入。
+3. 测试会写入随机分支 `committer-e2e/{uuid8}`、`upload-e2e/{uuid8}`。
+4. `test_committer_e2e.py` 会访问 `spike/protected` 验证保护分支拒绝写入，运行前必须确认该分支在服务端确实受保护。
+5. 删除分支不会删除 LFS 对象，反复运行后需要按测试仓库策略清理遗留对象。
+6. 不打印令牌、认证头或完整敏感响应；工作流会先检查环境变量是否存在，但不输出其值。
+
+手动运行时执行：
+
+```bash
+pytest -m e2e tests/e2e
+```
+
+工作流使用固定并发组且不取消正在运行的任务，单次任务超时为 30 分钟。
+
+## 发布前确认
+
+- 普通 CI、构建与 wheel 隔离导入全部通过。
+- 需要真实服务验证时，手动 e2e 已审批并通过。
+- 已更新 `pyproject.toml` 中的版本号和 `CHANGELOG.md`。
+- 发布上传仍需单独人工执行，本仓库工作流不会自动发布。
