@@ -38,6 +38,7 @@ fail-fast（取消在途、未开始不再下载、抛序号最小的失败）�
 - 同一 LFS oid 只下载一次；并发 waiter 复用 owner 产物，失败不缓存可重试。
 - Token 不进入返回值、异常信息或文件名；网络异常不外抛原始请求/响应。
 """
+
 from .core import DownloadedFile, Downloader
 
 __all__ = ['DownloadedFile', 'Downloader']

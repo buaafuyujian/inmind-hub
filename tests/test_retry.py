@@ -109,8 +109,7 @@ class TestWithRetry:
                 raise make_error(503)
             return 'ok'
 
-        result = await with_retry(flaky, max_retries=5, base=0.5, cap=8.0, sleep=clock.sleep,
-                                   random_fn=lambda: 0.0)
+        result = await with_retry(flaky, max_retries=5, base=0.5, cap=8.0, sleep=clock.sleep, random_fn=lambda: 0.0)
         assert result == 'ok'
         assert calls['n'] == 4
         assert clock.delays == [0.5, 1.0, 2.0]
@@ -127,8 +126,7 @@ class TestWithRetry:
         clock = FakeClock()
         err = make_error(503, path='dir/a.bin')
         with pytest.raises(InmindHubRetryExhausted) as info:
-            await with_retry(_raise(err), max_retries=2, base=0.5, cap=8.0, sleep=clock.sleep,
-                             random_fn=lambda: 0.0)
+            await with_retry(_raise(err), max_retries=2, base=0.5, cap=8.0, sleep=clock.sleep, random_fn=lambda: 0.0)
         exc = info.value
         assert exc.cause is err
         assert exc.original_code == err.code

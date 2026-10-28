@@ -51,9 +51,7 @@ class LfsBatchRequester:
         self._lfs_ua = lfs_user_agent
         self._branch = branch
 
-    async def request_upload_actions(
-        self, group: list[UploadArtifact]
-    ) -> list[tuple[UploadArtifact, LfsActionMap]]:
+    async def request_upload_actions(self, group: list[UploadArtifact]) -> list[tuple[UploadArtifact, LfsActionMap]]:
         """申请一批对象的上传 action；返回 [(artifact, actions)]，响应全字段校验。"""
         body = {
             'operation': 'upload',
@@ -97,9 +95,7 @@ class LfsBatchRequester:
         return {'Authorization': f'token {self._token}'} if self._token else {}
 
 
-def _parse_batch(
-    payload: object, expected: dict[str, UploadArtifact]
-) -> list[tuple[UploadArtifact, LfsActionMap]]:
+def _parse_batch(payload: object, expected: dict[str, UploadArtifact]) -> list[tuple[UploadArtifact, LfsActionMap]]:
     """逐对象核对 Batch 响应；任何不一致都整批拒绝（LS test_invalid_batch_prevents_put）。
 
     单个字段都不信任、必校验类型再取值；服务端在对象上返回 error 时

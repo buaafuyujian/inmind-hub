@@ -29,6 +29,7 @@ pointer 文本而不是实体，pointer 只有 100+ 字节，这一跳成本很�
 - 既有单文件契约测试依赖 ``_client``/``_stream``/``_lfs_action`` 的委托
   形式，新增 client 参数仅服务并发路径，默认行为不变。
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -102,9 +103,7 @@ class Downloader:
         self._lfs_ua = config.lfs_user_agent or DEFAULT_LFS_USER_AGENT
         self._chunk_size = config.chunk_size or DEFAULT_CHUNK_SIZE
         # C18 重定向行为配置化：显式 False 必须用 is not None 判定（or 会把 False 吞成 True）
-        self._follow_lfs_redirects = (
-            True if config.lfs_follow_redirects is None else config.lfs_follow_redirects
-        )
+        self._follow_lfs_redirects = True if config.lfs_follow_redirects is None else config.lfs_follow_redirects
         self._max_redirect_hops = config.max_redirect_hops or MAX_REDIRECT_HOPS
         self._max_workers = max(1, config.max_workers or DEFAULT_MAX_WORKERS)
         # 重试策略快照（None 字段回落 retry 模块默认）；上传器 C15 复用同一策略
@@ -371,4 +370,3 @@ class Downloader:
         pending.result = (destination, pointer['size'])
         pending.event.set()
         return destination
-

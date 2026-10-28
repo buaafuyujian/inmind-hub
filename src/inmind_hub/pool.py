@@ -13,6 +13,7 @@
 
 生命周期：池随传输批次创建、随批次结束（含异常路径）关闭。
 """
+
 from __future__ import annotations
 
 import asyncio

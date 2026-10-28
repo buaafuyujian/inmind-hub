@@ -44,13 +44,11 @@ def branch_row(name, sha=SHA):
 
 
 async def test_list_branches_single_page(httpserver):
-    httpserver.expect_request(
-        f'{API}/branches', query_string={'page': '1', 'limit': '50'}
-    ).respond_with_json([branch_row('main'), branch_row('dev', SHA256)])
+    httpserver.expect_request(f'{API}/branches', query_string={'page': '1', 'limit': '50'}).respond_with_json(
+        [branch_row('main'), branch_row('dev', SHA256)]
+    )
     # 短页不代表结束（服务端可能截断 limit），必须以空页终止分页。
-    httpserver.expect_request(
-        f'{API}/branches', query_string={'page': '2', 'limit': '50'}
-    ).respond_with_json([])
+    httpserver.expect_request(f'{API}/branches', query_string={'page': '2', 'limit': '50'}).respond_with_json([])
     async with GiteaProvider(make_config(httpserver)) as provider:
         assert await provider.list_branches(REPO) == [
             BranchInfo(name='main', commit=SHA),
@@ -61,15 +59,9 @@ async def test_list_branches_single_page(httpserver):
 async def test_list_branches_paginates_until_empty_page(httpserver):
     page1 = [branch_row(f'b{i:02d}') for i in range(50)]
     page2 = [branch_row('tail-1'), branch_row('tail-2')]
-    httpserver.expect_request(
-        f'{API}/branches', query_string={'page': '1', 'limit': '50'}
-    ).respond_with_json(page1)
-    httpserver.expect_request(
-        f'{API}/branches', query_string={'page': '2', 'limit': '50'}
-    ).respond_with_json(page2)
-    httpserver.expect_request(
-        f'{API}/branches', query_string={'page': '3', 'limit': '50'}
-    ).respond_with_json([])
+    httpserver.expect_request(f'{API}/branches', query_string={'page': '1', 'limit': '50'}).respond_with_json(page1)
+    httpserver.expect_request(f'{API}/branches', query_string={'page': '2', 'limit': '50'}).respond_with_json(page2)
+    httpserver.expect_request(f'{API}/branches', query_string={'page': '3', 'limit': '50'}).respond_with_json([])
     async with GiteaProvider(make_config(httpserver)) as provider:
         branches = await provider.list_branches(REPO)
     assert len(branches) == 52
@@ -78,12 +70,12 @@ async def test_list_branches_paginates_until_empty_page(httpserver):
 
 async def test_list_branches_duplicate_name_rejected(httpserver):
     # 上游忽略 page 参数时，翻页会重复返回同一批分支；必须及时终止而不是无限翻页。
-    httpserver.expect_request(
-        f'{API}/branches', query_string={'page': '1', 'limit': '50'}
-    ).respond_with_json([branch_row('main')])
-    httpserver.expect_request(
-        f'{API}/branches', query_string={'page': '2', 'limit': '50'}
-    ).respond_with_json([branch_row('main')])
+    httpserver.expect_request(f'{API}/branches', query_string={'page': '1', 'limit': '50'}).respond_with_json(
+        [branch_row('main')]
+    )
+    httpserver.expect_request(f'{API}/branches', query_string={'page': '2', 'limit': '50'}).respond_with_json(
+        [branch_row('main')]
+    )
     async with GiteaProvider(make_config(httpserver)) as provider:
         with pytest.raises(GiteaInvalidResponse):
             await provider.list_branches(REPO)
@@ -105,9 +97,7 @@ async def test_list_branches_bad_row_rejected(httpserver):
 
 
 async def test_list_branches_short_sha_rejected(httpserver):
-    httpserver.expect_request(f'{API}/branches').respond_with_json(
-        [branch_row('main', sha='abc123')]
-    )
+    httpserver.expect_request(f'{API}/branches').respond_with_json([branch_row('main', sha='abc123')])
     async with GiteaProvider(make_config(httpserver)) as provider:
         with pytest.raises(GiteaInvalidResponse):
             await provider.list_branches(REPO)
@@ -119,9 +109,7 @@ async def test_list_branches_short_sha_rejected(httpserver):
 
 
 async def test_list_files_root_empty_path(httpserver):
-    httpserver.expect_request(
-        f'{API}/contents', query_string={'ref': SHA}
-    ).respond_with_json(
+    httpserver.expect_request(f'{API}/contents', query_string={'ref': SHA}).respond_with_json(
         [
             {'name': 'images', 'path': 'images', 'type': 'dir'},
             {'name': 'a.txt', 'path': 'a.txt', 'type': 'file', 'size': 3},
@@ -158,9 +146,7 @@ async def test_list_files_subdirectory_quoted(httpserver):
         entries = await provider.list_files(REPO, SHA, subdir)
     # 请求路径解码后必须等于子目录（目录层级保留 /）。
     assert seen['path'] == f'{API}/contents/{subdir}'
-    assert entries == [
-        FileEntry(name='样 本#1.png', path=f'{subdir}/样 本#1.png', is_directory=False, size=7)
-    ]
+    assert entries == [FileEntry(name='样 本#1.png', path=f'{subdir}/样 本#1.png', is_directory=False, size=7)]
 
 
 async def test_list_files_skips_symlink_and_submodule(httpserver):

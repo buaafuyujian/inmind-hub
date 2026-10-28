@@ -37,8 +37,15 @@ class InmindHubError(Exception):
     retry_after: float | None = None
 
     # 注意：首个位置参数是展示文案 message（与全部调用点一致），code 只能关键字传入。
-    def __init__(self, message: str | None = None, code: str | None = None, *, path: str | None = None,
-                 status_code: int | None = None, retryable: bool | None = None):
+    def __init__(
+        self,
+        message: str | None = None,
+        code: str | None = None,
+        *,
+        path: str | None = None,
+        status_code: int | None = None,
+        retryable: bool | None = None,
+    ):
         if code is not None:
             self.code = code
         if message is not None:
@@ -266,8 +273,14 @@ class InmindHubRetryExhausted(InmindHubError):
     code = 'INMIND_HUB_RETRY_EXHAUSTED'
     message = '传输重试次数已耗尽，请稍后重试'
 
-    def __init__(self, *args, original_code: str | None = None, attempts: int | None = None,
-                 cause: InmindHubError | None = None, **kwargs):
+    def __init__(
+        self,
+        *args,
+        original_code: str | None = None,
+        attempts: int | None = None,
+        cause: InmindHubError | None = None,
+        **kwargs,
+    ):
         if cause is not None:
             original_code = original_code or getattr(cause, 'code', None)
             if 'path' not in kwargs or kwargs['path'] is None:
@@ -284,4 +297,3 @@ class InmindHubRetryExhausted(InmindHubError):
         data['original_code'] = self.original_code
         data['attempts'] = self.attempts
         return data
-

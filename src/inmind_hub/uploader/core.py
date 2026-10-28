@@ -191,9 +191,7 @@ class LfsUploader:
                     uploaded += 1
         return UploadResult(uploaded=uploaded, skipped=skipped, bytes_sent=bytes_sent)
 
-    async def _run_group(
-        self, pairs: list[tuple[UploadArtifact, LfsActionMap]]
-    ) -> list[tuple[int, bool]]:
+    async def _run_group(self, pairs: list[tuple[UploadArtifact, LfsActionMap]]) -> list[tuple[int, bool]]:
         """组内并发传输一批对象；池大小取 min(max_workers, 对象数)。
 
         失败 fail-fast：取消未开始/在途任务，多个任务几乎同时失败时
@@ -203,8 +201,7 @@ class LfsUploader:
         results: list[tuple[int, bool] | None] = [None] * len(pairs)
         try:
             tasks = [
-                asyncio.ensure_future(self._run_pair(index, pair, pool, results))
-                for index, pair in enumerate(pairs)
+                asyncio.ensure_future(self._run_pair(index, pair, pool, results)) for index, pair in enumerate(pairs)
             ]
             try:
                 _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
@@ -261,9 +258,7 @@ class LfsUploader:
 
     # ---- 委托：Batch 申请与单对象传输（保留方法以与下载侧结构对齐）----
 
-    async def _request_batch(
-        self, group: list[UploadArtifact]
-    ) -> list[tuple[UploadArtifact, LfsActionMap]]:
+    async def _request_batch(self, group: list[UploadArtifact]) -> list[tuple[UploadArtifact, LfsActionMap]]:
         """委托 batch.LfsBatchRequester；保留方法以与下载侧结构对齐。"""
         return await self._batch.request_upload_actions(group)
 

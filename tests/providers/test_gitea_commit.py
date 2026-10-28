@@ -36,25 +36,30 @@ def _rest_api(server) -> GiteaCommitBackend:
 def test_rest_snapshot_full(threaded_server):
     server = threaded_server
     server.expect_request('/api/v1/repos/fyjuser/fyj-test').respond_with_json(
-        {'default_branch': 'main', 'empty': False})
+        {'default_branch': 'main', 'empty': False}
+    )
     server.expect_request('/api/v1/repos/fyjuser/fyj-test/branches/main').respond_with_json(
-        {'commit': {'id': MAIN_HEAD}})
+        {'commit': {'id': MAIN_HEAD}}
+    )
     server.expect_request('/api/v1/repos/fyjuser/fyj-test/branches/dataset-v1').respond_with_json(
-        {'commit': {'id': OLD_HEAD}})
+        {'commit': {'id': OLD_HEAD}}
+    )
 
     snapshot = _rest_api(server).snapshot('fyjuser/fyj-test', 'dataset-v1')
-    assert snapshot == RepoSnapshot(default_branch='main', base_commit=MAIN_HEAD,
-                                    target_exists=True, target_head=OLD_HEAD)
+    assert snapshot == RepoSnapshot(
+        default_branch='main', base_commit=MAIN_HEAD, target_exists=True, target_head=OLD_HEAD
+    )
 
 
 def test_rest_snapshot_new_branch(threaded_server):
     server = threaded_server
     server.expect_request('/api/v1/repos/fyjuser/fyj-test').respond_with_json(
-        {'default_branch': 'main', 'empty': False})
+        {'default_branch': 'main', 'empty': False}
+    )
     server.expect_request('/api/v1/repos/fyjuser/fyj-test/branches/main').respond_with_json(
-        {'commit': {'id': MAIN_HEAD}})
-    server.expect_request('/api/v1/repos/fyjuser/fyj-test/branches/dataset-v1').respond_with_json(
-        {}, status=404)
+        {'commit': {'id': MAIN_HEAD}}
+    )
+    server.expect_request('/api/v1/repos/fyjuser/fyj-test/branches/dataset-v1').respond_with_json({}, status=404)
 
     snapshot = _rest_api(server).snapshot('fyjuser/fyj-test', 'dataset-v1')
     assert snapshot.target_exists is False
@@ -63,8 +68,7 @@ def test_rest_snapshot_new_branch(threaded_server):
 
 def test_rest_snapshot_empty_repo(threaded_server):
     server = threaded_server
-    server.expect_request('/api/v1/repos/fyjuser/fyj-test').respond_with_json(
-        {'default_branch': 'main', 'empty': True})
+    server.expect_request('/api/v1/repos/fyjuser/fyj-test').respond_with_json({'default_branch': 'main', 'empty': True})
     with pytest.raises(GiteaDefaultBranchUnavailable):
         _rest_api(server).snapshot('fyjuser/fyj-test', 'dataset-v1')
 
@@ -99,9 +103,11 @@ def test_rest_snapshot_invalid_json(threaded_server):
 def test_rest_snapshot_bad_commit_shape(threaded_server):
     server = threaded_server
     server.expect_request('/api/v1/repos/fyjuser/fyj-test').respond_with_json(
-        {'default_branch': 'main', 'empty': False})
+        {'default_branch': 'main', 'empty': False}
+    )
     server.expect_request('/api/v1/repos/fyjuser/fyj-test/branches/main').respond_with_json(
-        {'commit': {'id': 'not-a-sha'}})
+        {'commit': {'id': 'not-a-sha'}}
+    )
     with pytest.raises(GiteaInvalidResponse):
         _rest_api(server).snapshot('fyjuser/fyj-test', 'dataset-v1')
 
@@ -126,9 +132,7 @@ async def test_probe_head_and_parent(threaded_server):
 async def test_probe_non_200_returns_safe_default(threaded_server, status):
     """所有非 200 响应均按未落地、无父处理，不抛 REST 异常。"""
     server = threaded_server
-    server.expect_request('/api/v1/repos/fyjuser/fyj-test/branches/dataset-v1').respond_with_json(
-        {}, status=status
-    )
+    server.expect_request('/api/v1/repos/fyjuser/fyj-test/branches/dataset-v1').respond_with_json({}, status=status)
     server.expect_request(f'/api/v1/repos/fyjuser/fyj-test/git/commits/{CANDIDATE}').respond_with_json(
         {}, status=status
     )

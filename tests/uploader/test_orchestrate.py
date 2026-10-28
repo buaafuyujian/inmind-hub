@@ -180,9 +180,7 @@ async def test_default_dulwich_committer_defers_non_lfs_reads(httpserver, tmp_pa
 async def test_result_unknown_but_landed_returns_without_second_commit(httpserver, tmp_path):
     """应答丢失但 candidate 已落地：按服务端事实返回，绝不重复提交。"""
     local = write(tmp_path, 'note.txt', b'hello\n')
-    committer = FakeCommitter(
-        [InmindExportResultUnknown('push ack lost', candidate_commit=CANDIDATE)]
-    )
+    committer = FakeCommitter([InmindExportResultUnknown('push ack lost', candidate_commit=CANDIDATE)])
     probe = FakeProbe(landed=True, parent=BASE)
     outcome = await run_upload(
         make_config(httpserver.url_for('/')),
@@ -200,11 +198,13 @@ async def test_result_unknown_but_landed_returns_without_second_commit(httpserve
 async def test_result_unknown_not_landed_retries_until_success(httpserver, tmp_path):
     """未落地：烧预算重试，下一次成功即返回。"""
     local = write(tmp_path, 'note.txt', b'hello\n')
-    committer = FakeCommitter([
-        InmindExportResultUnknown('ack lost 1', candidate_commit='1' * 40),
-        InmindExportResultUnknown('ack lost 2', candidate_commit='2' * 40),
-        CommitOutcome(commit_sha='3' * 40, base_commit=BASE, created=True),
-    ])
+    committer = FakeCommitter(
+        [
+            InmindExportResultUnknown('ack lost 1', candidate_commit='1' * 40),
+            InmindExportResultUnknown('ack lost 2', candidate_commit='2' * 40),
+            CommitOutcome(commit_sha='3' * 40, base_commit=BASE, created=True),
+        ]
+    )
     outcome = await run_upload(
         make_config(httpserver.url_for('/')),
         {'note.txt': local},
@@ -219,11 +219,13 @@ async def test_result_unknown_all_attempts_exhausted(httpserver, tmp_path):
     """3 次均结果未知且均未落地：抛最后一次异常。"""
     local = write(tmp_path, 'note.txt', b'hello\n')
     last = InmindExportResultUnknown('ack lost 3', candidate_commit='9' * 40)
-    committer = FakeCommitter([
-        InmindExportResultUnknown('ack lost 1', candidate_commit='1' * 40),
-        InmindExportResultUnknown('ack lost 2', candidate_commit='2' * 40),
-        last,
-    ])
+    committer = FakeCommitter(
+        [
+            InmindExportResultUnknown('ack lost 1', candidate_commit='1' * 40),
+            InmindExportResultUnknown('ack lost 2', candidate_commit='2' * 40),
+            last,
+        ]
+    )
     with pytest.raises(InmindExportResultUnknown) as info:
         await run_upload(
             make_config(httpserver.url_for('/')),
@@ -238,10 +240,12 @@ async def test_result_unknown_all_attempts_exhausted(httpserver, tmp_path):
 async def test_base_branch_changed_retries(httpserver, tmp_path):
     """乐观锁发现快照过期：良性竞争，同一预算内直接重试。"""
     local = write(tmp_path, 'note.txt', b'hello\n')
-    committer = FakeCommitter([
-        GiteaBaseBranchChanged('base moved'),
-        CommitOutcome(commit_sha=CANDIDATE, base_commit=BASE, created=False),
-    ])
+    committer = FakeCommitter(
+        [
+            GiteaBaseBranchChanged('base moved'),
+            CommitOutcome(commit_sha=CANDIDATE, base_commit=BASE, created=False),
+        ]
+    )
     outcome = await run_upload(
         make_config(httpserver.url_for('/')),
         {'note.txt': local},
@@ -339,7 +343,7 @@ def serve_lfs(httpserver, object_server, *, skip_oids: set[str] | None = None) -
         for obj in request.json.get('objects', []):
             row = {'oid': obj['oid'], 'size': obj['size']}
             if not (skip_oids and obj['oid'] in skip_oids):
-                row['actions'] = {'upload': {'href': object_server.url_for(f"/obj/{obj['oid']}")}}
+                row['actions'] = {'upload': {'href': object_server.url_for(f'/obj/{obj["oid"]}')}}
             objects.append(row)
         return Response(
             response=json.dumps({'objects': objects}),
@@ -360,14 +364,17 @@ def serve_lfs(httpserver, object_server, *, skip_oids: set[str] | None = None) -
 async def test_tree_building_pointer_raw_zero_and_threshold(httpserver, object_server, tmp_path):
     """建树四条规则一次覆盖：pattern LFS 写 pointer、普通文件读原文、
     零字节即空文件（即使命中 pattern 也不传实体）、小文件超过低阈值被强制 LFS。"""
-    png = write(tmp_path, 'img/a.png', b'PNG-DATA')            # 命中内置 pattern → LFS
-    note = write(tmp_path, 'doc/note.txt', b'plain')           # 普通文件（5B < 阈值 12）→ 原文
-    zero = write(tmp_path, 'img/zero.png', b'')                # 零字节 → 空文件、无实体
-    big = write(tmp_path, 'raw/big.dat', b'0123456789' * 2)    # 20B >= 阈值 12 → 强制 LFS
-    meta = write(tmp_path, 'raw/f[1].dat', b'META' * 5)        # 20B 同上，文件名含 glob 元字符
+    png = write(tmp_path, 'img/a.png', b'PNG-DATA')  # 命中内置 pattern → LFS
+    note = write(tmp_path, 'doc/note.txt', b'plain')  # 普通文件（5B < 阈值 12）→ 原文
+    zero = write(tmp_path, 'img/zero.png', b'')  # 零字节 → 空文件、无实体
+    big = write(tmp_path, 'raw/big.dat', b'0123456789' * 2)  # 20B >= 阈值 12 → 强制 LFS
+    meta = write(tmp_path, 'raw/f[1].dat', b'META' * 5)  # 20B 同上，文件名含 glob 元字符
     files = {
-        'img/a.png': png, 'doc/note.txt': note, 'img/zero.png': zero,
-        'raw/big.dat': big, 'raw/f[1].dat': meta,
+        'img/a.png': png,
+        'doc/note.txt': note,
+        'img/zero.png': zero,
+        'raw/big.dat': big,
+        'raw/f[1].dat': meta,
     }
     counter = serve_lfs(httpserver, object_server)
 

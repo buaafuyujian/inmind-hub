@@ -91,9 +91,13 @@ def _make_timeout(config: HubConfig) -> httpx.Timeout:
     )
 
 
-def create_async_client(config: HubConfig, *, user_agent: str | None = None,
-                        filters: Iterable[HttpFilter] = (),
-                        middlewares: Iterable[AsyncHttpMiddleware] = ()) -> httpx.AsyncClient:
+def create_async_client(
+    config: HubConfig,
+    *,
+    user_agent: str | None = None,
+    filters: Iterable[HttpFilter] = (),
+    middlewares: Iterable[AsyncHttpMiddleware] = (),
+) -> httpx.AsyncClient:
     """按 HubConfig 创建 AsyncClient。
 
     config 需先经 resolve()（connect_timeout / read_timeout 为 None 时抛错）。
@@ -120,9 +124,13 @@ def create_async_client(config: HubConfig, *, user_agent: str | None = None,
     )
 
 
-def create_sync_client(config: HubConfig, *, user_agent: str | None = None,
-                       filters: Iterable[HttpFilter] = (),
-                       middlewares: Iterable[SyncHttpMiddleware] = ()) -> httpx.Client:
+def create_sync_client(
+    config: HubConfig,
+    *,
+    user_agent: str | None = None,
+    filters: Iterable[HttpFilter] = (),
+    middlewares: Iterable[SyncHttpMiddleware] = (),
+) -> httpx.Client:
     """按 HubConfig 创建同步 Client（与 create_async_client 同一组约定）。
 
     供同步组件使用（提交器的 REST 快照等）；调用方负责用 with 或 close() 关闭。

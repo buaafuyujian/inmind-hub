@@ -36,9 +36,9 @@ from typing import Protocol
 class GitattributesPolicy(Enum):
     """根 .gitattributes 的生成策略（调用方显式选择，无隐式魔法）。"""
 
-    AUTO = 'auto'      # 按 HubConfig 的内置 LFS pattern 模板生成
+    AUTO = 'auto'  # 按 HubConfig 的内置 LFS pattern 模板生成
     CUSTOM = 'custom'  # 使用 CommitRequest.gitattributes_content
-    NONE = 'none'      # 不注入；files 自带 .gitattributes 则原样保留
+    NONE = 'none'  # 不注入；files 自带 .gitattributes 则原样保留
 
 
 @dataclass(frozen=True)
@@ -82,7 +82,7 @@ class CommitRequest:
     author_email: str
     policy: GitattributesPolicy = GitattributesPolicy.AUTO
     gitattributes_content: bytes | None = None  # 仅 policy=CUSTOM 时读取
-    extra_lfs_patterns: tuple[str, ...] = ()    # 仅 policy=AUTO 时追加渲染
+    extra_lfs_patterns: tuple[str, ...] = ()  # 仅 policy=AUTO 时追加渲染
 
 
 @dataclass(frozen=True)
@@ -103,9 +103,9 @@ class CommitOutcome:
 class RepoSnapshot:
     """推送前从服务端读取的仓库状态快照（推送 CAS 校验的基准）。"""
 
-    default_branch: str      # 仓库默认分支名
-    base_commit: str         # 默认分支头 SHA（新提交的父提交）
-    target_exists: bool      # 目标分支是否已存在
+    default_branch: str  # 仓库默认分支名
+    base_commit: str  # 默认分支头 SHA（新提交的父提交）
+    target_exists: bool  # 目标分支是否已存在
     target_head: str | None  # 目标分支头 SHA（不存在时为 None）
 
 

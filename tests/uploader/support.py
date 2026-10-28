@@ -29,20 +29,18 @@ def make_artifact(tmp_path, name='a.png', content=DATA, lfs=True) -> UploadArtif
     )
 
 
-def make_uploader(httpserver, *, token=TOKEN, progress=None, read_timeout=None, max_retries=None,
-                  backoff_base=None, backoff_cap=None):
-    cfg = (
-        HubConfig(
-            base_url=httpserver.url_for('/'),
-            token=token,
-            chunk_size=7,
-            read_timeout=read_timeout,
-            max_retries=max_retries,
-            backoff_base=backoff_base,
-            backoff_cap=backoff_cap,
-        )
-        .resolve(env={})
-    )
+def make_uploader(
+    httpserver, *, token=TOKEN, progress=None, read_timeout=None, max_retries=None, backoff_base=None, backoff_cap=None
+):
+    cfg = HubConfig(
+        base_url=httpserver.url_for('/'),
+        token=token,
+        chunk_size=7,
+        read_timeout=read_timeout,
+        max_retries=max_retries,
+        backoff_base=backoff_base,
+        backoff_cap=backoff_cap,
+    ).resolve(env={})
     return LfsUploader(cfg, REPO, BRANCH, progress=progress)
 
 

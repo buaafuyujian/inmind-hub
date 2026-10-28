@@ -101,23 +101,18 @@ def _uploader_with_stub(httpserver, tmp_path, stub: _ScriptedClient, **retry_kwa
     串行路径的 PUT/verify 直接用 uploader._client，stub 才能生效；
     真实 HTTP 服务只承担 Batch 申请（LfsBatchRequester 持有原始客户端）。
     """
-    cfg = (
-        HubConfig(
-            base_url=httpserver.url_for('/'),
-            token='fake-gitea-secret',
-            chunk_size=7,
-            max_workers=1,
-            **retry_kwargs,
-        )
-        .resolve(env={})
-    )
+    cfg = HubConfig(
+        base_url=httpserver.url_for('/'),
+        token='fake-gitea-secret',
+        chunk_size=7,
+        max_workers=1,
+        **retry_kwargs,
+    ).resolve(env={})
     from inmind_hub.uploader import LfsUploader
 
     uploader = LfsUploader(cfg, REPO, 'out')
     uploader._client = stub  # type: ignore[assignment]
     return uploader
-
-
 
 
 @pytest.fixture
@@ -131,6 +126,7 @@ def object_server():
     server.clear()
     if server.is_running():
         server.stop()
+
 
 # ---------------------------------------------------------------------------
 # 网络异常与成功路径的资源清理
@@ -186,15 +182,18 @@ async def test_put_and_verify_success_close_responses_and_clear_cookies(tmp_path
     item = make_artifact(tmp_path)
     async with httpx.AsyncClient(transport=httpx.MockTransport(succeed)) as client:
         client.cookies.set('session', 'secret')
-        assert await put_entity(
-            client,
-            'https://objects.example/obj',
-            {},
-            local_path=item.local_path,
-            size=item.size,
-            path=item.path,
-            chunk_size=7,
-        ) == SIZE
+        assert (
+            await put_entity(
+                client,
+                'https://objects.example/obj',
+                {},
+                local_path=item.local_path,
+                size=item.size,
+                path=item.path,
+                chunk_size=7,
+            )
+            == SIZE
+        )
         assert len(client.cookies) == 0
 
         client.cookies.set('session', 'secret')
@@ -229,9 +228,7 @@ async def test_recovers_after_transient_500_on_put(httpserver, tmp_path, object_
 
     httpserver.expect_oneshot_request(re.compile(BATCH_URI)).respond_with_response(
         Response(
-            response=json.dumps(
-                {'objects': [upload_row(href=object_server.url_for('/obj'))]}
-            ).encode(),
+            response=json.dumps({'objects': [upload_row(href=object_server.url_for('/obj'))]}).encode(),
             content_type='application/json',
         )
     )
@@ -254,9 +251,7 @@ async def test_put_client_error_not_retried(httpserver, tmp_path, object_server)
 
     httpserver.expect_oneshot_request(re.compile(BATCH_URI)).respond_with_response(
         Response(
-            response=json.dumps(
-                {'objects': [upload_row(href=object_server.url_for('/obj'))]}
-            ).encode(),
+            response=json.dumps({'objects': [upload_row(href=object_server.url_for('/obj'))]}).encode(),
             content_type='application/json',
         )
     )
@@ -279,9 +274,7 @@ async def test_retry_exhaustion_raises_wrapped(httpserver, tmp_path, object_serv
 
     httpserver.expect_oneshot_request(re.compile(BATCH_URI)).respond_with_response(
         Response(
-            response=json.dumps(
-                {'objects': [upload_row(href=object_server.url_for('/obj'))]}
-            ).encode(),
+            response=json.dumps({'objects': [upload_row(href=object_server.url_for('/obj'))]}).encode(),
             content_type='application/json',
         )
     )
@@ -347,17 +340,17 @@ async def test_disconnect_retried_from_scratch(httpserver, tmp_path):
     """PUT 中途连接重置：默认 502 可重试，重发整个实体后成功。"""
     httpserver.expect_oneshot_request(re.compile(BATCH_URI)).respond_with_response(
         Response(
-            response=json.dumps(
-                {'objects': [upload_row(href='http://objects.example/obj')]}
-            ).encode(),
+            response=json.dumps({'objects': [upload_row(href='http://objects.example/obj')]}).encode(),
             content_type='application/json',
         )
     )
-    stub = _ScriptedClient([
-        httpx.ConnectError('connection reset'),
-        httpx.ConnectError('connection reset'),
-        _StubResponse(200),
-    ])
+    stub = _ScriptedClient(
+        [
+            httpx.ConnectError('connection reset'),
+            httpx.ConnectError('connection reset'),
+            _StubResponse(200),
+        ]
+    )
     async with _uploader_with_stub(httpserver, tmp_path, stub, **FAST_RETRY) as uploader:
         result = await uploader.upload([make_artifact(tmp_path)])
     assert result.uploaded == 1
@@ -370,16 +363,16 @@ async def test_timeout_retried(httpserver, tmp_path):
     """写超时映射 InmindExportTimeout（504，可重试），随后成功。"""
     httpserver.expect_oneshot_request(re.compile(BATCH_URI)).respond_with_response(
         Response(
-            response=json.dumps(
-                {'objects': [upload_row(href='http://objects.example/obj')]}
-            ).encode(),
+            response=json.dumps({'objects': [upload_row(href='http://objects.example/obj')]}).encode(),
             content_type='application/json',
         )
     )
-    stub = _ScriptedClient([
-        httpx.WriteTimeout('send timed out'),
-        _StubResponse(200),
-    ])
+    stub = _ScriptedClient(
+        [
+            httpx.WriteTimeout('send timed out'),
+            _StubResponse(200),
+        ]
+    )
     async with _uploader_with_stub(httpserver, tmp_path, stub, **FAST_RETRY) as uploader:
         result = await uploader.upload([make_artifact(tmp_path)])
     assert result.uploaded == 1
@@ -403,9 +396,7 @@ async def test_progress_not_inflated_by_retry(httpserver, tmp_path, object_serve
 
     httpserver.expect_oneshot_request(re.compile(BATCH_URI)).respond_with_response(
         Response(
-            response=json.dumps(
-                {'objects': [upload_row(href=object_server.url_for('/obj'))]}
-            ).encode(),
+            response=json.dumps({'objects': [upload_row(href=object_server.url_for('/obj'))]}).encode(),
             content_type='application/json',
         )
     )
@@ -434,9 +425,7 @@ async def test_progress_failed_once_after_exhaustion(httpserver, tmp_path, objec
     """重试耗尽：file_failed 恰好一次（非每次尝试一次）。"""
     httpserver.expect_oneshot_request(re.compile(BATCH_URI)).respond_with_response(
         Response(
-            response=json.dumps(
-                {'objects': [upload_row(href=object_server.url_for('/obj'))]}
-            ).encode(),
+            response=json.dumps({'objects': [upload_row(href=object_server.url_for('/obj'))]}).encode(),
             content_type='application/json',
         )
     )

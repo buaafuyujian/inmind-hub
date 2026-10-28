@@ -28,9 +28,7 @@ from ..paths import valid_branch_name as valid_branch_name
 HEADER_NAME_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 
 # S3：action 头不允许覆盖逐跳连接语义，也不能让服务端伪造 body 长度或换 UA。
-FORBIDDEN_ACTION_HEADERS = frozenset(
-    {'host', 'content-length', 'transfer-encoding', 'connection'}
-)
+FORBIDDEN_ACTION_HEADERS = frozenset({'host', 'content-length', 'transfer-encoding', 'connection'})
 
 
 @dataclass(frozen=True)
@@ -146,7 +144,5 @@ def decide_action(
     if token and origin(url) == base_origin and 'authorization' not in headers:
         # 同源且 action 未指定凭证：Gitea 自己的端点，回退 token 头。
         headers['authorization'] = f'token {token}'
-    headers['content-type'] = (
-        'application/vnd.git-lfs+json' if verify else 'application/octet-stream'
-    )
+    headers['content-type'] = 'application/vnd.git-lfs+json' if verify else 'application/octet-stream'
     return ActionPlan(url=url, headers=headers)

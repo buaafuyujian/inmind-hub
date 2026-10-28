@@ -94,8 +94,9 @@ class RedactedLoggingFilter:
         request = response.request
         start = request.extensions.get(_START_EXT)
         timing = '' if start is None else f' ({(time.monotonic() - start) * 1000:.1f} ms)'
-        self._log.debug('HTTP response: %s %s -> %d%s',
-                        request.method, redact_url(request.url), response.status_code, timing)
+        self._log.debug(
+            'HTTP response: %s %s -> %d%s', request.method, redact_url(request.url), response.status_code, timing
+        )
 
 
 class FilterChain:
@@ -142,8 +143,7 @@ class FilterChain:
         return {'request': [on_request], 'response': [on_response]}
 
 
-def build_filter_chain(http_log_enabled: bool,
-                       extra_filters: Iterable[HttpFilter] = ()) -> FilterChain:
+def build_filter_chain(http_log_enabled: bool, extra_filters: Iterable[HttpFilter] = ()) -> FilterChain:
     """组装最终链：内建系统 filter 在前，调用方 filter 在后。"""
     chain: list[HttpFilter] = []
     if http_log_enabled:

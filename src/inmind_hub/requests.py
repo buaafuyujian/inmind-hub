@@ -79,15 +79,23 @@ def coerce_download_request(
 ) -> DownloadRequest:
     """把 download 的两种调用形态归一化为 DownloadRequest。"""
     if isinstance(config, DownloadRequest):
-        _reject_extras('DownloadRequest', {
-            'repo': repo, 'commit': commit, 'directory': directory,
-            'files': files, 'progress': progress, 'provider': provider,
-        })
+        _reject_extras(
+            'DownloadRequest',
+            {
+                'repo': repo,
+                'commit': commit,
+                'directory': directory,
+                'files': files,
+                'progress': progress,
+                'provider': provider,
+            },
+        )
         return config
     _require('download', {'repo': repo, 'commit': commit, 'directory': directory})
     assert repo is not None and commit is not None and directory is not None  # _require 已保证
-    return DownloadRequest(config=config, repo=repo, commit=commit, directory=directory,
-                           files=files, progress=progress, provider=provider)
+    return DownloadRequest(
+        config=config, repo=repo, commit=commit, directory=directory, files=files, progress=progress, provider=provider
+    )
 
 
 def coerce_upload_request(
@@ -111,20 +119,51 @@ def coerce_upload_request(
     原默认值一致。
     """
     if isinstance(config, UploadRequest):
-        _reject_extras('UploadRequest', {
-            'repo': repo, 'branch': branch, 'message': message,
-            'author_name': author_name, 'author_email': author_email,
-            'files': files, 'policy': policy,
-            'gitattributes_content': gitattributes_content,
-            'committer': committer, 'progress': progress,
-        })
+        _reject_extras(
+            'UploadRequest',
+            {
+                'repo': repo,
+                'branch': branch,
+                'message': message,
+                'author_name': author_name,
+                'author_email': author_email,
+                'files': files,
+                'policy': policy,
+                'gitattributes_content': gitattributes_content,
+                'committer': committer,
+                'progress': progress,
+            },
+        )
         return config
-    _require('upload', {'repo': repo, 'branch': branch, 'message': message,
-                        'author_name': author_name, 'author_email': author_email, 'files': files})
-    assert (repo is not None and branch is not None and message is not None
-            and author_name is not None and author_email is not None and files is not None)  # _require 已保证
-    return UploadRequest(config=config, repo=repo, branch=branch, message=message,
-                         author_name=author_name, author_email=author_email, files=files,
-                         policy=policy if policy is not None else GitattributesPolicy.AUTO,
-                         gitattributes_content=gitattributes_content,
-                         committer=committer, progress=progress)
+    _require(
+        'upload',
+        {
+            'repo': repo,
+            'branch': branch,
+            'message': message,
+            'author_name': author_name,
+            'author_email': author_email,
+            'files': files,
+        },
+    )
+    assert (
+        repo is not None
+        and branch is not None
+        and message is not None
+        and author_name is not None
+        and author_email is not None
+        and files is not None
+    )  # _require 已保证
+    return UploadRequest(
+        config=config,
+        repo=repo,
+        branch=branch,
+        message=message,
+        author_name=author_name,
+        author_email=author_email,
+        files=files,
+        policy=policy if policy is not None else GitattributesPolicy.AUTO,
+        gitattributes_content=gitattributes_content,
+        committer=committer,
+        progress=progress,
+    )

@@ -81,8 +81,13 @@ class AsyncRedactedErrorLogger:
             return await call_next(request)
         except Exception as exc:
             elapsed = (time.monotonic() - start) * 1000
-            self._log.debug('HTTP error: %s %s -> %s (%.1f ms)',
-                            request.method, redact_url(request.url), type(exc).__name__, elapsed)
+            self._log.debug(
+                'HTTP error: %s %s -> %s (%.1f ms)',
+                request.method,
+                redact_url(request.url),
+                type(exc).__name__,
+                elapsed,
+            )
             raise
 
 
@@ -98,8 +103,13 @@ class SyncRedactedErrorLogger:
             return call_next(request)
         except Exception as exc:
             elapsed = (time.monotonic() - start) * 1000
-            self._log.debug('HTTP error: %s %s -> %s (%.1f ms)',
-                            request.method, redact_url(request.url), type(exc).__name__, elapsed)
+            self._log.debug(
+                'HTTP error: %s %s -> %s (%.1f ms)',
+                request.method,
+                redact_url(request.url),
+                type(exc).__name__,
+                elapsed,
+            )
             raise
 
 

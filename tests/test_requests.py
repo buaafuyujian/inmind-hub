@@ -108,8 +108,17 @@ def test_coerce_upload_from_positional(httpserver, tmp_path):
     files = {'note.txt': tmp_path / 'note.txt'}
 
     request = coerce_upload_request(
-        cfg, 'owner/repo', 'out', 'publish', AUTHOR[0], AUTHOR[1], files,
-        policy=None, gitattributes_content=None, committer=None, progress=None,
+        cfg,
+        'owner/repo',
+        'out',
+        'publish',
+        AUTHOR[0],
+        AUTHOR[1],
+        files,
+        policy=None,
+        gitattributes_content=None,
+        committer=None,
+        progress=None,
     )
 
     assert request.config is cfg
@@ -121,35 +130,74 @@ def test_coerce_upload_from_positional(httpserver, tmp_path):
 
 def test_coerce_upload_from_request_object_passthrough(httpserver, tmp_path):
     request = UploadRequest(
-        config=make_config(httpserver), repo='owner/repo', branch='out', message='publish',
-        author_name=AUTHOR[0], author_email=AUTHOR[1], files={'note.txt': tmp_path / 'note.txt'},
+        config=make_config(httpserver),
+        repo='owner/repo',
+        branch='out',
+        message='publish',
+        author_name=AUTHOR[0],
+        author_email=AUTHOR[1],
+        files={'note.txt': tmp_path / 'note.txt'},
     )
 
-    assert coerce_upload_request(
-        request, None, None, None, None, None, None,
-        policy=None, gitattributes_content=None, committer=None, progress=None,
-    ) is request
+    assert (
+        coerce_upload_request(
+            request,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            policy=None,
+            gitattributes_content=None,
+            committer=None,
+            progress=None,
+        )
+        is request
+    )
 
 
 def test_coerce_upload_request_object_rejects_extras(httpserver, tmp_path):
     request = UploadRequest(
-        config=make_config(httpserver), repo='owner/repo', branch='out', message='publish',
-        author_name=AUTHOR[0], author_email=AUTHOR[1], files={'note.txt': tmp_path / 'note.txt'},
+        config=make_config(httpserver),
+        repo='owner/repo',
+        branch='out',
+        message='publish',
+        author_name=AUTHOR[0],
+        author_email=AUTHOR[1],
+        files={'note.txt': tmp_path / 'note.txt'},
     )
 
     with pytest.raises(TypeError, match='不得再传其他参数.*policy'):
         coerce_upload_request(
-            request, None, None, None, None, None, None,
+            request,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
             policy=inmind_hub.GitattributesPolicy.AUTO,
-            gitattributes_content=None, committer=None, progress=None,
+            gitattributes_content=None,
+            committer=None,
+            progress=None,
         )
 
 
 def test_coerce_upload_requires_files(httpserver):
     with pytest.raises(TypeError, match='缺少必填参数: files'):
         coerce_upload_request(
-            make_config(httpserver), 'owner/repo', 'out', 'publish', AUTHOR[0], AUTHOR[1], None,
-            policy=None, gitattributes_content=None, committer=None, progress=None,
+            make_config(httpserver),
+            'owner/repo',
+            'out',
+            'publish',
+            AUTHOR[0],
+            AUTHOR[1],
+            None,
+            policy=None,
+            gitattributes_content=None,
+            committer=None,
+            progress=None,
         )
 
 
@@ -233,9 +281,7 @@ async def test_async_upload_with_request_object(httpserver, tmp_path):
 
 def test_facade_request_object_rejects_extras(httpserver, tmp_path):
     """门面层混传（请求对象 + 位置参数）与 coerce 行为一致：TypeError。"""
-    request = DownloadRequest(
-        config=make_config(httpserver), repo='owner/repo', commit=COMMIT, directory=tmp_path
-    )
+    request = DownloadRequest(config=make_config(httpserver), repo='owner/repo', commit=COMMIT, directory=tmp_path)
 
     with pytest.raises(TypeError, match='不得再传其他参数'):
         inmind_hub.download(request, 'owner/repo')

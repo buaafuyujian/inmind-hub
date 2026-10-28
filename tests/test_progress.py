@@ -228,19 +228,13 @@ async def test_downloader_emits_progress_events(httpserver, tmp_path):
 
     httpserver.expect_request(RAW_RE).respond_with_handler(raw_handler)
     httpserver.expect_request(BATCH_URI).respond_with_handler(batch_handler)
-    httpserver.expect_request('/objects/a').respond_with_handler(
-        lambda request: Response(response=DATA, status=200)
-    )
-    httpserver.expect_request('/objects/b').respond_with_handler(
-        lambda request: Response(response=DATA_B, status=200)
-    )
+    httpserver.expect_request('/objects/a').respond_with_handler(lambda request: Response(response=DATA, status=200))
+    httpserver.expect_request('/objects/b').respond_with_handler(lambda request: Response(response=DATA_B, status=200))
 
     async with make_downloader(httpserver, tmp_path) as downloader:
         events: list[ProgressEvent] = []
         downloader.progress.on_event(events.append)
-        results = await downloader.download(
-            [entry('a.txt', len(DATA)), entry('b.jpg', len(pointer_bytes(DATA_B)))]
-        )
+        results = await downloader.download([entry('a.txt', len(DATA)), entry('b.jpg', len(pointer_bytes(DATA_B)))])
 
         snap = downloader.progress.snapshot()
         assert snap.files_total == 2
@@ -272,9 +266,7 @@ async def test_downloader_duplicate_oid_skips_second_file(httpserver, tmp_path):
     httpserver.expect_oneshot_request(BATCH_URI).respond_with_response(
         json_response(batch_dict(DATA, href=httpserver.url_for('/objects/a'), authenticated=True))
     )
-    httpserver.expect_request('/objects/a').respond_with_handler(
-        lambda request: Response(response=DATA, status=200)
-    )
+    httpserver.expect_request('/objects/a').respond_with_handler(lambda request: Response(response=DATA, status=200))
 
     ptr_len = len(pointer_bytes(DATA))
     async with make_downloader(httpserver, tmp_path) as downloader:
@@ -290,16 +282,11 @@ async def test_downloader_duplicate_oid_skips_second_file(httpserver, tmp_path):
         assert snap.bytes_done == len(DATA)
         # y.bin 只经历了 pointer 探路（有 file_bytes），skip 后条目注销
         assert 'y.bin' not in {f.path for f in snap.files}
-        assert all(
-            not (e.path == 'y.bin' and e.kind == 'file_bytes' and e.bytes_done > ptr_len)
-            for e in events
-        )
+        assert all(not (e.path == 'y.bin' and e.kind == 'file_bytes' and e.bytes_done > ptr_len) for e in events)
 
 
 async def test_downloader_failure_marks_file_failed(httpserver, tmp_path):
-    httpserver.expect_request(RAW_RE).respond_with_response(
-        json_response({'message': 'boom'}, status=500)
-    )
+    httpserver.expect_request(RAW_RE).respond_with_response(json_response({'message': 'boom'}, status=500))
     async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         with pytest.raises(InmindHubRetryExhausted):
             await downloader.download([entry('a.txt', len(DATA))])
@@ -309,9 +296,7 @@ async def test_downloader_failure_marks_file_failed(httpserver, tmp_path):
 
 
 async def test_downloader_default_handle_is_private(httpserver, tmp_path):
-    httpserver.expect_request(RAW_RE).respond_with_handler(
-        lambda request: Response(response=DATA, status=200)
-    )
+    httpserver.expect_request(RAW_RE).respond_with_handler(lambda request: Response(response=DATA, status=200))
     async with make_downloader(httpserver, tmp_path) as first:
         async with make_downloader(httpserver, tmp_path) as second:
             assert first.progress is not second.progress
@@ -321,9 +306,7 @@ async def test_downloader_default_handle_is_private(httpserver, tmp_path):
 
 
 async def test_downloader_shared_handle_aggregates(httpserver, tmp_path):
-    httpserver.expect_request(RAW_RE).respond_with_handler(
-        lambda request: Response(response=DATA, status=200)
-    )
+    httpserver.expect_request(RAW_RE).respond_with_handler(lambda request: Response(response=DATA, status=200))
     shared = TransferHandle()
     async with make_downloader(httpserver, tmp_path, progress=shared) as first:
         async with make_downloader(httpserver, tmp_path, progress=shared) as second:

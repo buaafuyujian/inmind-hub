@@ -20,4 +20,3 @@ async def test_gitlab_provider_async_methods_are_stub() -> None:
         await provider.list_branches('fyjuser/fyj-test')
     with pytest.raises(NotImplementedError, match='尚未实现'):
         await provider.list_files('fyjuser/fyj-test', 'a' * 40)
-

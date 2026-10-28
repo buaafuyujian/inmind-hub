@@ -77,8 +77,9 @@ class FakeTransport:
     并记录产物 sha 列表。这样测试覆盖的是 commit() 真实代码路径。
     """
 
-    def __init__(self, result: SendPackResult | None = None, error: Exception | None = None,
-                 advertised: dict | None = None):
+    def __init__(
+        self, result: SendPackResult | None = None, error: Exception | None = None, advertised: dict | None = None
+    ):
         self.result = result
         self.error = error
         self.advertised = advertised
@@ -99,22 +100,20 @@ class FakeTransport:
 
 
 def _snapshot_new() -> RepoSnapshot:
-    return RepoSnapshot(default_branch='main', base_commit=MAIN_HEAD,
-                        target_exists=False, target_head=None)
+    return RepoSnapshot(default_branch='main', base_commit=MAIN_HEAD, target_exists=False, target_head=None)
 
 
 def _snapshot_existing() -> RepoSnapshot:
-    return RepoSnapshot(default_branch='main', base_commit=MAIN_HEAD,
-                        target_exists=True, target_head=OLD_HEAD)
+    return RepoSnapshot(default_branch='main', base_commit=MAIN_HEAD, target_exists=True, target_head=OLD_HEAD)
 
 
 def _config(base_url: str = 'http://gitea.local') -> HubConfig:
-    return HubConfig(base_url=base_url, token='tk',
-                      connect_timeout=1.0, read_timeout=1.0)
+    return HubConfig(base_url=base_url, token='tk', connect_timeout=1.0, read_timeout=1.0)
 
 
-def _committer(snapshot: RepoSnapshot, transport: FakeTransport,
-               base_url: str = 'http://gitea.local') -> DulwichCommitter:
+def _committer(
+    snapshot: RepoSnapshot, transport: FakeTransport, base_url: str = 'http://gitea.local'
+) -> DulwichCommitter:
     return DulwichCommitter(
         _config(base_url),
         api=FakeApi(snapshot),
@@ -249,8 +248,7 @@ def test_snapshot_requested_before_push():
     snapshot = _snapshot_new()
     api = FakeApi(snapshot)
     transport = FakeTransport(result=_ok_result())
-    committer = DulwichCommitter(_config(), api=api,
-                                 transport_factory=lambda repo: (transport, f'/{repo}'))
+    committer = DulwichCommitter(_config(), api=api, transport_factory=lambda repo: (transport, f'/{repo}'))
     committer.commit(_request())
     assert api.calls == [('fyjuser/fyj-test', 'dataset/v1')]
 
@@ -333,7 +331,7 @@ def test_build_commit_metadata_and_missing_parent():
     commit = store[commit_id]
 
     assert commit.tree == tree_id
-    assert commit.parents == [missing_parent]      # 缺父允许：服务端持有
+    assert commit.parents == [missing_parent]  # 缺父允许：服务端持有
     assert commit.author == b'Tester <t@example.com>'
     assert commit.committer == commit.author
     assert commit.message == b'msg'
@@ -345,11 +343,11 @@ def test_build_commit_metadata_and_missing_parent():
 
 def test_collect_local_objects_truncates_missing_parent():
     store = MemoryRepo().object_store
-    parent_id = build_commit(store, build_tree(store, (('p.txt', b'p', 0o100644),)),
-                             [], 'parent', b'T <t@e>')
+    parent_id = build_commit(store, build_tree(store, (('p.txt', b'p', 0o100644),)), [], 'parent', b'T <t@e>')
     missing = ('22' * 20).encode()  # 缺失父：40 字节 hex，对象本体服务端持有
-    child_id = build_commit(store, build_tree(store, (('c.txt', b'c', 0o100644),)),
-                            [parent_id, missing], 'child', b'T <t@e>')
+    child_id = build_commit(
+        store, build_tree(store, (('c.txt', b'c', 0o100644),)), [parent_id, missing], 'child', b'T <t@e>'
+    )
 
     objects = collect_local_objects(store, child_id)
     # 本地持有的：child、两个树、blob x2、parent（本地存在才下钻）
@@ -400,15 +398,18 @@ def test_build_commit_serializes_parent_line_as_ascii_hex():
 
 def test_render_gitattributes_line_format():
     content = _render_gitattributes(('*.bin', 'saved_model/**/*'))
-    assert content == b'*.bin filter=lfs diff=lfs merge=lfs -text\n' \
-                      b'saved_model/**/* filter=lfs diff=lfs merge=lfs -text\n'
+    assert (
+        content == b'*.bin filter=lfs diff=lfs merge=lfs -text\nsaved_model/**/* filter=lfs diff=lfs merge=lfs -text\n'
+    )
 
 
 def test_merge_auto_injects_and_overrides():
-    request = _request(files=(
-        TreeFile('.gitattributes', b'custom line\n'),
-        TreeFile('data/a.json', b'{}'),
-    ))
+    request = _request(
+        files=(
+            TreeFile('.gitattributes', b'custom line\n'),
+            TreeFile('data/a.json', b'{}'),
+        )
+    )
     entries = _merge_gitattributes(request, ('*.bin',))
     names = [path for path, _c, _m in entries]
     # 调用方自带的 .gitattributes 被 AUTO 生成内容覆盖（仅保留一份）
@@ -452,8 +453,7 @@ def test_extra_patterns_ignored_under_custom_and_none():
 def test_merge_custom_overrides_and_none_keeps():
     files = (TreeFile('.gitattributes', b'caller line\n'), TreeFile('a.txt', b'a'))
     custom = _merge_gitattributes(
-        _request(files=files, policy=GitattributesPolicy.CUSTOM,
-                 gitattributes_content=b'my rules\n'),
+        _request(files=files, policy=GitattributesPolicy.CUSTOM, gitattributes_content=b'my rules\n'),
         ('*.bin',),
     )
     assert dict((p, c) for p, c, _m in custom)['.gitattributes'] == b'my rules\n'
@@ -526,9 +526,7 @@ def test_invalid_mode_rejected():
 @pytest.mark.parametrize('author', [('bad\nname', 'a@b.c'), ('ok', 'bad<email>'), ('', 'a@b.c')])
 def test_invalid_author_rejected(author):
     with pytest.raises(ValueError):
-        _committer(_snapshot_new(), FakeTransport()).commit(
-            _request(author_name=author[0], author_email=author[1])
-        )
+        _committer(_snapshot_new(), FakeTransport()).commit(_request(author_name=author[0], author_email=author[1]))
 
 
 def test_unresolved_config_rejected():

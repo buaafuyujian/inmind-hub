@@ -27,9 +27,7 @@ MAX_REDIRECT_HOPS = 5
 HEADER_NAME_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 
 # action 头不允许覆盖逐跳连接语义，也不能借 SDK 向外转发 Cookie。
-FORBIDDEN_ACTION_HEADERS = frozenset(
-    {'host', 'cookie', 'proxy-authorization', 'connection', 'transfer-encoding'}
-)
+FORBIDDEN_ACTION_HEADERS = frozenset({'host', 'cookie', 'proxy-authorization', 'connection', 'transfer-encoding'})
 
 
 def origin(url: str) -> tuple[str, str | None, int]:

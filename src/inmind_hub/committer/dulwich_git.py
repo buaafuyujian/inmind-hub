@@ -203,9 +203,7 @@ def build_commit(
         if isinstance(parent, str):
             parent = parent.encode()
         if len(parent) != 40:
-            raise ValueError(
-                f'父提交必须是 40 字节 ASCII hex，得到 {len(parent)} 字节（疑为原始二进制 SHA）'
-            )
+            raise ValueError(f'父提交必须是 40 字节 ASCII hex，得到 {len(parent)} 字节（疑为原始二进制 SHA）')
         hex_parents.append(ObjectID(parent))
     commit.parents = hex_parents
     commit.author = commit.committer = author
@@ -374,13 +372,16 @@ class DulwichCommitter:
                 raise GiteaBaseBranchChanged(retryable=True)
             return {ref_b: commit_id}
 
-        def generate_pack_data(have: object, want: object, ofs_delta: bool = True,
-                               progress: Callable[..., None] | None = None):
+        def generate_pack_data(
+            have: object, want: object, ofs_delta: bool = True, progress: Callable[..., None] | None = None
+        ):
             # 显式忽略 have/want：清单已确定（新提交+树+blob，缺父截断），
             # 不下钻父链；清单外对象（缺失父链）由服务端持有/去重。
             unpacked = generate_unpacked_objects(
-                store, [(ObjectID(oid), None) for oid in objects],
-                ofs_delta=ofs_delta, progress=progress,
+                store,
+                [(ObjectID(oid), None) for oid in objects],
+                ofs_delta=ofs_delta,
+                progress=progress,
             )
             return len(objects), iter(unpacked)
 

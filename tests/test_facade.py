@@ -88,9 +88,7 @@ async def test_async_download_via_package_facade(httpserver, tmp_path):
     httpserver.expect_request(RAW_RE).respond_with_data(PAYLOAD)
     files = [entry(f'dir/f{i}.json', len(PAYLOAD)) for i in range(6)]
 
-    results = await inmind_hub.download_async(
-        make_config(httpserver), 'owner/repo', COMMIT, tmp_path, files=files
-    )
+    results = await inmind_hub.download_async(make_config(httpserver), 'owner/repo', COMMIT, tmp_path, files=files)
 
     assert [r.path for r in results] == [f'dir/f{i}.json' for i in range(6)]
     for i in range(6):
@@ -200,8 +198,12 @@ async def test_injected_provider_used_and_not_closed(httpserver, tmp_path):
     provider = CloseSpyProvider(make_config(httpserver))
 
     results = await inmind_hub.download_async(
-        make_config(httpserver), 'owner/repo', COMMIT, tmp_path,
-        files=[entry('f.json', len(PAYLOAD))], provider=provider,
+        make_config(httpserver),
+        'owner/repo',
+        COMMIT,
+        tmp_path,
+        files=[entry('f.json', len(PAYLOAD))],
+        provider=provider,
     )
 
     assert results[0].path == 'f.json'
@@ -216,8 +218,12 @@ def test_sync_facade_accepts_provider(httpserver, tmp_path):
     provider = CloseSpyProvider(make_config(httpserver))
 
     results = inmind_hub.download(
-        make_config(httpserver), 'owner/repo', COMMIT, tmp_path,
-        files=[entry('f.json', len(PAYLOAD))], provider=provider,
+        make_config(httpserver),
+        'owner/repo',
+        COMMIT,
+        tmp_path,
+        files=[entry('f.json', len(PAYLOAD))],
+        provider=provider,
     )
 
     assert results[0].path == 'f.json'

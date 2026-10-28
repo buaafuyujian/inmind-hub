@@ -246,9 +246,7 @@ class TransferHandle:
 
     # ---- 内部 ----
 
-    def _make_event_locked(
-        self, kind: EventKind, repo: str, path: str, state: _FileState
-    ) -> ProgressEvent:
+    def _make_event_locked(self, kind: EventKind, repo: str, path: str, state: _FileState) -> ProgressEvent:
         """构造事件副本；必须在锁内调用（读取全局计数）。不触发回调。"""
         return ProgressEvent(
             kind=kind,

@@ -43,19 +43,15 @@ def make_artifact(tmp_path, name: str, content: bytes = PAYLOAD, lfs: bool = Tru
     )
 
 
-def make_uploader(server: HTTPServer, *, max_workers, max_retries=None, backoff_base=None,
-                  backoff_cap=None):
-    cfg = (
-        HubConfig(
-            base_url=server.url_for('/'),
-            token=TOKEN,
-            max_workers=max_workers,
-            max_retries=max_retries,
-            backoff_base=backoff_base,
-            backoff_cap=backoff_cap,
-        )
-        .resolve(env={})
-    )
+def make_uploader(server: HTTPServer, *, max_workers, max_retries=None, backoff_base=None, backoff_cap=None):
+    cfg = HubConfig(
+        base_url=server.url_for('/'),
+        token=TOKEN,
+        max_workers=max_workers,
+        max_retries=max_retries,
+        backoff_base=backoff_base,
+        backoff_cap=backoff_cap,
+    ).resolve(env={})
     return LfsUploader(cfg, REPO, BRANCH)
 
 
@@ -102,7 +98,7 @@ def batch_actions_handler(object_server: HTTPServer, meter: ConcurrencyMeter | N
             if meter is not None:
                 meter.observe()
                 meter.leave()
-            row['actions'] = {'upload': {'href': object_server.url_for(f"/obj/{obj['oid']}")}}
+            row['actions'] = {'upload': {'href': object_server.url_for(f'/obj/{obj["oid"]}')}}
             objects.append(row)
         return Response(
             response=json.dumps({'objects': objects}),
@@ -139,16 +135,9 @@ def metered_put_handler(meter: ConcurrencyMeter, fail_oids: set[str] | None = No
 
 async def test_concurrent_upload_all_objects_with_pool_limit(threaded_server, object_server, tmp_path):
     meter = ConcurrencyMeter(delay=0.005)
-    threaded_server.expect_request(BATCH_RE).respond_with_handler(
-        batch_actions_handler(object_server)
-    )
-    object_server.expect_request(re.compile(r'^/obj/')).respond_with_handler(
-        metered_put_handler(meter)
-    )
-    artifacts = [
-        make_artifact(tmp_path, f'dir/f{i}.bin', content=f'payload-{i}'.encode() * 8)
-        for i in range(20)
-    ]
+    threaded_server.expect_request(BATCH_RE).respond_with_handler(batch_actions_handler(object_server))
+    object_server.expect_request(re.compile(r'^/obj/')).respond_with_handler(metered_put_handler(meter))
+    artifacts = [make_artifact(tmp_path, f'dir/f{i}.bin', content=f'payload-{i}'.encode() * 8) for i in range(20)]
     total = sum(a.size for a in artifacts)
 
     async with make_uploader(threaded_server, max_workers=8) as uploader:
@@ -165,12 +154,8 @@ async def test_concurrent_upload_all_objects_with_pool_limit(threaded_server, ob
 async def test_same_oid_uploaded_once_under_concurrency(threaded_server, object_server, tmp_path):
     """同一 sha256 并发去重：10 个路径共享一个实体，PUT 恰好 1 次。"""
     meter = ConcurrencyMeter(delay=0.05)
-    threaded_server.expect_request(BATCH_RE).respond_with_handler(
-        batch_actions_handler(object_server)
-    )
-    object_server.expect_request(re.compile(r'^/obj/')).respond_with_handler(
-        metered_put_handler(meter)
-    )
+    threaded_server.expect_request(BATCH_RE).respond_with_handler(batch_actions_handler(object_server))
+    object_server.expect_request(re.compile(r'^/obj/')).respond_with_handler(metered_put_handler(meter))
     artifacts = [make_artifact(tmp_path, f'dir/f{i}.bin') for i in range(10)]
 
     async with make_uploader(threaded_server, max_workers=8) as uploader:
@@ -184,12 +169,8 @@ async def test_same_oid_uploaded_once_under_concurrency(threaded_server, object_
 async def test_existing_object_skips_put(threaded_server, object_server, tmp_path):
     """服务端已有对象：batch 不带 upload action，PUT 零流量。"""
     meter = ConcurrencyMeter()
-    threaded_server.expect_request(BATCH_RE).respond_with_handler(
-        batch_actions_handler(object_server)
-    )
-    object_server.expect_request(re.compile(r'^/obj/')).respond_with_handler(
-        metered_put_handler(meter)
-    )
+    threaded_server.expect_request(BATCH_RE).respond_with_handler(batch_actions_handler(object_server))
+    object_server.expect_request(re.compile(r'^/obj/')).respond_with_handler(metered_put_handler(meter))
 
     def batch_skip(request: Request) -> Response:
         body = request.json
@@ -217,14 +198,9 @@ async def test_existing_object_skips_put(threaded_server, object_server, tmp_pat
 async def test_fail_fast_cancels_pending(threaded_server, object_server, tmp_path):
     """f0 的 PUT 500（max_retries=0 立即耗尽）：取消其余，抛带 path 的失败。"""
     meter = ConcurrencyMeter(delay=0.01)
-    artifacts = [
-        make_artifact(tmp_path, f'dir/f{i}.bin', content=f'payload-{i}'.encode() * 8)
-        for i in range(30)
-    ]
+    artifacts = [make_artifact(tmp_path, f'dir/f{i}.bin', content=f'payload-{i}'.encode() * 8) for i in range(30)]
     fail_oids = {artifacts[0].sha256}
-    threaded_server.expect_request(BATCH_RE).respond_with_handler(
-        batch_actions_handler(object_server)
-    )
+    threaded_server.expect_request(BATCH_RE).respond_with_handler(batch_actions_handler(object_server))
     object_server.expect_request(re.compile(r'^/obj/')).respond_with_handler(
         metered_put_handler(meter, fail_oids=fail_oids)
     )
@@ -325,8 +301,7 @@ def make_benchmark_uploader(server, tmp_path, *, max_workers):
 async def test_concurrent_beats_serial_threshold(benchmark_server, tmp_path):
     # 内容必须逐个不同：上传方向按 sha256 去重，同内容会被合并成一个实体。
     artifacts = [
-        make_artifact(tmp_path / 'bulk', f'f{i}.dat', content=b'k' * 1020 + f'{i:04d}'.encode())
-        for i in range(50)
+        make_artifact(tmp_path / 'bulk', f'f{i}.dat', content=b'k' * 1020 + f'{i:04d}'.encode()) for i in range(50)
     ]
     total = sum(a.size for a in artifacts)
 
@@ -341,9 +316,7 @@ async def test_concurrent_beats_serial_threshold(benchmark_server, tmp_path):
     parallel_dir = tmp_path / 'parallel-copy'
     parallel_dir.mkdir()
     start = time.perf_counter()
-    async with make_benchmark_uploader(
-        benchmark_server, parallel_dir, max_workers=16
-    ) as uploader:
+    async with make_benchmark_uploader(benchmark_server, parallel_dir, max_workers=16) as uploader:
         parallel_result = await uploader.upload(artifacts)
     parallel_seconds = time.perf_counter() - start
 

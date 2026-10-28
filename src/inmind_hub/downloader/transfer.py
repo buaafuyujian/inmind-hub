@@ -183,9 +183,7 @@ async def _stream_once(
                 if lfs and response.status_code in REDIRECT_STATUSES:
                     # C18：配置禁跳时重定向是确定性结果，不烧重试预算。
                     if not follow_lfs_redirects:
-                        raise GiteaLfsDownloadError(
-                            'Git LFS 重定向已被配置禁用', path=path, retryable=False
-                        )
+                        raise GiteaLfsDownloadError('Git LFS 重定向已被配置禁用', path=path, retryable=False)
                     url, request_headers = _next_hop(
                         response, hop, url, path, lfs_user_agent, request_headers, max_redirect_hops
                     )
@@ -254,7 +252,11 @@ async def _stream_once(
 
 
 def _prepare_resume(
-    partial: Path, url: str, size: int, lfs: bool, oid: str | None,
+    partial: Path,
+    url: str,
+    size: int,
+    lfs: bool,
+    oid: str | None,
 ) -> tuple[ResumeState | None, int]:
     """决定续传起点；残留垃圾（不同源/超大小/无 sidecar）清空后从 0 开始。
 

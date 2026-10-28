@@ -16,6 +16,7 @@
 - sidecar 与 .part 同生共死：成功收尾一起删除，损坏清理一起删除，
   只有"普通失败续传"状态下两者都保留。
 """
+
 from __future__ import annotations
 
 import json

@@ -88,11 +88,11 @@ class TestLiteralLfsPattern:
     @pytest.mark.parametrize(
         'path',
         [
-            'raw/big.dat',                    # 普通路径
-            'my dir/f[1]*?.bin',              # 空白 + 全部 glob 元字符
-            'weird#name"q".dat',              # '#' 与双引号
-            'a\tb.dat',                       # 制表符
-            'deep/nested/dir/big.file',       # 深层路径锚定
+            'raw/big.dat',  # 普通路径
+            'my dir/f[1]*?.bin',  # 空白 + 全部 glob 元字符
+            'weird#name"q".dat',  # '#' 与双引号
+            'a\tb.dat',  # 制表符
+            'deep/nested/dir/big.file',  # 深层路径锚定
         ],
     )
     def test_round_trip(self, path):
@@ -102,13 +102,11 @@ class TestLiteralLfsPattern:
 
     def test_no_cross_path_false_positive(self):
         literal = literal_lfs_pattern('raw/big.dat')
-        assert not matches_pattern('other/big.dat', literal)   # 锚定根目录
-        assert not matches_pattern('raw/bigXdat', literal)     # 字面匹配，不含通配
+        assert not matches_pattern('other/big.dat', literal)  # 锚定根目录
+        assert not matches_pattern('raw/bigXdat', literal)  # 字面匹配，不含通配
 
     def test_metachars_are_literal_not_glob(self):
         # f[1]*.dat 的 pattern 不得命中 f[1]X.dat 以外的相似名
         literal = literal_lfs_pattern('raw/f[1].dat')
         assert not matches_pattern('raw/f1.dat', literal)
         assert matches_pattern('raw/f[1].dat', literal)
-
-

@@ -101,8 +101,7 @@ _DEFAULTS: dict[str, object] = {
     'http_log': False,
 }
 
-_INT_FIELDS = {'max_workers', 'max_retries', 'chunk_size', 'lfs_batch_size', 'lfs_threshold',
-               'max_redirect_hops'}
+_INT_FIELDS = {'max_workers', 'max_retries', 'chunk_size', 'lfs_batch_size', 'lfs_threshold', 'max_redirect_hops'}
 _FLOAT_FIELDS = {'connect_timeout', 'read_timeout', 'backoff_base', 'backoff_cap'}
 _BOOL_FIELDS = {'lfs_follow_redirects', 'http_log'}
 

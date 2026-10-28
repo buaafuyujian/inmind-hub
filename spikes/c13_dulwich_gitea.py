@@ -23,6 +23,7 @@ A5  HTTPS + token 凭证回调（所有传输都走它，A2/A3 成功即通过�
 
 结论（A 可行 / 回退 B）追加在 docs/08-gitless-upload.md 附录，并同步 README D2。
 """
+
 from __future__ import annotations
 
 import argparse
@@ -197,8 +198,9 @@ def _collect_local_objects(store, head: bytes) -> list[bytes]:
     return objects
 
 
-def _a2c_explicit_push(repo2: Repo, ref: bytes, remote_head: bytes,
-                       commit_id: bytes, files_v3: dict[str, tuple[bytes, int]]) -> None:
+def _a2c_explicit_push(
+    repo2: Repo, ref: bytes, remote_head: bytes, commit_id: bytes, files_v3: dict[str, tuple[bytes, int]]
+) -> None:
     """A2c：显式对象清单 push —— 验证缺父提交可经底层 send_pack 送达服务端。
 
     porcelain.push 在缺父场景必然失败（A2b），因此绕过它，直接调用
@@ -209,7 +211,9 @@ def _a2c_explicit_push(repo2: Repo, ref: bytes, remote_head: bytes,
     objects = _collect_local_objects(repo2.object_store, commit_id)
     print(f'  显式清单 {len(objects)} 个对象（commit/tree/blob），不含缺失父提交')
     client, path = get_transport_and_path(
-        _remote_git_url(), username='inmind-hub', password=TOKEN,
+        _remote_git_url(),
+        username='inmind-hub',
+        password=TOKEN,
     )
 
     def update_refs(refs: dict[bytes, bytes]) -> dict[bytes, bytes]:
@@ -222,26 +226,26 @@ def _a2c_explicit_push(repo2: Repo, ref: bytes, remote_head: bytes,
     def generate_pack_data(have, want, ofs_delta=True, progress=None):
         # 显式忽略 have/want：清单已确定，重复对象由服务端去重
         unpacked = generate_unpacked_objects(
-            repo2.object_store, [(oid, None) for oid in objects],
-            ofs_delta=ofs_delta, progress=progress,
+            repo2.object_store,
+            [(oid, None) for oid in objects],
+            ofs_delta=ofs_delta,
+            progress=progress,
         )
         return len(objects), iter(unpacked)
 
     result = client.send_pack(path.encode(), update_refs, generate_pack_data)
     refuse = _ref_rejected(result, ref.decode())
     got = _raw_file('spike.txt', VERIFY_BRANCH)
-    _check('A2c 缺父提交 push 成功且内容正确',
-           refuse is None and got == files_v3['spike.txt'][0],
-           f'refuse={refuse!r}, got={got!r}')
+    _check(
+        'A2c 缺父提交 push 成功且内容正确',
+        refuse is None and got == files_v3['spike.txt'][0],
+        f'refuse={refuse!r}, got={got!r}',
+    )
 
 
 def _pointer_file(oid: str, size: int) -> bytes:
     """标准 LFS pointer 文本（提交器构造树时的实体占位形态）。"""
-    return (
-        'version https://git-lfs.github.com/spec/v1\n'
-        f'oid sha256:{oid}\n'
-        f'size {size}\n'
-    ).encode()
+    return (f'version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {size}\n').encode()
 
 
 # ---------------------------------------------------------------------------
@@ -252,13 +256,13 @@ _RESULTS: list[tuple[str, bool, str]] = []
 
 def _check(name: str, ok: bool, detail: str = '') -> None:
     _RESULTS.append((name, ok, detail))
-    print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + (f' — {detail}' if detail else ''))
+    print(f'  [{"PASS" if ok else "FAIL"}] {name}' + (f' — {detail}' if detail else ''))
 
 
 def _summary() -> int:
     print('\n==== 汇总 ====')
     for name, ok, _detail in _RESULTS:
-        print(f"  [{'PASS' if ok else 'FAIL'}] {name}")
+        print(f'  [{"PASS" if ok else "FAIL"}] {name}')
     failed = [n for n, ok, _ in _RESULTS if not ok]
     print(f'\n{len(_RESULTS) - len(failed)}/{len(_RESULTS)} 通过')
     return 1 if failed else 0
@@ -285,16 +289,22 @@ def cmd_setup(_args) -> int:
         try:
             with open(os.devnull, 'wb') as devnull:
                 result = porcelain.fetch(
-                    repo, _remote_git_url(), depth=1,
-                    username='inmind-hub', password=TOKEN,
-                    outstream=devnull, errstream=devnull,
+                    repo,
+                    _remote_git_url(),
+                    depth=1,
+                    username='inmind-hub',
+                    password=TOKEN,
+                    outstream=devnull,
+                    errstream=devnull,
                 )
             ref_name = f'refs/heads/{default}'.encode()
             fetched_head = result.refs.get(ref_name)
             api_head = _branch_head(default)
-            _check('A1 浅 fetch 成功且 SHA 与 REST API 一致',
-                   fetched_head is not None and fetched_head.decode() == api_head,
-                   f'fetch={fetched_head and fetched_head.decode()[:12]}, api={api_head[:12]}')
+            _check(
+                'A1 浅 fetch 成功且 SHA 与 REST API 一致',
+                fetched_head is not None and fetched_head.decode() == api_head,
+                f'fetch={fetched_head and fetched_head.decode()[:12]}, api={api_head[:12]}',
+            )
         except Exception as exc:  # noqa: BLE001 —— spike 要记录一切失败形态
             _check('A1 浅 fetch', False, f'{type(exc).__name__}: {exc}')
             fetched_head = None
@@ -323,7 +333,10 @@ def cmd_setup(_args) -> int:
         try:
             tree_id = _write_tree(repo.object_store, files)
             commit_id = _make_commit(
-                repo.object_store, tree_id, [missing_parent], 'spike: commit without local parent (A2)',
+                repo.object_store,
+                tree_id,
+                [missing_parent],
+                'spike: commit without local parent (A2)',
             )
             repo.refs[f'refs/heads/{VERIFY_BRANCH}'.encode()] = commit_id
             result = _push(repo, f'refs/heads/{VERIFY_BRANCH}', force=False)
@@ -343,12 +356,13 @@ def cmd_setup(_args) -> int:
         _check('A2 服务端 data/big.bin 是 LFS pointer 文本', got == files['data/big.bin'][0], repr(got))
         got = _raw_file('data/note.txt', VERIFY_BRANCH)
         _check('A2 服务端 data/note.txt 内容正确', got == files['data/note.txt'][0], repr(got))
-        resp = _api('GET', f'/api/v1/repos/{REPO}/commits',
-                    params={'sha': VERIFY_BRANCH, 'limit': 1})
+        resp = _api('GET', f'/api/v1/repos/{REPO}/commits', params={'sha': VERIFY_BRANCH, 'limit': 1})
         parents = resp.json()[0].get('parents') or []
-        _check('A2 服务端提交的父提交 = 所选本地缺失的父提交',
-               any(p['sha'] == missing_parent.decode() for p in parents),
-               f'parents={[p["sha"][:12] for p in parents]}')
+        _check(
+            'A2 服务端提交的父提交 = 所选本地缺失的父提交',
+            any(p['sha'] == missing_parent.decode() for p in parents),
+            f'parents={[p["sha"][:12] for p in parents]}',
+        )
 
         # --- A3：force 覆盖同一分支 ---
         print('\n-- A3 force 覆盖已存在分支 --')
@@ -378,9 +392,13 @@ def cmd_setup(_args) -> int:
             repo2 = Repo.init(tmp2)
             with open(os.devnull, 'wb') as devnull:
                 result2 = porcelain.fetch(
-                    repo2, _remote_git_url(), depth=1,
-                    username='inmind-hub', password=TOKEN,
-                    outstream=devnull, errstream=devnull,
+                    repo2,
+                    _remote_git_url(),
+                    depth=1,
+                    username='inmind-hub',
+                    password=TOKEN,
+                    outstream=devnull,
+                    errstream=devnull,
                 )
             ref = f'refs/heads/{VERIFY_BRANCH}'.encode()
             # porcelain.fetch 不写入本地 refs，远端分支映射只在 result.refs 里
@@ -393,7 +411,10 @@ def cmd_setup(_args) -> int:
             files_v3['spike.txt'] = (b'inmind-hub dulwich spike A2b (missing parent)\n', 0o100644)
             tree_v3 = _write_tree(repo2.object_store, files_v3)
             commit_v3 = _make_commit(
-                repo2.object_store, tree_v3, [true_parent], 'spike: missing-parent commit (A2b)',
+                repo2.object_store,
+                tree_v3,
+                [true_parent],
+                'spike: missing-parent commit (A2b)',
             )
             repo2.refs[ref] = commit_v3
         except Exception as exc:  # noqa: BLE001
@@ -408,18 +429,17 @@ def cmd_setup(_args) -> int:
             try:
                 _push(repo2, f'refs/heads/{VERIFY_BRANCH}', force=True)
             except Exception as exc:  # noqa: BLE001
-                _check('A2b porcelain.push 缺父失败（预期）', False,
-                       f'{type(exc).__name__}: {exc}')
+                _check('A2b porcelain.push 缺父失败（预期）', False, f'{type(exc).__name__}: {exc}')
             else:
                 got = _raw_file('spike.txt', VERIFY_BRANCH)
-                _check('A2b 缺父提交 porcelain.push 成功（出乎意料）',
-                       got == files_v3['spike.txt'][0], repr(got))
+                _check('A2b 缺父提交 porcelain.push 成功（出乎意料）', got == files_v3['spike.txt'][0], repr(got))
             # A2c：显式对象清单 push —— 绕过 MissingObjectFinder 的缺父下钻
             _a2c_explicit_push(repo2, ref, fetched, commit_v3, files_v3)
         finally:
             if repo2 is not None:
                 repo2.close()
             import shutil
+
             shutil.rmtree(tmp2, ignore_errors=True)
 
         # --- A5：凭证回调（全程 HTTPS + token，成功即通过）---
@@ -467,8 +487,7 @@ def cmd_probe_protected(_args) -> int:
         # 关键：探测提交必须是无父提交的根提交，对象全部在本地 store 齐备。
         # 若沿用远端 head 作父提交，本地缺少该父对象，打包阶段即 KeyError
         # （同 A2b 缺父问题），请求根本到不了服务端，测不到服务端拒绝的报错。
-        commit_id = _make_commit(repo.object_store, tree_id, [],
-                                 'spike: attempt push on protected branch')
+        commit_id = _make_commit(repo.object_store, tree_id, [], 'spike: attempt push on protected branch')
         repo.refs[f'refs/heads/{PROTECTED_BRANCH}'.encode()] = commit_id
         print('-- A4 向受保护分支 push（期望被服务端拒绝）--')
         # dulwich 对"服务端拒绝单个 ref"不抛异常，必须检查 ref_status：
@@ -497,8 +516,7 @@ def cmd_cleanup(_args) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='cmd', required=True)
     sub.add_parser('setup', help='A1/A2/A3/A5 主验证')
     sub.add_parser('prepare-protected', help='推送待保护分支（用户随后去 UI 设置）')

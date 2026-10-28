@@ -5,6 +5,7 @@ threaded=True 的独立服务（每请求一个处理线程）。threaded 模式
 /ordered 处理器存在消费竞争，因此统一用永久处理器 + handler 内按
 request.path 自行分发（配合 threading.Lock 计数），与既有契约测试风格一致。
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -51,8 +52,7 @@ async def test_concurrent_download_all_files_with_pool_limit(threaded_server, tm
         results = await downloader.download(files)
 
     assert results == [
-        DownloadedFile(path=f'dir/f{i}.json', local=tmp_path / str(i), size=len(PAYLOAD))
-        for i in range(40)
+        DownloadedFile(path=f'dir/f{i}.json', local=tmp_path / str(i), size=len(PAYLOAD)) for i in range(40)
     ]
     for i in range(40):
         assert (tmp_path / str(i)).read_bytes() == PAYLOAD
@@ -89,8 +89,7 @@ async def test_concurrent_download_creates_bounded_workers(threaded_server, tmp_
 
     assert created_workers == 4
     assert results == [
-        DownloadedFile(path=f'dir/f{i}.json', local=tmp_path / str(i), size=len(PAYLOAD))
-        for i in range(40)
+        DownloadedFile(path=f'dir/f{i}.json', local=tmp_path / str(i), size=len(PAYLOAD)) for i in range(40)
     ]
 
 
@@ -155,9 +154,7 @@ async def test_same_oid_downloaded_once_under_concurrency(threaded_server, tmp_p
     # 对象存活在独立 threaded 服务上：GET 计数即"实体真实下载次数"。
     threaded_object = HTTPServer(host='127.0.0.1', port=0, threaded=True)
     threaded_object.start()
-    threaded_object.expect_request('/objects/x').respond_with_handler(
-        metered_raw_handler(meter, content)
-    )
+    threaded_object.expect_request('/objects/x').respond_with_handler(metered_raw_handler(meter, content))
 
     threaded_server.expect_request(RAW_RE).respond_with_handler(
         lambda request: Response(response=pointer, content_type='application/octet-stream')
@@ -183,9 +180,7 @@ async def test_same_oid_downloaded_once_under_concurrency(threaded_server, tmp_p
     handle = TransferHandle()
     files = [entry('a.bin', len(pointer)), entry('b.bin', len(pointer))]
     try:
-        async with make_concurrent_downloader(
-            threaded_server, tmp_path, max_workers=2, progress=handle
-        ) as downloader:
+        async with make_concurrent_downloader(threaded_server, tmp_path, max_workers=2, progress=handle) as downloader:
             results = await downloader.download(files)
     finally:
         threaded_object.clear()
@@ -296,9 +291,7 @@ async def test_concurrent_beats_serial_threshold(benchmark_server, tmp_path):
     parallel_dir = tmp_path / 'parallel'
     parallel_dir.mkdir()
     start = time.perf_counter()
-    async with make_benchmark_downloader(
-        benchmark_server, parallel_dir, max_workers=16
-    ) as downloader:
+    async with make_benchmark_downloader(benchmark_server, parallel_dir, max_workers=16) as downloader:
         parallel_results = await downloader.download(files)
     parallel_seconds = time.perf_counter() - start
 

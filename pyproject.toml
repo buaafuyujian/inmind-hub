@@ -37,6 +37,11 @@ addopts = "--basetemp=.pytest-tmp"
 target-version = "py310"
 line-length = 120
 
+[tool.ruff.format]
+# 与项目既有的单引号和 LF 换行约定保持一致
+quote-style = "single"
+line-ending = "lf"
+
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "Q"]
 

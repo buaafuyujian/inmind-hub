@@ -63,6 +63,7 @@ def parse_pointer(head: bytes, *, path: str | None = None) -> LfsPointer | None:
 
 async def read_pointer(file_path: str | Path, *, path: str | None = None) -> LfsPointer | None:
     """有界读取本地文件头部并解析；不把大媒体文件载入内存。"""
+
     def _read() -> bytes:
         with open(file_path, 'rb') as stream:
             return stream.read(_READ_LIMIT)

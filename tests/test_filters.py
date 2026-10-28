@@ -44,8 +44,11 @@ def _our_logs(caplog) -> str:
 
 
 def _make_request_response() -> tuple[httpx.Request, httpx.Response]:
-    request = httpx.Request('GET', f'https://gitea.example.com/owner/repo/raw/a.bin?{SECRET_QUERY}',
-                            headers={'Authorization': f'token {SECRET_HEADER}'})
+    request = httpx.Request(
+        'GET',
+        f'https://gitea.example.com/owner/repo/raw/a.bin?{SECRET_QUERY}',
+        headers={'Authorization': f'token {SECRET_HEADER}'},
+    )
     return request, httpx.Response(200, request=request)
 
 

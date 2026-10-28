@@ -64,27 +64,44 @@ def json_response(payload, status=200, headers=None):
     )
 
 
-def make_downloader(httpserver, tmp_path, token=TOKEN, progress=None, max_retries=None,
-                    backoff_base=None, backoff_cap=None, lfs_follow_redirects=None,
-                    max_redirect_hops=None, raw_user_agent=None):
-    cfg = (
-        HubConfig(base_url=httpserver.url_for('/'), token=token, chunk_size=7,
-                  max_retries=max_retries, backoff_base=backoff_base, backoff_cap=backoff_cap,
-                  lfs_follow_redirects=lfs_follow_redirects, max_redirect_hops=max_redirect_hops,
-                  raw_user_agent=raw_user_agent)
-        .resolve(env={})
-    )
+def make_downloader(
+    httpserver,
+    tmp_path,
+    token=TOKEN,
+    progress=None,
+    max_retries=None,
+    backoff_base=None,
+    backoff_cap=None,
+    lfs_follow_redirects=None,
+    max_redirect_hops=None,
+    raw_user_agent=None,
+):
+    cfg = HubConfig(
+        base_url=httpserver.url_for('/'),
+        token=token,
+        chunk_size=7,
+        max_retries=max_retries,
+        backoff_base=backoff_base,
+        backoff_cap=backoff_cap,
+        lfs_follow_redirects=lfs_follow_redirects,
+        max_redirect_hops=max_redirect_hops,
+        raw_user_agent=raw_user_agent,
+    ).resolve(env={})
     provider = GiteaProvider(cfg)
     return Downloader(cfg, provider, 'owner/repo', COMMIT, tmp_path, progress=progress)
 
 
-def make_concurrent_downloader(server, tmp_path, *, max_workers, token=TOKEN, progress=None,
-                               max_retries=None, backoff_base=None, backoff_cap=None):
-    cfg = (
-        HubConfig(base_url=server.url_for('/'), token=token, max_workers=max_workers,
-                  max_retries=max_retries, backoff_base=backoff_base, backoff_cap=backoff_cap)
-        .resolve(env={})
-    )
+def make_concurrent_downloader(
+    server, tmp_path, *, max_workers, token=TOKEN, progress=None, max_retries=None, backoff_base=None, backoff_cap=None
+):
+    cfg = HubConfig(
+        base_url=server.url_for('/'),
+        token=token,
+        max_workers=max_workers,
+        max_retries=max_retries,
+        backoff_base=backoff_base,
+        backoff_cap=backoff_cap,
+    ).resolve(env={})
     provider = GiteaProvider(cfg)
     return Downloader(cfg, provider, 'owner/repo', COMMIT, tmp_path, progress=progress)
 

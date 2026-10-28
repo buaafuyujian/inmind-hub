@@ -32,9 +32,7 @@ class TestCodeUniqueness:
     def test_all_codes_unique(self):
         classes = _all_error_classes()
         codes = [cls.code for cls in classes]
-        assert len(codes) == len(set(codes)), '错误码重复: ' + str(
-            sorted({c for c in codes if codes.count(c) > 1})
-        )
+        assert len(codes) == len(set(codes)), '错误码重复: ' + str(sorted({c for c in codes if codes.count(c) > 1}))
 
     def test_no_default_base_codes_left(self):
         # 除基类外，每个具体异常都必须定义自己的 code 与 message
@@ -94,9 +92,7 @@ class TestSerializationLeaksNothing:
                 assert sensitive not in text
 
         data = err.to_dict()
-        allowed = {
-            'code', 'message', 'path', 'status_code', 'candidate_commit', 'original_code', 'attempts'
-        }
+        allowed = {'code', 'message', 'path', 'status_code', 'candidate_commit', 'original_code', 'attempts'}
         assert set(data.keys()) <= allowed
         for value in data.values():
             if isinstance(value, str):
@@ -146,7 +142,6 @@ class TestPathAndOverrides:
         err = InmindHubRetryExhausted()
         assert err.original_code is None
         assert err.status_code == 502
-
 
 
 class TestRepr:

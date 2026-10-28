@@ -78,7 +78,7 @@ def _headers(config: HubConfig) -> dict:
 
 def _rest(config: HubConfig, method: str, path: str) -> httpx.Response:
     """Gitea REST 直连（与 _RestRepoApi 相同的 token 头约定）。"""
-    url = f"{config.base_url.rstrip('/')}{path}"
+    url = f'{config.base_url.rstrip("/")}{path}'
     with httpx.Client(timeout=30) as client:
         return client.request(method, url, headers=_headers(config))
 
@@ -95,7 +95,8 @@ def _raw_file(config: HubConfig, repo: str, branch: str, path: str) -> httpx.Res
     """REST raw 端点读取分支上的文件（404 由调用方按语义处理）。"""
     quoted = quote(repo, safe='/')
     return _rest(
-        config, 'GET',
+        config,
+        'GET',
         f'/api/v1/repos/{quoted}/raw/{quote(path)}?ref={quote(branch, safe="")}',
     )
 
@@ -178,9 +179,7 @@ def test_second_commit_overwrites_branch(config, repo, temp_branch):
     first = committer.commit(_request(repo, temp_branch, (TreeFile('old.txt', b'old\n'),)))
     assert first.created is True
 
-    second = committer.commit(
-        _request(repo, temp_branch, (TreeFile('new.txt', b'new\n'),), message='overwrite')
-    )
+    second = committer.commit(_request(repo, temp_branch, (TreeFile('new.txt', b'new\n'),), message='overwrite'))
     assert second.created is False
     # 两次提交的父提交相同（都以推送前一刻的默认分支头为基线）
     assert second.base_commit == first.base_commit
@@ -202,9 +201,7 @@ def test_default_branch_overwrite_forbidden(config, repo):
     default_branch = resp.json()['default_branch']
 
     with pytest.raises(InmindDefaultBranchOverwriteForbidden):
-        DulwichCommitter(config).commit(
-            _request(repo, default_branch, (TreeFile('x.txt', b'x\n'),))
-        )
+        DulwichCommitter(config).commit(_request(repo, default_branch, (TreeFile('x.txt', b'x\n'),)))
 
 
 # ---------------------------------------------------------------------------
@@ -221,9 +218,7 @@ def test_protected_branch_push_rejected(config, repo):
     """
     original_head = _branch_head(config, repo, PROTECTED_BRANCH)
     try:
-        DulwichCommitter(config).commit(
-            _request(repo, PROTECTED_BRANCH, (TreeFile('blocked.txt', b'x\n'),))
-        )
+        DulwichCommitter(config).commit(_request(repo, PROTECTED_BRANCH, (TreeFile('blocked.txt', b'x\n'),)))
     except GiteaPushRejected:
         return  # 预期路径：服务端拒绝了非快进更新
 
@@ -231,7 +226,5 @@ def test_protected_branch_push_rejected(config, repo):
     try:
         _force_reset_branch(config, repo, PROTECTED_BRANCH, original_head)
     except Exception as restore_err:  # noqa: BLE001
-        pytest.fail(
-            f'保护分支未被拒绝且回滚失败，请人工检查 {PROTECTED_BRANCH} 分支头: {restore_err}'
-        )
+        pytest.fail(f'保护分支未被拒绝且回滚失败，请人工检查 {PROTECTED_BRANCH} 分支头: {restore_err}')
     pytest.fail('服务端接受了受保护分支的非快进更新，保护规则可能已被修改')

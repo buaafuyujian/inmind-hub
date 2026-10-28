@@ -106,9 +106,7 @@ async def verify_object(
     """
     response: httpx.Response | None = None
     try:
-        response = await client.post(
-            url, headers=headers, json={'oid': oid, 'size': size}
-        )
+        response = await client.post(url, headers=headers, json={'oid': oid, 'size': size})
         if response.status_code != 200 or _looks_like_html(response):
             # 携带真实状态码：4xx/3xx 不烧重试预算立即上抛（C15 重试分类依据）。
             raise GiteaLfsVerifyError('Git LFS 实体验证失败', path=path, status_code=response.status_code)
@@ -122,9 +120,7 @@ async def verify_object(
         client.cookies.clear()  # S2：每个 action 结束清 Cookie
 
 
-async def _file_chunks(
-    path: Path, chunk_size: int, on_bytes: Callable[[int], None] | None
-) -> AsyncIterator[bytes]:
+async def _file_chunks(path: Path, chunk_size: int, on_bytes: Callable[[int], None] | None) -> AsyncIterator[bytes]:
     """按块读取文件用于上传；读取在工作线程执行，回调仍在事件循环执行。"""
     # open/close 由上下文管理器统一负责，避免取消发生在工作线程 open 期间时泄漏句柄。
     with path.open('rb') as stream:
@@ -138,4 +134,3 @@ def _looks_like_html(response: httpx.Response) -> bool:
     """S4：text/html 一律视为错误页，不看状态码。"""
     media_type = response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
     return 'text/html' in media_type
-

@@ -230,9 +230,7 @@ async def test_mixed_lfs_and_repeated_oid_downloaded_once(httpserver, tmp_path):
     def batch_handler(request: Request) -> Response:
         seen_batch['auth'] = request.headers.get('Authorization')
         seen_batch['body'] = json.loads(request.data)
-        return json_response(
-            batch_dict(DATA, href=href, headers={'Authorization': 'Bearer object-only'})
-        )
+        return json_response(batch_dict(DATA, href=href, headers={'Authorization': 'Bearer object-only'}))
 
     httpserver.expect_request(BATCH_URI).respond_with_handler(batch_handler)
     httpserver.expect_request('/lfs-object').respond_with_response(Response(response=DATA))
@@ -418,9 +416,7 @@ async def _lfs_action_for_href(httpserver, tmp_path, payload):
     """直接调用 _lfs_action，仅 batch 响应相关。"""
     httpserver.expect_request(BATCH_URI).respond_with_response(json_response(payload))
     async with make_downloader(httpserver, tmp_path) as downloader:
-        return await downloader._lfs_action(
-            {'oid': hashlib.sha256(DATA).hexdigest(), 'size': len(DATA)}, 'a.json'
-        )
+        return await downloader._lfs_action({'oid': hashlib.sha256(DATA).hexdigest(), 'size': len(DATA)}, 'a.json')
 
 
 @pytest.mark.parametrize(
@@ -513,9 +509,7 @@ async def test_redirect_https_downgrade_rejected(httpserver, tmp_path):
     async with make_downloader(httpserver, tmp_path) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         with pytest.raises(GiteaLfsDownloadError):
-            await downloader._stream(
-                'https://objects.example/data', tmp_path / '0', 'a.bin', 10, headers={}, lfs=True
-            )
+            await downloader._stream('https://objects.example/data', tmp_path / '0', 'a.bin', 10, headers={}, lfs=True)
     # 降级目标绝不发起请求。
     assert len(stub.requests) == 1
 
@@ -550,9 +544,7 @@ async def test_redirect_limit_enforced(httpserver, tmp_path):
     async with make_downloader(httpserver, tmp_path) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         with pytest.raises(GiteaLfsDownloadError):
-            await downloader._stream(
-                httpserver.url_for('/start'), tmp_path / '0', 'a.bin', 0, headers={}, lfs=True
-            )
+            await downloader._stream(httpserver.url_for('/start'), tmp_path / '0', 'a.bin', 0, headers={}, lfs=True)
     # 第 6 个响应（hop == 5）直接报错，最多发出 6 次请求。
     assert len(stub.requests) == 6
 

@@ -146,12 +146,10 @@ LFS batch、LFS 对象传输全链路可用），支持环境变量默认值（I
 
 ```python
 handle = TransferHandle()
-unsubscribe = handle.on_event(
-    lambda event: print(event.kind, event.path, event.bytes_done, event.bytes_total)
-)
+unsubscribe = handle.on_event(lambda event: print(event.kind, event.path, event.bytes_done, event.bytes_total))
 
 snapshot = handle.snapshot()  # 不可变快照：文件与字节的完成数/总数，适合 UI 轮询
-unsubscribe()                 # 不再需要事件时取消订阅
+unsubscribe()  # 不再需要事件时取消订阅
 ```
 
 调用方通过 `progress=handle` 将句柄传给上传或下载入口。事件类型为 `file_start`、`file_bytes`、

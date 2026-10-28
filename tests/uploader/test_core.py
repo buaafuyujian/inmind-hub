@@ -399,7 +399,15 @@ async def test_action_with_embedded_credentials_rejected(httpserver, tmp_path, o
     httpserver.expect_oneshot_request(re.compile(BATCH_URI)).respond_with_response(
         Response(
             response=json.dumps(
-                {'objects': [{'oid': OID, 'size': SIZE, 'actions': {'upload': {'href': 'https://user:pass@store.example/obj'}}}]}
+                {
+                    'objects': [
+                        {
+                            'oid': OID,
+                            'size': SIZE,
+                            'actions': {'upload': {'href': 'https://user:pass@store.example/obj'}},
+                        }
+                    ]
+                }
             ),
             content_type='application/json',
         )
@@ -477,8 +485,9 @@ async def test_progress_failed_event_on_put_error(httpserver, tmp_path, object_s
     # C15 起 5xx 走退避重试（oneshot 之后的重试命中默认 500，持续失败直至耗尽）。
     object_server.expect_oneshot_request('/obj').respond_with_response(Response(status=500))
 
-    async with make_uploader(httpserver, progress=handle, max_retries=2, backoff_base=0.001,
-                             backoff_cap=0.001) as uploader:
+    async with make_uploader(
+        httpserver, progress=handle, max_retries=2, backoff_base=0.001, backoff_cap=0.001
+    ) as uploader:
         with pytest.raises(InmindHubRetryExhausted) as exc_info:
             await uploader.upload([make_artifact(tmp_path)])
     assert exc_info.value.original_code == 'GITEA_LFS_UPLOAD_ERROR'

@@ -68,9 +68,9 @@ class UploadOutcome:
     commit_sha: str
     base_commit: str
     branch_created: bool
-    uploaded: int      # 实际 PUT 的 LFS 实体数
-    skipped: int       # 服务端已有而零流量跳过的实体数
-    bytes_sent: int    # PUT 发送字节总数
+    uploaded: int  # 实际 PUT 的 LFS 实体数
+    skipped: int  # 服务端已有而零流量跳过的实体数
+    bytes_sent: int  # PUT 发送字节总数
 
 
 # 提交初始 1 次 + 结果未知/快照过期重试 2 次（计划 C15）。
@@ -193,9 +193,7 @@ def _scan_one(path: str, local: Path, patterns: tuple[str, ...], threshold: int)
     )
 
 
-def _threshold_literal_patterns(
-    artifacts: list[UploadArtifact], patterns: tuple[str, ...]
-) -> tuple[str, ...]:
+def _threshold_literal_patterns(artifacts: list[UploadArtifact], patterns: tuple[str, ...]) -> tuple[str, ...]:
     """为"阈值命中但未命中任何 pattern"的 LFS 文件生成根锚定字面模式。
 
     零字节文件不判 LFS（_scan_one 已保证 lfs=True 时 size>0），这里无需再判。
@@ -267,6 +265,3 @@ __all__ = [
     'UploadOutcome',
     'upload_files',
 ]
-
-
-

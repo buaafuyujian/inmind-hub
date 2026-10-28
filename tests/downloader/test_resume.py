@@ -341,6 +341,7 @@ async def test_stale_fragment_restarts_full_download(httpserver, tmp_path, stage
     _, sent = stub.requests[0]
     assert 'Range' not in sent
 
+
 async def test_lfs_resume_across_presigned_url_rotation(httpserver, tmp_path):
     """预签名 URL 存储续传：URL 变了但 (oid, size) 一致，仍从断点续传。
 

@@ -85,15 +85,17 @@ class TestResolvePrecedence:
 
     def test_resolve_already_resolved_is_idempotent(self):
         """已解析配置再次解析时不受新环境变量影响。"""
-        first = HubConfig(
-            base_url='https://gitea.example.com', token='explicit', max_workers=2
-        ).resolve(env={'INMIND_HUB_CHUNK_SIZE': '1024'})
-        second = first.resolve(env={
-            'INMIND_HUB_BASE_URL': 'https://other.example.com',
-            'INMIND_HUB_TOKEN': 'other',
-            'INMIND_HUB_MAX_WORKERS': '8',
-            'INMIND_HUB_CHUNK_SIZE': '2048',
-        })
+        first = HubConfig(base_url='https://gitea.example.com', token='explicit', max_workers=2).resolve(
+            env={'INMIND_HUB_CHUNK_SIZE': '1024'}
+        )
+        second = first.resolve(
+            env={
+                'INMIND_HUB_BASE_URL': 'https://other.example.com',
+                'INMIND_HUB_TOKEN': 'other',
+                'INMIND_HUB_MAX_WORKERS': '8',
+                'INMIND_HUB_CHUNK_SIZE': '2048',
+            }
+        )
         assert second == first
 
     def test_invalid_env_value_raises(self):
@@ -191,5 +193,6 @@ class TestFieldRegistrationInvariant:
         assert config_mod._INT_FIELDS.isdisjoint(config_mod._BOOL_FIELDS)
         assert config_mod._FLOAT_FIELDS.isdisjoint(config_mod._BOOL_FIELDS)
         strings = set(config_mod._ENV_VARS) - typed
-        assert strings == {'base_url', 'token', 'lfs_user_agent', 'raw_user_agent'}, \
+        assert strings == {'base_url', 'token', 'lfs_user_agent', 'raw_user_agent'}, (
             '新增 string 字段请显式加入本断言集合（静默走 string 分支的护栏）'
+        )

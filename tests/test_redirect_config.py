@@ -17,6 +17,7 @@ from tests.downloader.support import FakeResponse, StubClient, make_downloader
 # HubConfig：新配置项解析
 # ---------------------------------------------------------------------------
 
+
 def test_redirect_config_defaults() -> None:
     """缺省（无显式参数、无 env）时：跟随重定向开、跳数上限 5。"""
     cfg = HubConfig().resolve(env={})
@@ -46,9 +47,7 @@ def test_env_bool_invalid_rejected() -> None:
 
 def test_explicit_param_overrides_env() -> None:
     """显式 False 必须穿透 env 的 true——or 语义会把 False 吞掉，回归锚点。"""
-    cfg = HubConfig(lfs_follow_redirects=False).resolve(
-        env={'INMIND_HUB_LFS_FOLLOW_REDIRECTS': 'true'}
-    )
+    cfg = HubConfig(lfs_follow_redirects=False).resolve(env={'INMIND_HUB_LFS_FOLLOW_REDIRECTS': 'true'})
     assert cfg.lfs_follow_redirects is False
 
 
@@ -74,11 +73,10 @@ def test_hops_above_maximum_rejected() -> None:
 # 传输层：开关与上限经 Downloader 配置快照生效
 # ---------------------------------------------------------------------------
 
+
 async def _lfs_stream(downloader, tmp_path, stub):
     downloader._client = stub  # type: ignore[assignment]
-    await downloader._stream(
-        'http://objects.example/data', tmp_path / '0', 'a.bin', 0, headers={}, lfs=True
-    )
+    await downloader._stream('http://objects.example/data', tmp_path / '0', 'a.bin', 0, headers={}, lfs=True)
 
 
 async def test_follow_disabled_rejects_redirect(httpserver, tmp_path):

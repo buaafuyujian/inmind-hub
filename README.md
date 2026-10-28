@@ -37,18 +37,18 @@ from pathlib import Path
 import inmind_hub
 
 config = inmind_hub.HubConfig(
-    base_url="https://gitea.example.com",
-    token="<personal-access-token>",
+    base_url='https://gitea.example.com',
+    token='<personal-access-token>',
 )
 
 # 下载整个仓库到本地目录（同步外观）
 # 已有事件循环的环境（Web 服务、notebook）请改用 inmind_hub.download_async
 files = inmind_hub.download(
     config,
-    repo="owner/dataset",
+    repo='owner/dataset',
     # 当前要求 40/64 位完整提交 SHA，不是分支名
-    commit="0123456789abcdef0123456789abcdef01234567",
-    directory="./dataset",  # 不存在时自动创建
+    commit='0123456789abcdef0123456789abcdef01234567',
+    directory='./dataset',  # 不存在时自动创建
 )
 for f in files:
     print(f.path, f.local)
@@ -56,12 +56,12 @@ for f in files:
 # 上传：整体覆盖目标分支（不存在则新建，不保留旧历史）
 outcome = inmind_hub.upload(
     config,
-    repo="owner/dataset",
-    branch="import-task-42",
-    message="import: task 42",
-    author_name="Alice",
-    author_email="alice@example.com",
-    files={"images/a.jpg": Path("local/a.jpg")},  # {仓库相对路径: 本地路径}
+    repo='owner/dataset',
+    branch='import-task-42',
+    message='import: task 42',
+    author_name='Alice',
+    author_email='alice@example.com',
+    files={'images/a.jpg': Path('local/a.jpg')},  # {仓库相对路径: 本地路径}
 )
 print(outcome.commit_sha)
 ```
@@ -70,13 +70,13 @@ print(outcome.commit_sha)
 
 ```python
 handle = inmind_hub.TransferHandle()
-handle.on_event(lambda e: print(e.kind, e.path, e.bytes_done, "/", e.bytes_total))
+handle.on_event(lambda e: print(e.kind, e.path, e.bytes_done, '/', e.bytes_total))
 
 inmind_hub.download(
     config,
-    "owner/dataset",
-    "0123456789abcdef0123456789abcdef01234567",  # 当前要求 40/64 位完整提交 SHA，不是分支名
-    "./dataset",
+    'owner/dataset',
+    '0123456789abcdef0123456789abcdef01234567',  # 当前要求 40/64 位完整提交 SHA，不是分支名
+    './dataset',
     progress=handle,
 )
 print(handle.snapshot())  # 不可变快照，适合 UI 轮询

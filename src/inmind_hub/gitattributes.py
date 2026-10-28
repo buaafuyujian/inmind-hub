@@ -54,9 +54,9 @@ def _pattern_to_regex(pattern: str) -> tuple[re.Pattern[str], bool]:
             i += 2
             continue
         if c == '*':
-            if body[i:i + 2] == '**':
+            if body[i : i + 2] == '**':
                 i += 2
-                if body[i:i + 1] == '/':
+                if body[i : i + 1] == '/':
                     i += 1
                     out.append('(?:.*/)?')  # '**/' 允许匹配零层目录
                 else:
@@ -72,7 +72,7 @@ def _pattern_to_regex(pattern: str) -> tuple[re.Pattern[str], bool]:
         if c == '[':
             end = body.find(']', i + 1)
             if end > i + 1:
-                cls = body[i + 1:end]
+                cls = body[i + 1 : end]
                 if cls.startswith('!'):
                     cls = '^' + cls[1:]
                 out.append('[' + cls + ']')

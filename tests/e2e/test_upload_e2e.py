@@ -85,7 +85,7 @@ def _headers(config: HubConfig) -> dict:
 
 def _rest(config: HubConfig, method: str, path: str, **kwargs: object) -> httpx.Response:
     """Gitea REST 直连（与提交器 e2e 同一 token 头约定）。"""
-    url = f"{config.base_url.rstrip('/')}{path}"
+    url = f'{config.base_url.rstrip("/")}{path}'
     with httpx.Client(timeout=30) as client:
         return client.request(method, url, headers=_headers(config), **kwargs)
 
@@ -102,7 +102,8 @@ def _raw_file(config: HubConfig, repo: str, branch: str, path: str) -> httpx.Res
     """REST raw 端点读取分支上的文件（404 由调用方按语义处理）。"""
     quoted = quote(repo, safe='/')
     return _rest(
-        config, 'GET',
+        config,
+        'GET',
         f'/api/v1/repos/{quoted}/raw/{quote(path)}?ref={quote(branch, safe="")}',
     )
 
@@ -188,10 +189,7 @@ def test_upload_lfs_entity_full_chain(config, lfs_repo, temp_lfs_branch, tmp_pat
     assert _branch_head(config, lfs_repo, temp_lfs_branch) == outcome.commit_sha
 
     # 分支上的文件必须是 LFS pointer 文本（而不是实体原文）
-    pointer = (
-        f'version https://git-lfs.github.com/spec/v1\n'
-        f'oid sha256:{oid}\nsize {len(content)}\n'
-    ).encode()
+    pointer = (f'version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {len(content)}\n').encode()
     assert _raw_file(config, lfs_repo, temp_lfs_branch, 'images/sample.png').content == pointer
 
     # 实体真实落地：LFS verify 端点（git-lfs 规范路由，非 /api/v1）对
@@ -201,7 +199,7 @@ def test_upload_lfs_entity_full_chain(config, lfs_repo, temp_lfs_branch, tmp_pat
     # Gitea 1.24 的 LFS 媒体类型校验要求 Accept 同媒型，缺一即 415
     # （实测探明；SDK 传输层不需要是因为 Gitea 上传不返回 verify action）。
     headers['Accept'] = 'application/vnd.git-lfs+json'
-    url = f"{config.base_url.rstrip('/')}/{lfs_repo}/info/lfs/verify"
+    url = f'{config.base_url.rstrip("/")}/{lfs_repo}/info/lfs/verify'
     with httpx.Client(timeout=30) as client:
         resp = client.post(url, headers=headers, json={'oid': oid, 'size': len(content)})
     assert resp.status_code == 200, f'LFS 实体未落地: {resp.status_code} {resp.text}'

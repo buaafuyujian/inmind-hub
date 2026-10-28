@@ -119,14 +119,14 @@ async def test_disconnect_retry_resumes_from_breakpoint(httpserver, tmp_path):
 
 async def test_429_respects_retry_after(httpserver, tmp_path):
     """429 的 Retry-After 挂到异常属性，优先于指数退避；随后成功。"""
-    stub = ScriptedClient([
-        ScriptedResponse(429, {'Retry-After': '0'}),
-        ScriptedResponse(200, {'ETag': '"v1"'}, chunks=[PAYLOAD]),
-    ])
+    stub = ScriptedClient(
+        [
+            ScriptedResponse(429, {'Retry-After': '0'}),
+            ScriptedResponse(200, {'ETag': '"v1"'}, chunks=[PAYLOAD]),
+        ]
+    )
     # backoff_base=0.5：若 Retry-After 未生效会真的退避 0.5s+；用例秒过即证明被采纳
-    async with make_downloader(
-        httpserver, tmp_path, max_retries=2, backoff_base=0.5, backoff_cap=1.0
-    ) as downloader:
+    async with make_downloader(httpserver, tmp_path, max_retries=2, backoff_base=0.5, backoff_cap=1.0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         await _stream(downloader, tmp_path)
     assert (tmp_path / '0').read_bytes() == PAYLOAD
@@ -135,11 +135,13 @@ async def test_429_respects_retry_after(httpserver, tmp_path):
 
 async def test_size_mismatch_not_retried(httpserver, tmp_path):
     """大小不匹配是永久性错误：不重试、碎片按 C11 约定删除。"""
-    stub = ScriptedClient([
-        ScriptedResponse(200, chunks=[PAYLOAD]),
-        # 若误重试会消费这个响应；断言它原样留在队列中
-        ScriptedResponse(200, chunks=[PAYLOAD]),
-    ])
+    stub = ScriptedClient(
+        [
+            ScriptedResponse(200, chunks=[PAYLOAD]),
+            # 若误重试会消费这个响应；断言它原样留在队列中
+            ScriptedResponse(200, chunks=[PAYLOAD]),
+        ]
+    )
     async with make_downloader(httpserver, tmp_path, **FAST_RETRY) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         # 声明 15 字节、实际 16：超额即视为损坏

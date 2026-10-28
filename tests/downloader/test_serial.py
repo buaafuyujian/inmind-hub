@@ -5,6 +5,7 @@
 - download(max_workers=1) 自动路由到串行路径；
 - 失败即抛、已下载结果不静默吞掉（与并发 fail-fast 语义一致）。
 """
+
 from __future__ import annotations
 
 import pytest
@@ -31,8 +32,7 @@ async def test_download_serial_order_and_content(threaded_server, tmp_path):
         results = await downloader.download_serial(files)
 
     assert results == [
-        DownloadedFile(path=f'dir/f{i}.json', local=tmp_path / str(i), size=len(PAYLOAD))
-        for i in range(20)
+        DownloadedFile(path=f'dir/f{i}.json', local=tmp_path / str(i), size=len(PAYLOAD)) for i in range(20)
     ]
     for i in range(20):
         assert (tmp_path / str(i)).read_bytes() == PAYLOAD
@@ -81,6 +81,7 @@ async def test_download_serial_fail_fast_raises_first_failure(threaded_server, t
             await downloader.download_serial(files)
     assert exc_info.value.path == 'dir/f3.json'
 
+
 async def test_download_creates_missing_target_directory(threaded_server, tmp_path):
     meter = ConcurrencyMeter()
     threaded_server.expect_request(RAW_RE).respond_with_handler(metered_raw_handler(meter, PAYLOAD))
@@ -92,4 +93,3 @@ async def test_download_creates_missing_target_directory(threaded_server, tmp_pa
 
     assert len(results) == 1
     assert (nested / '0').read_bytes() == PAYLOAD
-

@@ -6,6 +6,7 @@
 - 未 resolve 的 config 自动 resolve；
 - 已在事件循环中调用时抛 RuntimeError（引导改用异步 API）。
 """
+
 from __future__ import annotations
 
 import re
@@ -36,9 +37,7 @@ def make_config(server: HTTPServer, *, max_workers: int) -> HubConfig:
 def test_sync_download_serial(httpserver, tmp_path):
     httpserver.expect_request(RAW_RE).respond_with_data(PAYLOAD)
     files = [entry(f'dir/f{i}.json', len(PAYLOAD)) for i in range(6)]
-    results = sync.download(
-        make_config(httpserver, max_workers=1), 'owner/repo', COMMIT, tmp_path, files=files
-    )
+    results = sync.download(make_config(httpserver, max_workers=1), 'owner/repo', COMMIT, tmp_path, files=files)
     assert [r.path for r in results] == [f'dir/f{i}.json' for i in range(6)]
     for i in range(6):
         assert (tmp_path / str(i)).read_bytes() == PAYLOAD
@@ -64,26 +63,20 @@ def test_sync_download_resolves_partial_config(httpserver, tmp_path, monkeypatch
 def test_sync_download_concurrent(threaded_server, tmp_path):
     threaded_server.expect_request(RAW_RE).respond_with_data(PAYLOAD)
     files = [entry(f'dir/f{i}.json', len(PAYLOAD)) for i in range(30)]
-    results = sync.download(
-        make_config(threaded_server, max_workers=8), 'owner/repo', COMMIT, tmp_path, files=files
-    )
+    results = sync.download(make_config(threaded_server, max_workers=8), 'owner/repo', COMMIT, tmp_path, files=files)
     assert len(results) == 30
     for i in range(30):
         assert (tmp_path / str(i)).read_bytes() == PAYLOAD
 
 
 def test_sync_download_walks_tree_when_files_none(httpserver, tmp_path):
-    httpserver.expect_request(
-        f'{API}/contents', query_string={'ref': COMMIT}
-    ).respond_with_json(
+    httpserver.expect_request(f'{API}/contents', query_string={'ref': COMMIT}).respond_with_json(
         [
             {'name': 'images', 'path': 'images', 'type': 'dir'},
             {'name': 'a.txt', 'path': 'a.txt', 'type': 'file', 'size': len(PAYLOAD)},
         ]
     )
-    httpserver.expect_request(
-        f'{API}/contents/images', query_string={'ref': COMMIT}
-    ).respond_with_json(
+    httpserver.expect_request(f'{API}/contents/images', query_string={'ref': COMMIT}).respond_with_json(
         [{'name': 'b.txt', 'path': 'images/b.txt', 'type': 'file', 'size': len(PAYLOAD)}]
     )
     httpserver.expect_request(RAW_RE).respond_with_data(PAYLOAD)
