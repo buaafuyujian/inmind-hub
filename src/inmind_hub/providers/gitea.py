@@ -19,6 +19,7 @@ import httpx
 
 from ..config import DEFAULT_RAW_USER_AGENT, HubConfig
 from ..errors import (
+    BranchNotFound,
     DatasetRepositoryNotFound,
     GiteaError,
     GiteaFileNotFound,
@@ -26,7 +27,7 @@ from ..errors import (
     GiteaNotDirectory,
 )
 from ..http import create_async_client, raise_for_unexpected_status
-from ..paths import valid_commit, valid_relative_path
+from ..paths import valid_branch_name, valid_commit, valid_relative_path
 from ..retry import RetryPolicy, with_retry
 from .base import BranchInfo, FileEntry
 
@@ -128,6 +129,19 @@ class GiteaProvider:
         from ..git_transport import create_git_transport
 
         return create_git_transport(self._config, repo)
+
+    async def get_branch(self, repo: str, branch: str) -> BranchInfo:
+        """通过单分支端点固定 HEAD，避免为一次下载读取所有分页。"""
+        if not valid_branch_name(branch):
+            raise ValueError('分支名不合法')
+        payload = await self._get_json(
+            f'{self._repo_path(repo)}/branches/{quote(branch, safe="")}',
+            not_found=BranchNotFound,
+        )
+        info = _parse_branch(payload)
+        if info.name != branch:
+            raise GiteaInvalidResponse()
+        return info
 
     async def list_branches(self, repo: str) -> list[BranchInfo]:
         """读取全部分支分页，返回供调用方选择并固定目录版本的 name、commit。"""

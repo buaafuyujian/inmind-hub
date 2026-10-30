@@ -19,6 +19,7 @@
 
 ```python
 class RepoProvider(Protocol):
+    async def get_branch(self, repo, branch) -> BranchInfo
     async def list_branches(self, repo) -> list[BranchInfo]
     async def list_files(self, repo, ref, path) -> list[FileEntry]
     def file_download_url(self, repo, commit, path) -> tuple[url, headers]

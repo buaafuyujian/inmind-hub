@@ -25,6 +25,10 @@ from .uploader import UploadOutcome, upload_files
 
 async def _resolve_branch(provider: RepoProvider, repo: str, branch: str) -> str:
     """把分支固定为当前 HEAD，保证一次下载使用同一个仓库快照。"""
+    get_branch = getattr(provider, 'get_branch', None)
+    if callable(get_branch):
+        return (await get_branch(repo, branch)).commit
+    # 兼容尚未实现单分支查询的旧自定义 Provider。
     branches = await provider.list_branches(repo)
     for candidate in branches:
         if candidate.name == branch:

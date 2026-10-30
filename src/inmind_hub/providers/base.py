@@ -37,6 +37,10 @@ class FileEntry:
 class RepoProvider(Protocol):
     """宿主适配器协议；M3 的 GitLabProvider 实现同一组方法。"""
 
+    async def get_branch(self, repo: str, branch: str) -> BranchInfo:
+        """读取单个分支并固定提交版本，避免下载时枚举全部分支。"""
+        ...
+
     async def list_branches(self, repo: str) -> list[BranchInfo]:
         """读取全部分支（含分页），返回 name 与固定提交版本。"""
         ...

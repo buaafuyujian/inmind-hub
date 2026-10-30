@@ -227,6 +227,7 @@ downloaded = await inmind_hub.download_async(download_request)
 
 ```python
 class RepoProvider(Protocol):
+    async def get_branch(self, repo: str, branch: str) -> BranchInfo: ...
     async def list_branches(self, repo: str) -> list[BranchInfo]: ...
     async def list_files(self, repo: str, ref: str, path: str = '') -> list[FileEntry]: ...
     def file_download_url(self, repo: str, commit: str, path: str) -> tuple[str, dict[str, str]]: ...
@@ -235,7 +236,7 @@ class RepoProvider(Protocol):
 该协议仅抽象下载所需的元数据。上传另有两个契约：`committer.base.RepoApi` 同步读取仓库快照，
 `committer.base.CommitProbe` 异步核对分支头与提交父；`GiteaCommitBackend` 同时实现二者，并保留
 `inmind_hub.uploader.CommitProbe` 兼容导出。当前 `GiteaProvider` 已实现，`GitLabProvider` 仍为占位，
-调用会抛 `NotImplementedError`；仅实现上述三个下载方法不会让 GitLab 上传自动可用。
+调用会抛 `NotImplementedError`；仅实现上述下载方法不会让 GitLab 上传自动可用。
 
 ## 与 Label Studio 的关系
 

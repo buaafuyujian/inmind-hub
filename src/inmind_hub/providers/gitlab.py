@@ -27,6 +27,10 @@ class GitLabProvider:
     此处只查元数据；客户端一律来自 http.py 工厂。
     """
 
+    async def get_branch(self, repo: str, branch: str) -> BranchInfo:
+        """TODO(GitLab 对接): GET /api/v4/projects/:id/repository/branches/:branch。"""
+        raise NotImplementedError('GitLabProvider 尚未实现（C17 搁置，见模块 docstring）')
+
     async def list_branches(self, repo: str) -> list[BranchInfo]:
         """TODO(GitLab 对接): GET /api/v4/projects/:id/repository/branches。"""
         raise NotImplementedError('GitLabProvider 尚未实现（C17 搁置，见模块 docstring）')

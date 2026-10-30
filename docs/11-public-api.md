@@ -844,6 +844,7 @@ await backend.aclose()
 
 | 方法 | 用途 |
 | --- | --- |
+| `get_branch(repo, branch)` | 直接读取目标分支及其固定提交 |
 | `list_branches(repo)` | 列出分支及其固定提交 |
 | `list_files(repo, ref, path='')` | 列出指定提交和目录下的条目 |
 | `file_download_url(repo, commit, path)` | 生成普通文件下载 URL 和请求头 |

@@ -43,6 +43,19 @@ def branch_row(name, sha=SHA):
 # ---------------------------------------------------------------------------
 
 
+async def test_get_branch_uses_single_branch_endpoint(httpserver):
+    httpserver.expect_request(f'{API}/branches/feature/data').respond_with_json(branch_row('feature/data'))
+    async with GiteaProvider(make_config(httpserver)) as provider:
+        assert await provider.get_branch(REPO, 'feature/data') == BranchInfo(name='feature/data', commit=SHA)
+
+
+async def test_get_branch_rejects_mismatched_response(httpserver):
+    httpserver.expect_request(f'{API}/branches/main').respond_with_json(branch_row('other'))
+    async with GiteaProvider(make_config(httpserver)) as provider:
+        with pytest.raises(GiteaInvalidResponse):
+            await provider.get_branch(REPO, 'main')
+
+
 async def test_list_branches_single_page(httpserver):
     httpserver.expect_request(f'{API}/branches', query_string={'page': '1', 'limit': '50'}).respond_with_json(
         [branch_row('main'), branch_row('dev', SHA256)]
