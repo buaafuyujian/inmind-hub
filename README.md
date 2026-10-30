@@ -29,6 +29,27 @@ pip install -e ".[dev]"
 
 要求 Python >= 3.10。
 
+## CLI
+
+安装后提供 `inmind` 命令。Token 从 `INMIND_HUB_TOKEN` 读取，服务地址可用
+`INMIND_HUB_BASE_URL` 或 `--base-url` 配置。
+
+```bash
+inmind download owner/dataset --revision main --local-dir ./dataset
+
+inmind upload owner/dataset ./upload_data \
+  --revision import-task-42 \
+  --message 'import: task 42' \
+  --author-name Alice \
+  --author-email alice@example.com \
+  --dry-run
+```
+
+上传支持重复的 `--include` / `--exclude` pattern 和 `--json`。实际执行完整替换时，
+交互终端需要输入 `yes`，非交互环境必须显式传 `--yes`。`--dry-run` 不访问网络，也不生成
+或修改 `.gitignore`。退出码：0 成功、1 一般失败/取消、2 参数错误、3 认证/权限、4 资源不存在、
+5 传输失败、130 中断。
+
 ## 快速开始
 
 ```python

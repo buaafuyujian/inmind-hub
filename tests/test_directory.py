@@ -70,3 +70,20 @@ def test_collect_directory_files_rejects_missing_directory_and_invalid_ignore(tm
     (tmp_path / '.gitignore').write_bytes(b'\xff')
     with pytest.raises(ValueError, match='UTF-8'):
         collect_directory_files(tmp_path)
+
+
+def test_collect_directory_files_include_exclude_and_read_only_plan(tmp_path: Path):
+    (tmp_path / 'data').mkdir()
+    (tmp_path / 'data/a.json').write_text('{}')
+    (tmp_path / 'data/b.json').write_text('{}')
+    (tmp_path / 'data/c.txt').write_text('c')
+
+    files = collect_directory_files(
+        tmp_path,
+        include=['data/*.json'],
+        exclude=['**/b.json'],
+        write_gitignore=False,
+    )
+
+    assert set(files) == {'data/a.json'}
+    assert not (tmp_path / '.gitignore').exists()

@@ -16,6 +16,9 @@ dependencies = [
     "pathspec>=0.12",
 ]
 
+[project.scripts]
+inmind = "inmind_hub.cli:main"
+
 [project.optional-dependencies]
 dev = [
     "mypy>=1.10",

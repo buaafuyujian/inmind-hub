@@ -9,7 +9,7 @@
 | Q3 | 跨任务内容寻址缓存 | ✅ 已确认 | 本阶段不做；M4 后若重复导入场景传输占比高再单独立项（D3） |
 | Q4 | HTTP 客户端 | ✅ 已确认 | httpx，同步+异步双入口（D4） |
 | Q5 | Python 最低版本 | ✅ 已确认 | 3.10（D5） |
-| Q6 | CLI | ✅ 已确认 | 暂不做，库稳定后再加 |
+| Q6 | CLI | ✅ 已实现 | `inmind download/upload`、dry-run、过滤、JSON 与安全确认 |
 | Q7 | 并发与性能参数 | ✅ 已确认（2026-10-19 二次修订） | 支持环境变量；凭证为 base_url/token，username 已移除——Gitea 1.24.3 实测（公开+私有仓库）`Authorization: token` 头在 API、LFS batch、LFS 对象 GET 均可用（D7 修订） |
 | Q8 | 包名与发布方式 | ✅ 已确认 | inmind-hub，发布方式后议（D8） |
 | Q9 | LFS pattern 模板 | ✅ 已确认 | HF Hub 默认模板 ∪ ModelScope 列表并集，可配置追加（D9） |
