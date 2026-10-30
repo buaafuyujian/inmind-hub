@@ -13,6 +13,7 @@ authors = [{ name = "buaafuyujian" }]
 dependencies = [
     "httpx>=0.27",
     "dulwich>=0.22",
+    "pathspec>=0.12",
 ]
 
 [project.optional-dependencies]

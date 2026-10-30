@@ -98,6 +98,10 @@ outcome = client.upload_directory(
 - 目标分支不存在时，创建只含本次文件清单的无父根提交；
 - 空仓库同样从根提交开始。
 
+目录上传按 `.gitignore` 过滤文件：优先使用目录中已有的 `.gitignore`；不存在时，
+使用 `gitignore_content` 生成；两者都没有时生成内置默认规则。生成或已有的
+`.gitignore` 也会随目录上传。Builder 提供同名 `.gitignore_content(...)` 方法。
+
 
 进度观测（轮询快照或事件回调二选一）：
 

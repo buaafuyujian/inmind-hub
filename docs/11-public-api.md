@@ -215,6 +215,7 @@ upload(
     mode=None,
     policy=None,
     gitattributes_content=None,
+    gitignore_content=None,
     committer=None,
     progress=None,
     backend=None,
@@ -349,7 +350,8 @@ upload_directory(
 ) -> UploadOutcome
 ```
 
-递归收集 `directory` 中的全部文件，并以其相对 `directory` 的 POSIX 路径作为仓库路径。
+递归收集 `directory` 中未被 `.gitignore` 忽略的文件，并以其相对 `directory` 的 POSIX 路径作为仓库路径。
+优先使用目录已有的 `.gitignore`；不存在时根据 `gitignore_content` 生成，未提供参数时生成内置默认规则。
 
 ```python
 outcome = inmind_hub.upload_directory(
@@ -397,6 +399,7 @@ outcome = await inmind_hub.upload_directory_async(
 | `mode` | `str \| UploadMode` | 否 | `UploadMode.REPLACE`（`'replace'`） | 上传模式；字符串和枚举均可，省略时使用替换模式 |
 | `policy` | `GitattributesPolicy \| None` | 否 | `None`，实际按 `AUTO` | `.gitattributes` 生成策略 |
 | `gitattributes_content` | `bytes \| None` | `CUSTOM` 时必填 | `None` | 自定义 `.gitattributes` 内容 |
+| `gitignore_content` | `str \| bytes \| None` | 否 | `None` | 目录无 `.gitignore` 时生成的自定义内容；已有文件优先 |
 | `committer` | `Committer \| None` | 否 | `None` | 自定义提交器 |
 | `progress` | `TransferHandle \| None` | 否 | `None` | LFS 上传进度句柄 |
 | `backend` | `HubBackend \| None` | 否 | `None` | 自定义完整后端 |

@@ -1,0 +1,25 @@
+# Version control metadata
+.git/
+.hg/
+.svn/
+
+# Local credentials and environment settings
+.env
+.env.*
+!.env.example
+
+# Python and tool caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# InMind Hub incomplete transfers
+*.part
+*.part.meta
+*.lfs.part

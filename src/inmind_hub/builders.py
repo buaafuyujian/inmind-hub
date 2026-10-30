@@ -101,6 +101,7 @@ class UploadBuilder:
         self._mode: str | UploadMode = UploadMode.REPLACE
         self._policy = GitattributesPolicy.AUTO
         self._gitattributes_content: bytes | None = None
+        self._gitignore_content: str | bytes | None = None
         self._committer: Committer | None = None
         self._progress: TransferHandle | None = None
         self._backend: HubBackend | None = None
@@ -146,6 +147,10 @@ class UploadBuilder:
         self._gitattributes_content = content
         return self
 
+    def gitignore_content(self, content: str | bytes) -> UploadBuilder:
+        self._gitignore_content = content
+        return self
+
     def committer(self, committer: Committer) -> UploadBuilder:
         self._committer = committer
         return self
@@ -163,7 +168,7 @@ class UploadBuilder:
             raise ValueError('files 与 directory 不能同时设置')
         files = self._files
         if files is None and self._directory is not None:
-            files = collect_directory_files(self._directory)
+            files = collect_directory_files(self._directory, gitignore_content=self._gitignore_content)
         _require_fields(
             'upload',
             {

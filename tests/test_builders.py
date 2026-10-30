@@ -112,7 +112,11 @@ def test_upload_builder_builds_directory_request_with_default_mode(tmp_path: Pat
         .build()
     )
 
-    assert request.files == {'a.txt': root / 'a.txt', 'nested/b.txt': root / 'nested/b.txt'}
+    assert request.files == {
+        '.gitignore': root / '.gitignore',
+        'a.txt': root / 'a.txt',
+        'nested/b.txt': root / 'nested/b.txt',
+    }
     assert request.mode is inmind_hub.UploadMode.REPLACE
     assert request.policy is inmind_hub.GitattributesPolicy.AUTO
 

@@ -196,7 +196,7 @@ def test_upload_directory_and_client(httpserver, tmp_path):
     )
 
     assert outcome.commit_sha == 'c' * 40
-    assert {item.path for item in fake.requests[0].files} == {'a.txt', 'nested/b.txt'}
+    assert {item.path for item in fake.requests[0].files} == {'.gitignore', 'a.txt', 'nested/b.txt'}
 
 
 async def test_sync_facade_rejects_running_loop(httpserver, tmp_path):
