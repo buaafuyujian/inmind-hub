@@ -150,6 +150,16 @@ outcome = client.upload(upload_request)
 
 Builder 只创建 `DownloadRequest` / `UploadRequest`，不执行网络操作；Client 接收 `.build()` 的结果，并使用请求对象中的配置。
 
+异步服务需要连续执行多个操作时，可用 `AsyncClient` 复用 Backend 和连接池：
+
+```python
+async with inmind_hub.AsyncClient(config) as async_client:
+    first = await async_client.download_async('owner/dataset', 'main', './first')
+    second = await async_client.download_async('owner/other-dataset', 'main', './second')
+```
+
+`AsyncClient` 会关闭自己创建的 Backend；通过 `backend=` 注入的 Backend 仍由调用方管理。
+
 ## 配置
 
 ### 从仓库 URL 解析配置

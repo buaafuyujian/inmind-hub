@@ -471,6 +471,18 @@ outcome = client.upload_directory(
 )
 ```
 
+### 6.3 `AsyncClient`：跨操作复用连接
+
+```python
+async with inmind_hub.AsyncClient(config) as client:
+    files = await client.download_async('owner/dataset', 'main', './dataset')
+```
+
+`AsyncClient` 提供 `download_async()`、`upload_async()` 和 `upload_directory_async()`，参数与
+包级异步函数一致，但普通参数形态不传 `config`。首次普通操作懒创建并复用 `GiteaBackend`，
+退出上下文时关闭。也可通过 `AsyncClient(config, backend=backend)` 注入 Backend；此时 Backend
+由调用方关闭。请求对象形态继续使用请求中的独立配置，不强制复用客户端 Backend。
+
 ## 7. 请求对象
 
 请求对象是不可变 dataclass，适合在任务队列、服务层或复杂调用中集中保存参数。

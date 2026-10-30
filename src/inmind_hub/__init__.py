@@ -6,6 +6,7 @@ mode='replace'，调用方需注意完整文件树替换语义。
 
 from .aio import download_async, upload_async, upload_directory_async
 from .api import download, upload, upload_directory
+from .async_client import AsyncClient
 from .builders import DownloadBuilder, UploadBuilder
 from .client import Client
 from .committer import GitattributesPolicy
@@ -25,6 +26,7 @@ from .requests import DownloadRequest, UploadMode, UploadRequest
 from .uploader import UploadOutcome
 
 __all__ = [
+    'AsyncClient',
     'Client',
     'DownloadBuilder',
     'DownloadRequest',
