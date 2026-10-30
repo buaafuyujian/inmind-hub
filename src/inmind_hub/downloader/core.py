@@ -361,8 +361,10 @@ class Downloader:
         # pointer 阶段只是探路（131 字节左右）：进度目标切换为实体大小，已收
         # 的 pointer 字节不计入（可忽略开销），让 UI 显示"实体下载进度"。
         self.progress.file_resize(self._repo, path, pointer['size'])
-        href, action_headers = await self._lfs_action(pointer, path, client=client)
         try:
+            # Batch 申请也属于 owner 职责：这一步失败/取消时同样必须释放登记，
+            # 否则同 oid 的 waiter 会永远等不到结果。
+            href, action_headers = await self._lfs_action(pointer, path, client=client)
             await self._stream(
                 href,
                 destination,

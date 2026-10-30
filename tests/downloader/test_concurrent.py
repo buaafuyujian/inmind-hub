@@ -305,3 +305,32 @@ async def test_concurrent_beats_serial_threshold(benchmark_server, tmp_path):
     # 串行应显著慢于并发：假服务与事件循环同进程，靠 50ms/请求的 I/O
     # 等待压制 GIL 竞争，使吞吐随并发扩展（本地实测并发约为串行的 1/6）
     assert parallel_seconds <= serial_seconds * 0.4
+
+
+async def test_same_oid_waiter_released_when_owner_batch_fails(httpserver, tmp_path):
+    """Batch 阶段失败也要唤醒 waiter，而不是只处理实体下载失败。"""
+    pointer = {'oid': 'a' * 64, 'size': 1}
+    fail_batch = asyncio.Event()
+
+    async with make_concurrent_downloader(httpserver, tmp_path, max_workers=2) as downloader:
+        registry = core.OidRegistry()
+
+        async def blocked_batch(*args, **kwargs):
+            await fail_batch.wait()
+            raise RuntimeError('batch failed')
+
+        downloader._lfs_action = blocked_batch
+        owner = asyncio.create_task(
+            downloader._materialize_lfs(pointer, tmp_path / 'owner', registry, 'owner.bin', downloader._client)
+        )
+        await asyncio.sleep(0)
+        waiter = asyncio.create_task(
+            downloader._materialize_lfs(pointer, tmp_path / 'waiter', registry, 'waiter.bin', downloader._client)
+        )
+        await asyncio.sleep(0)
+        fail_batch.set()
+
+        with pytest.raises(RuntimeError, match='batch failed'):
+            await owner
+        with pytest.raises(RuntimeError, match='batch failed'):
+            await asyncio.wait_for(waiter, timeout=1)
