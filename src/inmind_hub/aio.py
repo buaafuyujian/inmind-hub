@@ -1,18 +1,4 @@
-"""异步公开 API（C16）：已有事件循环的调用方（Web 服务、notebook）直接使用。
-
-``upload_async`` / ``download_async`` 是包级异步门面；同步门面（api.py）
-以 asyncio.run 包装本模块——上传/下载的组装逻辑只有这一份，同步层薄到
-只剩驱动与"运行中事件循环"守卫。
-
-每个入口支持两种等价调用形态：位置参数（原样保留），或单个请求对象
-（DownloadRequest / UploadRequest，见 requests.py）；传请求对象时不得
-再传其他参数（TypeError）。coerce_* 把两种形态折叠为唯一请求对象，
-门面以下只面对请求对象。
-
-串行 / 并发的选择沿用各子包语义：``config.max_workers = 1`` 走串行路径，
-大于 1 走并发路径。提交器是同步实现，编排层（uploader.upload_files）已用
-asyncio.to_thread 包装，事件循环不被阻塞。
-"""
+"""异步公开门面：分支下载、显式替换上传和目录上传。"""
 
 from __future__ import annotations
 
@@ -21,7 +7,10 @@ from pathlib import Path
 
 from .committer import Committer, GitattributesPolicy
 from .config import HubConfig
+from .directory import collect_directory_files
 from .downloader import DownloadedFile, Downloader
+from .errors import BranchNotFound, RepositoryFileNotFound
+from .paths import valid_relative_path
 from .progress import TransferHandle
 from .providers import FileEntry, GiteaBackend, GiteaProvider, HubBackend, RepoBackend, RepoProvider
 from .requests import (
@@ -31,6 +20,15 @@ from .requests import (
     coerce_upload_request,
 )
 from .uploader import UploadOutcome, upload_files
+
+
+async def _resolve_branch(provider: RepoProvider, repo: str, branch: str) -> str:
+    """把分支固定为当前 HEAD，保证一次下载使用同一个仓库快照。"""
+    branches = await provider.list_branches(repo)
+    for candidate in branches:
+        if candidate.name == branch:
+            return candidate.commit
+    raise BranchNotFound(path=branch)
 
 
 async def _walk_files(provider: RepoProvider, repo: str, commit: str, path: str = '') -> list[FileEntry]:
@@ -55,30 +53,39 @@ async def _walk_files(provider: RepoProvider, repo: str, commit: str, path: str 
     return files
 
 
+async def _entries_for_paths(provider: RepoProvider, repo: str, commit: str, paths: Iterable[str]) -> list[FileEntry]:
+    """按父目录缓存元数据查询，把用户路径转换为下载器条目。"""
+    selected: list[FileEntry] = []
+    cache: dict[str, list[FileEntry]] = {}
+    seen: set[str] = set()
+    for path in paths:
+        if not isinstance(path, str) or not valid_relative_path(path):
+            raise ValueError(f'无效的仓库相对路径: {path!r}')
+        if path in seen:
+            continue
+        seen.add(path)
+        parent = path.rpartition('/')[0]
+        if parent not in cache:
+            cache[parent] = await provider.list_files(repo, commit, parent)
+        entry = next((item for item in cache[parent] if item.path == path and not item.is_directory), None)
+        if entry is None:
+            raise RepositoryFileNotFound(path=path)
+        selected.append(entry)
+    return selected
+
+
 async def download_async(
     config: HubConfig | DownloadRequest,
     repo: str | None = None,
-    commit: str | None = None,
+    branch: str | None = None,
     directory: str | Path | None = None,
-    files: Iterable[FileEntry] | None = None,
+    paths: Iterable[str] | None = None,
     progress: TransferHandle | None = None,
     *,
     provider: RepoBackend | None = None,
 ) -> list[DownloadedFile]:
-    """异步下载仓库 commit 下的文件到目录，返回下载结果列表。
-
-    首参数接受 HubConfig（位置参数形态，其余必填参数随后）或
-    DownloadRequest（请求对象形态，不得再传其他参数）。
-
-    ``files`` 为 None 时递归遍历仓库全部文件；显式传入时只下载给定清单。
-    ``directory`` 不存在时自动创建（含父级，由 Downloader 统一负责）。
-    ``config`` 未 resolve 时在此自动 resolve（显式参数 > 环境变量 > 默认值）。
-
-    ``provider`` 为完整下载后端注入点（RepoBackend 协议）：缺省创建
-    GiteaBackend 并由本函数负责关闭；显式传入时生命周期归调用方
-    （本函数不关闭），完整下载后端需同时实现 RepoProvider 与 TransportProvider。
-    """
-    request = coerce_download_request(config, repo, commit, directory, files, progress, provider)
+    """下载分支当前文件树；paths 可只选择部分仓库相对路径。"""
+    request = coerce_download_request(config, repo, branch, directory, paths, progress, provider)
     cfg = request.config.resolve()
     provider = request.provider
     owned: GiteaProvider | None = None
@@ -86,11 +93,13 @@ async def download_async(
         owned = GiteaBackend(cfg)
         provider = owned
     try:
-        entries = request.files
-        if entries is None:
-            entries = await _walk_files(provider, request.repo, request.commit)
+        commit = await _resolve_branch(provider, request.repo, request.branch)
+        if request.paths is None:
+            entries = await _walk_files(provider, request.repo, commit)
+        else:
+            entries = await _entries_for_paths(provider, request.repo, commit, request.paths)
         async with Downloader(
-            cfg, provider, request.repo, request.commit, request.directory, progress=request.progress
+            cfg, provider, request.repo, commit, request.directory, progress=request.progress
         ) as downloader:
             return await downloader.download(entries)
     finally:
@@ -102,43 +111,36 @@ async def upload_async(
     config: HubConfig | UploadRequest,
     repo: str | None = None,
     branch: str | None = None,
+    files: Mapping[str, Path] | Iterable[tuple[str, Path]] | None = None,
+    *,
     message: str | None = None,
     author_name: str | None = None,
     author_email: str | None = None,
-    files: Mapping[str, Path] | Iterable[tuple[str, Path]] | None = None,
-    *,
+    mode: str | None = None,
     policy: GitattributesPolicy | None = None,
     gitattributes_content: bytes | None = None,
     committer: Committer | None = None,
     progress: TransferHandle | None = None,
     backend: HubBackend | None = None,
 ) -> UploadOutcome:
-    """异步上传本地文件并整体覆盖目标分支（不存在则新建），返回发布汇总。
-
-    首参数接受 HubConfig（位置参数形态，其余必填参数随后）或
-    UploadRequest（请求对象形态，不得再传其他参数）。
-
-    ``files`` 为 {仓库相对路径: 本地路径} 映射或 (路径, 本地路径) 对清单。
-    已存在分支以目标 HEAD 为父提交；新分支创建无父根提交。默认分支允许写入。
-    失败时已上传实体不回滚（幂等可重跑）。
-    """
+    """上传文件映射；mode='replace' 明确表示完整替换目标分支文件树。"""
     request = coerce_upload_request(
         config,
         repo,
         branch,
+        files,
         message,
         author_name,
         author_email,
-        files,
+        mode,
         policy=policy,
         gitattributes_content=gitattributes_content,
         committer=committer,
         progress=progress,
         backend=backend,
     )
-    cfg = request.config.resolve()
     return await upload_files(
-        cfg,
+        request.config,
         request.repo,
         request.branch,
         request.message,
@@ -153,7 +155,35 @@ async def upload_async(
     )
 
 
-__all__ = [
-    'download_async',
-    'upload_async',
-]
+async def upload_directory_async(
+    config: HubConfig,
+    repo: str,
+    branch: str,
+    directory: str | Path,
+    *,
+    message: str,
+    author_name: str,
+    author_email: str,
+    mode: str,
+    policy: GitattributesPolicy | None = None,
+    gitattributes_content: bytes | None = None,
+    committer: Committer | None = None,
+    progress: TransferHandle | None = None,
+    backend: HubBackend | None = None,
+) -> UploadOutcome:
+    """递归上传目录，文件名按相对 directory 的 POSIX 路径写入仓库。"""
+    return await upload_async(
+        config,
+        repo,
+        branch,
+        collect_directory_files(directory),
+        message=message,
+        author_name=author_name,
+        author_email=author_email,
+        mode=mode,
+        policy=policy,
+        gitattributes_content=gitattributes_content,
+        committer=committer,
+        progress=progress,
+        backend=backend,
+    )

@@ -140,7 +140,16 @@ def test_upload_small_files_full_chain(config, repo, temp_branch, tmp_path):
     records.write_bytes(b'{"a": 1}\n{"a": 2}\n')
 
     files = {'README.md': readme, 'data/records.jsonl': records}
-    outcome = sync_upload(config, repo, temp_branch, MESSAGE, AUTHOR[0], AUTHOR[1], files)
+    outcome = sync_upload(
+        config,
+        repo,
+        temp_branch,
+        files,
+        message=MESSAGE,
+        author_name=AUTHOR[0],
+        author_email=AUTHOR[1],
+        mode='replace',
+    )
 
     assert outcome.branch_created is True
     assert outcome.uploaded == 0 and outcome.bytes_sent == 0  # 无 LFS 实体
@@ -155,10 +164,11 @@ def test_upload_small_files_full_chain(config, repo, temp_branch, tmp_path):
         config,
         repo,
         temp_branch,
-        f'{MESSAGE} (overwrite)',
-        AUTHOR[0],
-        AUTHOR[1],
         {'README.md': readme},
+        message=f'{MESSAGE} (overwrite)',
+        author_name=AUTHOR[0],
+        author_email=AUTHOR[1],
+        mode='replace',
     )
     assert second.branch_created is False
     assert second.base_commit == outcome.commit_sha
@@ -166,7 +176,7 @@ def test_upload_small_files_full_chain(config, repo, temp_branch, tmp_path):
     assert _raw_file(config, repo, temp_branch, 'README.md').status_code == 200
     assert _raw_file(config, repo, temp_branch, 'data/records.jsonl').status_code == 404
 
-    downloaded = sync_download(config, repo, second.commit_sha, tmp_path / 'downloaded-small')
+    downloaded = sync_download(config, repo, temp_branch, tmp_path / 'downloaded-small')
     by_path = {item.path: item for item in downloaded}
     assert by_path['README.md'].local == tmp_path / 'downloaded-small' / 'README.md'
     assert by_path['README.md'].local.read_bytes() == readme.read_bytes()
@@ -188,7 +198,16 @@ def test_upload_lfs_entity_full_chain(config, lfs_repo, temp_lfs_branch, tmp_pat
     oid = hashlib.sha256(content).hexdigest()
 
     files = {'images/sample.png': image}
-    outcome = sync_upload(config, lfs_repo, temp_lfs_branch, MESSAGE, AUTHOR[0], AUTHOR[1], files)
+    outcome = sync_upload(
+        config,
+        lfs_repo,
+        temp_lfs_branch,
+        files,
+        message=MESSAGE,
+        author_name=AUTHOR[0],
+        author_email=AUTHOR[1],
+        mode='replace',
+    )
 
     assert outcome.uploaded == 1
     assert outcome.skipped == 0
@@ -211,7 +230,7 @@ def test_upload_lfs_entity_full_chain(config, lfs_repo, temp_lfs_branch, tmp_pat
         resp = client.post(url, headers=headers, json={'oid': oid, 'size': len(content)})
     assert resp.status_code == 200, f'LFS 实体未落地: {resp.status_code} {resp.text}'
 
-    downloaded = sync_download(config, lfs_repo, outcome.commit_sha, tmp_path / 'downloaded-lfs')
+    downloaded = sync_download(config, lfs_repo, temp_lfs_branch, tmp_path / 'downloaded-lfs')
     by_path = {item.path: item for item in downloaded}
     local_image = by_path['images/sample.png'].local
     assert local_image == tmp_path / 'downloaded-lfs' / 'images' / 'sample.png'

@@ -4,7 +4,7 @@
 设计参考 `huggingface_hub` 与 `modelscope` 的传输层模式：传输协议坚持标准 git + Git LFS，下载元数据保留 per-provider REST 适配。
 上传提交由 dulwich 实现，仓库快照与提交结果核对仍使用 Gitea REST 能力。
 
-> 公开面自 C16 起冻结（只做加法演进），当前版本仍为 0.x，行为细节以 docs/ 契约文档为准。
+> 当前版本为 0.x，公开 API 与行为细节以 README 和 docs/ 契约文档为准。
 
 ## 特性
 
@@ -46,8 +46,7 @@ config = inmind_hub.HubConfig(
 files = inmind_hub.download(
     config,
     repo='owner/dataset',
-    # 当前要求 40/64 位完整提交 SHA，不是分支名
-    commit='0123456789abcdef0123456789abcdef01234567',
+    branch='main',
     directory='./dataset',  # 自动创建，并按仓库目录树恢复 images/a.jpg 等路径
 )
 for f in files:
@@ -59,12 +58,38 @@ outcome = inmind_hub.upload(
     config,
     repo='owner/dataset',
     branch='import-task-42',
+    files={'images/a.jpg': Path('local/a.jpg')},  # {仓库相对路径: 本地路径}
     message='import: task 42',
     author_name='Alice',
     author_email='alice@example.com',
-    files={'images/a.jpg': Path('local/a.jpg')},  # {仓库相对路径: 本地路径}
+    mode='replace',  # 必须显式确认完整替换
 )
 print(outcome.commit_sha)
+```
+
+### 更简洁的 Client 与目录上传
+
+```python
+client = inmind_hub.Client(config)
+
+# 只下载指定文件；省略 paths 则下载完整文件树
+files = client.download(
+    'owner/dataset',
+    'main',
+    './dataset',
+    paths=['images/a.jpg', 'annotations/result.json'],
+)
+
+# 递归上传目录，远程路径自动使用目录相对路径
+outcome = client.upload_directory(
+    'owner/dataset',
+    'import-task-42',
+    './upload_data',
+    message='import: task 42',
+    author_name='Alice',
+    author_email='alice@example.com',
+    mode='replace',
+)
 ```
 上传语义：
 
@@ -83,7 +108,7 @@ handle.on_event(lambda e: print(e.kind, e.path, e.bytes_done, '/', e.bytes_total
 inmind_hub.download(
     config,
     'owner/dataset',
-    '0123456789abcdef0123456789abcdef01234567',  # 当前要求 40/64 位完整提交 SHA，不是分支名
+    'main',
     './dataset',
     progress=handle,
 )
@@ -139,6 +164,7 @@ print(handle.snapshot())  # 不可变快照，适合 UI 轮询
 | [docs/08-gitless-upload.md](docs/08-gitless-upload.md) | 无 git 二进制上传方案评估（dulwich vs ChangeFiles API） |
 | [docs/09-commit-plan.md](docs/09-commit-plan.md) | 提交计划（C01-C20），当前进度以该文档为准 |
 | [docs/10-release-checks.md](docs/10-release-checks.md) | CI、覆盖率、构建安装检查与手动 e2e 发布门禁 |
+| [docs/11-public-api.md](docs/11-public-api.md) | 公开 API、全部参数、返回值、配置、进度与异常参考 |
 
 版本变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 

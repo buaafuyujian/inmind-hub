@@ -511,4 +511,13 @@ async def test_sync_upload_rejects_running_loop(httpserver, tmp_path):
     local = write(tmp_path, 'note.txt', b'hello\n')
     cfg = make_config(httpserver.url_for('/'))
     with pytest.raises(RuntimeError, match='事件循环'):
-        sync_upload(cfg, REPO, BRANCH, 'msg', AUTHOR[0], AUTHOR[1], {'note.txt': local})
+        sync_upload(
+            cfg,
+            REPO,
+            BRANCH,
+            {'note.txt': local},
+            message='msg',
+            author_name=AUTHOR[0],
+            author_email=AUTHOR[1],
+            mode='replace',
+        )

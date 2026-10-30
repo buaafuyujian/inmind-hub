@@ -61,6 +61,8 @@ inmind_hub/
 │   ├── middlewares.py          # 改写型 HTTP transport 中间件与异常脱敏日志
 │   ├── paths.py                # 仓库相对路径、分支名与完整提交 SHA 校验
 │   ├── pool.py                 # 下载/上传共享的并发客户端工作池
+│   ├── client.py               # 复用配置的同步/异步 Client
+│   ├── directory.py            # 目录上传文件收集
 │   ├── requests.py             # DownloadRequest / UploadRequest 与参数归一化
 │   ├── progress.py             # TransferHandle：快照查询与事件订阅
 │   ├── lfs.py                  # Git LFS pointer 解析与生成
@@ -159,51 +161,62 @@ unsubscribe()  # 不再需要事件时取消订阅
 
 ## 公开 API
 
-包级提供 `upload` / `download` 同步入口和 `upload_async` / `download_async` 异步入口。
-四个入口都支持位置参数或单个 `UploadRequest` / `DownloadRequest` 请求对象；传请求对象时不得再传其他参数。
+包级提供 `upload` / `download` 同步入口和 `upload_async` / `download_async` 异步入口，
+并提供 `upload_directory` / `upload_directory_async` 目录上传入口。`Client` 保存公共配置，
+避免连续操作时重复传入 `HubConfig`。上传必须显式指定 `mode='replace'`。
 
 ```python
 from pathlib import Path
 
 import inmind_hub
 
-commit = '0123456789abcdef0123456789abcdef01234567'  # 40/64 位完整提交 SHA，不是分支名
+client = inmind_hub.Client(config)
 
-# 位置参数形态：同步入口
-downloaded = inmind_hub.download(config, 'owner/dataset', commit, './dataset')
-outcome = inmind_hub.upload(
-    config,
+# 下载分支当前快照；内部先固定分支 HEAD，避免下载期间分支移动
+# paths 省略时下载完整文件树
+downloaded = client.download(
+    'owner/dataset',
+    'main',
+    './dataset',
+    paths=['images/a.jpg'],
+)
+
+# 上传文件映射；提交参数使用关键字形态
+outcome = client.upload(
     'owner/dataset',
     'import-task-42',
-    'import: task 42',
-    'Alice',
-    'alice@example.com',
     {'images/a.jpg': Path('local/a.jpg')},
-)
-
-# 请求对象形态：异步入口；同步入口也接受请求对象
-download_request = inmind_hub.DownloadRequest(
-    config=config,
-    repo='owner/dataset',
-    commit=commit,
-    directory='./dataset',
-)
-upload_request = inmind_hub.UploadRequest(
-    config=config,
-    repo='owner/dataset',
-    branch='import-task-42',
     message='import: task 42',
     author_name='Alice',
     author_email='alice@example.com',
-    files={'images/a.jpg': Path('local/a.jpg')},
+    mode='replace',
+)
+
+# 目录上传自动递归生成仓库相对路径
+outcome = client.upload_directory(
+    'owner/dataset',
+    'import-task-42',
+    './upload_data',
+    message='import: task 42',
+    author_name='Alice',
+    author_email='alice@example.com',
+    mode='replace',
+)
+
+# 函数式入口和请求对象仍然可用；异步入口也接受相同请求对象
+download_request = inmind_hub.DownloadRequest(
+    config=config,
+    repo='owner/dataset',
+    branch='main',
+    directory='./dataset',
 )
 downloaded = await inmind_hub.download_async(download_request)
-outcome = await inmind_hub.upload_async(upload_request)
 ```
 
-- `repo` 固定为 `owner/name`；下载的 `commit` 当前要求 40/64 位完整提交 SHA。
-- 下载的 `files=None` 表示递归下载整个提交，也可显式传入 `FileEntry` 清单；`directory` 不存在时自动创建。
-- 上传的 `files` 是完整文件树；已存在分支（含默认分支）以目标 HEAD 为父提交，新分支与空仓库创建无父根提交。
+- `repo` 固定为 `owner/name`；下载的 `branch` 是分支名称，不再要求调用方提供 commit SHA。
+- `paths=None` 表示递归下载完整文件树；显式路径列表只下载对应普通文件。
+- 上传的 `files` 或目录内容是完整文件树；已存在分支以目标 HEAD 为父提交，新分支与空仓库创建无父根提交。
+- `upload_directory` 要求目录存在且至少包含一个文件，防止把空目录误操作为清空分支。
 - 返回值、进度快照与异常不包含 base_url 凭证段、token 或 LFS 授权头。
 
 ## Provider 接口

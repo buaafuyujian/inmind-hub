@@ -1,0 +1,686 @@
+# 公开 API 参考
+
+本文档说明 `inmind_hub` 包级公开接口、参数用途、返回值和常见约束。示例中的 `Path` 来自
+`pathlib.Path`。当前版本为 0.x，接口以本文件和实际函数签名为准。
+
+## 1. 接口总览
+
+### 函数式 API
+
+| 接口 | 作用 | 返回类型 |
+| --- | --- | --- |
+| `download()` | 同步下载分支的完整文件树或指定文件 | `list[DownloadedFile]` |
+| `download_async()` | 异步下载分支的完整文件树或指定文件 | `list[DownloadedFile]` |
+| `upload()` | 同步上传文件映射，完整替换目标分支文件树 | `UploadOutcome` |
+| `upload_async()` | 异步上传文件映射，完整替换目标分支文件树 | `UploadOutcome` |
+| `upload_directory()` | 同步递归上传本地目录 | `UploadOutcome` |
+| `upload_directory_async()` | 异步递归上传本地目录 | `UploadOutcome` |
+
+### Client API
+
+`Client` 保存一个 `HubConfig`，提供与上述函数对应的六个方法，调用时不需要重复传 `config`。
+
+### 重要约定
+
+- `repo` 使用 `owner/name` 格式，例如 `owner/dataset`。
+- 下载的 `branch` 是分支名称。SDK 会先固定分支当前 HEAD，再下载同一提交快照。
+- 上传当前只支持 `mode='replace'`：上传内容是目标分支的**完整新文件树**，未包含的旧文件会被删除。
+- 同步函数不能在已经运行的事件循环中调用；Web 服务、notebook 等环境使用异步接口。
+- 仓库路径使用 `/` 分隔，不使用本地操作系统的路径分隔符。
+
+## 2. 配置：`HubConfig`
+
+### 2.1 创建配置
+
+```python
+import inmind_hub
+
+config = inmind_hub.HubConfig(
+    base_url='https://gitea.example.com',
+    token='<personal-access-token>',
+    max_workers=4,
+)
+```
+
+所有字段都可以先保持 `None`。上传或下载时，SDK 自动执行 `resolve()`，按以下优先级补全：
+
+**显式参数 > `INMIND_HUB_*` 环境变量 > 默认值**。
+
+也可以手动解析：
+
+```python
+resolved = config.resolve()
+```
+
+`resolve(env=None)` 的 `env` 是可选的键值映射，默认读取 `os.environ`；返回新的 `HubConfig`，不修改原对象。
+
+### 2.2 配置参数
+
+| 参数 | 类型 | 默认值 | 环境变量 | 用途 |
+| --- | --- | --- | --- | --- |
+| `base_url` | `str \| None` | `None` | `INMIND_HUB_BASE_URL` | Gitea 服务根地址，例如 `https://gitea.example.com`；实际使用时必须提供 |
+| `token` | `str \| None` | `None` | `INMIND_HUB_TOKEN` | 仓库访问令牌；公开仓库匿名访问时可为 `None`，私有仓库或上传通常必须提供 |
+| `max_workers` | `int \| None` | `4` | `INMIND_HUB_MAX_WORKERS` | 文件级并发数；`1` 为串行，大于 `1` 为并发，最小为 `1` |
+| `connect_timeout` | `float \| None` | `10.0` | `INMIND_HUB_CONNECT_TIMEOUT` | 建立连接的超时时间，单位秒，最小 `0.001` |
+| `read_timeout` | `float \| None` | `60.0` | `INMIND_HUB_READ_TIMEOUT` | 读取响应的超时时间，单位秒，最小 `0.001` |
+| `max_retries` | `int \| None` | `5` | `INMIND_HUB_MAX_RETRIES` | 可重试失败的最大重试次数；`0` 表示不自动重试 |
+| `backoff_base` | `float \| None` | `0.5` | `INMIND_HUB_BACKOFF_BASE` | 指数退避的基础秒数，最小 `0.0` |
+| `backoff_cap` | `float \| None` | `8.0` | `INMIND_HUB_BACKOFF_CAP` | 单次退避等待的上限秒数，最小 `0.001` |
+| `chunk_size` | `int \| None` | `262144` | `INMIND_HUB_CHUNK_SIZE` | 流式读取和写入的块大小，单位字节，最小 `1` |
+| `lfs_batch_size` | `int \| None` | `50` | `INMIND_HUB_LFS_BATCH_SIZE` | 每次 Git LFS Batch 请求包含的对象数，最小 `1` |
+| `lfs_threshold` | `int \| None` | `10485760` | `INMIND_HUB_LFS_THRESHOLD` | 未命中 LFS pattern 时，达到该字节数的文件也按 LFS 处理；默认 10 MiB |
+| `lfs_user_agent` | `str \| None` | `git-lfs/3.7.0 (inmind-hub basic transfer)` | `INMIND_HUB_LFS_USER_AGENT` | LFS 请求的 User-Agent；不能为空 |
+| `raw_user_agent` | `str \| None` | `git/2.40.0 (inmind-hub)` | `INMIND_HUB_RAW_USER_AGENT` | 普通文件 raw 下载请求的 User-Agent；不能为空 |
+| `lfs_follow_redirects` | `bool \| None` | `True` | `INMIND_HUB_LFS_FOLLOW_REDIRECTS` | 是否允许 LFS 实体下载按安全规则跟随重定向；上传 PUT 始终禁止跟随 |
+| `max_redirect_hops` | `int \| None` | `5` | `INMIND_HUB_MAX_REDIRECT_HOPS` | LFS 下载最多跟随的重定向跳数，范围 `1` 到 `10` |
+| `http_log` | `bool \| None` | `False` | `INMIND_HUB_HTTP_LOG` | 是否启用 DEBUG 级脱敏 HTTP 日志；不会记录 token 或敏感请求头 |
+| `lfs_patterns` | `tuple[str, ...] \| None` | `None` | 无 | 追加的 Git LFS 路径模式；`None` 只用内置模板，提供元组时追加在内置模板之后 |
+
+布尔环境变量接受 `1/true/yes/on` 和 `0/false/no/off`，不区分大小写。空白环境变量视为未设置。
+
+### 2.3 配置相关属性
+
+```python
+patterns = config.effective_lfs_patterns
+```
+
+`effective_lfs_patterns` 返回实际生效的 LFS pattern 元组，即内置模板加上 `lfs_patterns` 中的追加项。
+
+## 3. 下载 API
+
+### 3.1 `download`
+
+```python
+download(
+    config,
+    repo=None,
+    branch=None,
+    directory=None,
+    paths=None,
+    progress=None,
+    *,
+    provider=None,
+) -> list[DownloadedFile]
+```
+
+同步下载指定分支。`config` 既可以传 `HubConfig`，也可以单独传一个 `DownloadRequest`。
+
+```python
+files = inmind_hub.download(
+    config,
+    repo='owner/dataset',
+    branch='main',
+    directory='./dataset',
+)
+```
+
+### 3.2 `download_async`
+
+参数和返回值与 `download()` 相同，区别在于需要 `await`：
+
+```python
+files = await inmind_hub.download_async(
+    config,
+    repo='owner/dataset',
+    branch='main',
+    directory='./dataset',
+)
+```
+
+### 3.3 下载参数
+
+| 参数 | 类型 | 必填 | 默认值 | 用途 |
+| --- | --- | --- | --- | --- |
+| `config` | `HubConfig \| DownloadRequest` | 是 | 无 | 传输配置，或包含全部下载参数的请求对象 |
+| `repo` | `str` | 使用 `HubConfig` 时必填 | `None` | 仓库全名，格式为 `owner/name` |
+| `branch` | `str` | 使用 `HubConfig` 时必填 | `None` | 要下载的分支名称；不需要调用方提供 commit SHA |
+| `directory` | `str \| Path` | 使用 `HubConfig` 时必填 | `None` | 本地下载目录；不存在时自动创建，仓库目录树在该目录下恢复 |
+| `paths` | `Iterable[str] \| None` | 否 | `None` | 只下载指定仓库相对路径；`None` 下载完整文件树，空列表不下载文件 |
+| `progress` | `TransferHandle \| None` | 否 | `None` | 进度观测句柄；`None` 时使用下载器内部私有句柄，不向调用方暴露 |
+| `provider` | `RepoBackend \| None` | 否 | `None` | 高级后端注入点；`None` 时自动创建 `GiteaBackend`，自定义后端需实现下载所需协议 |
+
+`paths` 示例：
+
+```python
+files = inmind_hub.download(
+    config,
+    'owner/dataset',
+    'main',
+    './dataset',
+    paths=['README.md', 'images/a.jpg'],
+)
+```
+
+注意事项：
+
+- `paths` 中必须是仓库内的普通文件相对路径，不能是目录、绝对路径或包含 `..` 的路径。
+- 重复路径只下载一次；结果顺序与首次出现的路径顺序一致。
+- 文件不存在或路径指向目录时抛出仓库文件错误。
+- 传入自定义 `provider` 后，其生命周期由调用方管理；默认创建的 Provider 由 SDK 自动关闭。
+
+## 4. 文件映射上传 API
+
+### 4.1 `upload`
+
+```python
+upload(
+    config,
+    repo=None,
+    branch=None,
+    files=None,
+    *,
+    message=None,
+    author_name=None,
+    author_email=None,
+    mode=None,
+    policy=None,
+    gitattributes_content=None,
+    committer=None,
+    progress=None,
+    backend=None,
+) -> UploadOutcome
+```
+
+同步上传 `{仓库相对路径: 本地文件}` 映射。`config` 也可以是单独的 `UploadRequest`。
+
+```python
+from pathlib import Path
+
+outcome = inmind_hub.upload(
+    config,
+    repo='owner/dataset',
+    branch='import-task-42',
+    files={
+        'README.md': Path('./local/README.md'),
+        'images/a.jpg': Path('./local/a.jpg'),
+    },
+    message='Import dataset',
+    author_name='Alice',
+    author_email='alice@example.com',
+    mode='replace',
+)
+```
+
+### 4.2 `upload_async`
+
+参数和返回值与 `upload()` 相同，使用时需要 `await`：
+
+```python
+outcome = await inmind_hub.upload_async(
+    config,
+    'owner/dataset',
+    'import-task-42',
+    {'README.md': Path('./local/README.md')},
+    message='Import dataset',
+    author_name='Alice',
+    author_email='alice@example.com',
+    mode='replace',
+)
+```
+
+### 4.3 上传参数
+
+| 参数 | 类型 | 必填 | 默认值 | 用途 |
+| --- | --- | --- | --- | --- |
+| `config` | `HubConfig \| UploadRequest` | 是 | 无 | 传输配置，或包含全部上传参数的请求对象 |
+| `repo` | `str` | 使用 `HubConfig` 时必填 | `None` | 目标仓库全名，格式为 `owner/name` |
+| `branch` | `str` | 使用 `HubConfig` 时必填 | `None` | 目标分支；分支不存在时创建新分支 |
+| `files` | `Mapping[str, Path] \| Iterable[tuple[str, Path]]` | 使用 `HubConfig` 时必填 | `None` | 上传文件清单；键或元组首项是仓库相对路径，另一项是本地文件路径 |
+| `message` | `str` | 是 | `None` | Git 提交信息 |
+| `author_name` | `str` | 是 | `None` | Git 提交作者名称 |
+| `author_email` | `str` | 是 | `None` | Git 提交作者邮箱 |
+| `mode` | `str` | 是 | `None` | 上传模式；当前必须显式传 `'replace'`，确认完整替换目标分支文件树 |
+| `policy` | `GitattributesPolicy \| None` | 否 | `None`，实际按 `AUTO` | `.gitattributes` 生成策略，详见第 9 节 |
+| `gitattributes_content` | `bytes \| None` | `CUSTOM` 策略时必填 | `None` | 自定义 `.gitattributes` 的完整字节内容；仅 `CUSTOM` 策略使用 |
+| `committer` | `Committer \| None` | 否 | `None` | 高级提交器注入点；`None` 时使用默认 Dulwich 提交器 |
+| `progress` | `TransferHandle \| None` | 否 | `None` | LFS 实体上传进度句柄；普通非 LFS 文件不产生网络上传进度事件 |
+| `backend` | `HubBackend \| None` | 否 | `None` | 高级完整后端注入点；`None` 时自动创建 `GiteaBackend` |
+
+`files` 也接受元组列表：
+
+```python
+files = [
+    ('README.md', Path('./local/README.md')),
+    ('images/a.jpg', Path('./local/a.jpg')),
+]
+```
+
+注意事项：
+
+- 文件清单不能为空，本地路径必须是存在的普通文件。
+- 仓库路径必须是合法的相对路径，不允许路径逃逸、重复路径或 `.git` 路径段。
+- `mode='replace'` 不表示删除仓库历史：已有分支仍以当前 HEAD 为父提交，但旧文件不会自动保留。
+- 目标分支不存在或仓库为空时，创建无父根提交。
+- 默认分支也允许上传，使用前应确认分支保护和数据覆盖风险。
+- 自定义 `backend` 的生命周期由调用方管理。
+
+## 5. 目录上传 API
+
+### 5.1 `upload_directory`
+
+```python
+upload_directory(
+    config,
+    repo,
+    branch,
+    directory,
+    *,
+    message,
+    author_name,
+    author_email,
+    mode,
+    policy=None,
+    gitattributes_content=None,
+    committer=None,
+    progress=None,
+    backend=None,
+) -> UploadOutcome
+```
+
+递归收集 `directory` 中的全部文件，并以其相对 `directory` 的 POSIX 路径作为仓库路径。
+
+```python
+outcome = inmind_hub.upload_directory(
+    config,
+    'owner/dataset',
+    'import-task-42',
+    './upload_data',
+    message='Import dataset',
+    author_name='Alice',
+    author_email='alice@example.com',
+    mode='replace',
+)
+```
+
+例如本地文件 `./upload_data/images/a.jpg` 会写入仓库的 `images/a.jpg`。
+
+### 5.2 `upload_directory_async`
+
+参数与 `upload_directory()` 相同，使用时需要 `await`：
+
+```python
+outcome = await inmind_hub.upload_directory_async(
+    config,
+    'owner/dataset',
+    'import-task-42',
+    './upload_data',
+    message='Import dataset',
+    author_name='Alice',
+    author_email='alice@example.com',
+    mode='replace',
+)
+```
+
+### 5.3 目录上传参数
+
+| 参数 | 类型 | 必填 | 默认值 | 用途 |
+| --- | --- | --- | --- | --- |
+| `config` | `HubConfig` | 是 | 无 | 传输配置；目录上传入口不接收 `UploadRequest` |
+| `repo` | `str` | 是 | 无 | 目标仓库全名 |
+| `branch` | `str` | 是 | 无 | 目标分支名称 |
+| `directory` | `str \| Path` | 是 | 无 | 待上传的本地目录；递归收集其中的普通文件 |
+| `message` | `str` | 是 | 无 | Git 提交信息 |
+| `author_name` | `str` | 是 | 无 | Git 提交作者名称 |
+| `author_email` | `str` | 是 | 无 | Git 提交作者邮箱 |
+| `mode` | `str` | 是 | 无 | 当前必须为 `'replace'` |
+| `policy` | `GitattributesPolicy \| None` | 否 | `None`，实际按 `AUTO` | `.gitattributes` 生成策略 |
+| `gitattributes_content` | `bytes \| None` | `CUSTOM` 时必填 | `None` | 自定义 `.gitattributes` 内容 |
+| `committer` | `Committer \| None` | 否 | `None` | 自定义提交器 |
+| `progress` | `TransferHandle \| None` | 否 | `None` | LFS 上传进度句柄 |
+| `backend` | `HubBackend \| None` | 否 | `None` | 自定义完整后端 |
+
+`directory` 不存在、不是目录或不包含任何文件时抛出 `ValueError`。空目录不会被用于清空分支。
+
+## 6. `Client`
+
+### 6.1 构造方法
+
+```python
+client = inmind_hub.Client(config)
+```
+
+| 参数 | 类型 | 必填 | 用途 |
+| --- | --- | --- | --- |
+| `config` | `HubConfig` | 是 | 后续所有方法复用的配置，可通过 `client.config` 读取 |
+
+### 6.2 方法列表
+
+| 方法 | 对应包级函数 | 参数差异 |
+| --- | --- | --- |
+| `client.download(...)` | `download(...)` | 不传 `config`，且只接受普通参数形态，不接收 `DownloadRequest` |
+| `client.download_async(...)` | `download_async(...)` | 同上，需要 `await` |
+| `client.upload(...)` | `upload(...)` | 不传 `config`，且只接受普通参数形态，不接收 `UploadRequest` |
+| `client.upload_async(...)` | `upload_async(...)` | 同上，需要 `await` |
+| `client.upload_directory(...)` | `upload_directory(...)` | 不传 `config`，其余参数相同 |
+| `client.upload_directory_async(...)` | `upload_directory_async(...)` | 不传 `config`，其余参数相同，需要 `await` |
+
+Client 方法的参数均为显式必填或具有上述函数表中的默认值。例如 `client.upload()` 的
+`message`、`author_name`、`author_email` 和 `mode` 都是必填关键字参数。
+
+```python
+client = inmind_hub.Client(config)
+
+# 部分下载
+files = client.download(
+    'owner/dataset',
+    'main',
+    './dataset',
+    paths=['README.md'],
+)
+
+# 目录上传
+outcome = client.upload_directory(
+    'owner/dataset',
+    'import-task-42',
+    './upload_data',
+    message='Import dataset',
+    author_name='Alice',
+    author_email='alice@example.com',
+    mode='replace',
+)
+```
+
+## 7. 请求对象
+
+请求对象是不可变 dataclass，适合在任务队列、服务层或复杂调用中集中保存参数。
+
+### 7.1 `DownloadRequest`
+
+```python
+request = inmind_hub.DownloadRequest(
+    config=config,
+    repo='owner/dataset',
+    branch='main',
+    directory='./dataset',
+    paths=['README.md'],
+)
+files = inmind_hub.download(request)
+# 或：files = await inmind_hub.download_async(request)
+```
+
+| 字段 | 类型 | 默认值 | 用途 |
+| --- | --- | --- | --- |
+| `config` | `HubConfig` | 必填 | 下载配置 |
+| `repo` | `str` | 必填 | 仓库全名 |
+| `branch` | `str` | 必填 | 下载分支 |
+| `directory` | `str \| Path` | 必填 | 本地下载目录 |
+| `paths` | `Iterable[str] \| None` | `None` | 部分下载路径；`None` 下载完整文件树 |
+| `progress` | `TransferHandle \| None` | `None` | 下载进度句柄 |
+| `provider` | `RepoBackend \| None` | `None` | 自定义下载后端 |
+
+### 7.2 `UploadRequest`
+
+```python
+request = inmind_hub.UploadRequest(
+    config=config,
+    repo='owner/dataset',
+    branch='import-task-42',
+    files={'README.md': Path('./local/README.md')},
+    message='Import dataset',
+    author_name='Alice',
+    author_email='alice@example.com',
+    mode='replace',
+)
+outcome = inmind_hub.upload(request)
+# 或：outcome = await inmind_hub.upload_async(request)
+```
+
+| 字段 | 类型 | 默认值 | 用途 |
+| --- | --- | --- | --- |
+| `config` | `HubConfig` | 必填 | 上传配置 |
+| `repo` | `str` | 必填 | 目标仓库全名 |
+| `branch` | `str` | 必填 | 目标分支 |
+| `files` | `Mapping[str, Path] \| Iterable[tuple[str, Path]]` | 必填 | 完整上传文件清单 |
+| `message` | `str` | 必填 | Git 提交信息 |
+| `author_name` | `str` | 必填 | Git 提交作者名称 |
+| `author_email` | `str` | 必填 | Git 提交作者邮箱 |
+| `mode` | `Literal['replace']` | 必填 | 上传模式，当前仅支持 `'replace'` |
+| `policy` | `GitattributesPolicy` | `GitattributesPolicy.AUTO` | `.gitattributes` 生成策略 |
+| `gitattributes_content` | `bytes \| None` | `None` | 自定义 `.gitattributes` 内容 |
+| `committer` | `Committer \| None` | `None` | 自定义提交器 |
+| `progress` | `TransferHandle \| None` | `None` | LFS 上传进度句柄 |
+| `backend` | `HubBackend \| None` | `None` | 自定义完整后端 |
+
+向 `download()`、`download_async()`、`upload()` 或 `upload_async()` 传入请求对象后，不得再传
+`repo`、`branch`、`progress` 等其他参数，否则抛出 `TypeError`。
+
+## 8. 返回值
+
+### 8.1 `DownloadedFile`
+
+`download()` 和 `download_async()` 返回 `list[DownloadedFile]`。
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `path` | `str` | 文件在仓库中的相对路径 |
+| `local` | `Path` | 文件写入本地后的完整路径 |
+| `size` | `int` | 下载文件的字节数；LFS 文件对应实体大小 |
+
+```python
+for file in files:
+    print(file.path, file.local, file.size)
+```
+
+### 8.2 `UploadOutcome`
+
+上传接口返回 `UploadOutcome`。
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `commit_sha` | `str` | 新创建的 Git 提交 SHA |
+| `base_commit` | `str \| None` | 新提交的父提交 SHA；根提交为 `None` |
+| `branch_created` | `bool` | 是否通过本次上传创建了新分支 |
+| `uploaded` | `int` | 实际执行 PUT 上传的 LFS 实体数量 |
+| `skipped` | `int` | 因服务端已有相同对象而跳过的 LFS 实体数量 |
+| `bytes_sent` | `int` | 实际通过 LFS PUT 发送的总字节数 |
+
+`uploaded + skipped` 不等于上传清单文件总数，因为普通非 LFS 文件不经过 LFS 实体上传。
+
+## 9. `.gitattributes` 策略
+
+`GitattributesPolicy` 是上传高级参数 `policy` 的枚举类型。
+
+| 值 | 含义 |
+| --- | --- |
+| `GitattributesPolicy.AUTO` | 默认值；根据内置及追加的 LFS pattern 自动生成 `.gitattributes`，并覆盖上传清单中的同名文件 |
+| `GitattributesPolicy.CUSTOM` | 使用 `gitattributes_content` 作为完整 `.gitattributes`，并覆盖上传清单中的同名文件 |
+| `GitattributesPolicy.NONE` | SDK 不生成或注入 `.gitattributes`；上传清单中自带该文件时原样保留 |
+
+```python
+outcome = inmind_hub.upload(
+    config,
+    'owner/dataset',
+    'import-task-42',
+    files,
+    message='Import dataset',
+    author_name='Alice',
+    author_email='alice@example.com',
+    mode='replace',
+    policy=inmind_hub.GitattributesPolicy.CUSTOM,
+    gitattributes_content=b'*.bin filter=lfs diff=lfs merge=lfs -text\n',
+)
+```
+
+使用 `CUSTOM` 时未提供 `gitattributes_content` 会抛出 `ValueError`。
+
+## 10. 进度观测：`TransferHandle`
+
+### 10.1 创建并传入
+
+```python
+handle = inmind_hub.TransferHandle()
+
+files = inmind_hub.download(
+    config,
+    'owner/dataset',
+    'main',
+    './dataset',
+    progress=handle,
+)
+```
+
+`TransferHandle()` 没有构造参数。每个实例保存独立进度，可在事件循环和其他线程中安全查询。
+
+### 10.2 `on_event(callback)`
+
+订阅进度事件，返回无参数的取消订阅函数。
+
+```python
+unsubscribe = handle.on_event(
+    lambda event: print(event.kind, event.path, event.bytes_done, event.bytes_total)
+)
+
+# 不再需要时：
+unsubscribe()
+```
+
+| 参数 | 类型 | 用途 |
+| --- | --- | --- |
+| `callback` | `Callable[[ProgressEvent], None]` | 每次进度变化时同步调用的回调；回调异常不会中断传输 |
+
+`ProgressEvent` 字段：
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `kind` | `str` | `file_start`、`file_bytes`、`file_done` 或 `file_failed` |
+| `repo` | `str` | 事件所属仓库 |
+| `path` | `str` | 事件所属仓库文件路径 |
+| `bytes_done` | `int` | 该文件已传输字节数 |
+| `bytes_total` | `int` | 该文件声明的总字节数 |
+| `files_done` | `int` | 句柄中已完成文件数 |
+| `files_total` | `int` | 句柄中当前文件总数 |
+
+### 10.3 `snapshot()`
+
+无参数，返回某一时刻的不可变 `ProgressSnapshot`：
+
+```python
+snapshot = handle.snapshot()
+print(snapshot.files_done, snapshot.files_total)
+print(snapshot.bytes_done, snapshot.bytes_total)
+```
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `files` | `tuple[FileProgress, ...]` | 各文件的进度快照 |
+| `bytes_done` | `int` | 当前累计已传输字节数 |
+| `bytes_total` | `int` | 当前累计声明总字节数 |
+| `files_done` | `int` | 已完成文件数 |
+| `files_total` | `int` | 当前文件总数 |
+
+每个 `FileProgress` 包含 `path`、`bytes_done`、`bytes_total` 和 `finished`，其中 `finished` 为布尔完成标记。
+
+### 10.4 `forget()`
+
+无参数、无返回值，清空句柄中的全部文件和计数，适合长驻进程在新会话前复用句柄：
+
+```python
+handle.forget()
+```
+
+上传进度只统计实际经过网络的 LFS 实体；普通文件和命中服务端去重的 LFS 实体不会产生 PUT 流量。
+
+## 11. 异常接口
+
+### 11.1 包级异常类型
+
+| 类型 | 用途 |
+| --- | --- |
+| `InmindHubError` | 所有 SDK 异常的基类，适合统一捕获 |
+| `RepositoryError` | 仓库访问、认证、下载、LFS、提交等错误的基类 |
+| `InmindHubRetryExhausted` | 自动重试预算耗尽 |
+| `PublishResultUnknown` | 上传提交结果无法确认，可能已经成功；携带 `candidate_commit` 供核对 |
+| `InmindExportResultUnknown` | `PublishResultUnknown` 的兼容别名 |
+
+```python
+try:
+    files = inmind_hub.download(config, 'owner/dataset', 'main', './dataset')
+except inmind_hub.InmindHubRetryExhausted as exc:
+    print('重试后仍失败', exc.to_dict())
+except inmind_hub.RepositoryError as exc:
+    print('仓库或传输失败', exc.to_dict())
+except inmind_hub.InmindHubError as exc:
+    print('SDK 操作失败', exc.to_dict())
+```
+
+### 11.2 异常公共属性和方法
+
+| 成员 | 类型 | 含义 |
+| --- | --- | --- |
+| `code` | `str` | 稳定错误码 |
+| `message` | `str` | 固定、脱敏的错误说明 |
+| `status_code` | `int` | 适合跨 API 边界使用的 HTTP 风格状态码 |
+| `path` | `str \| None` | 相关仓库路径；无路径上下文时为 `None` |
+| `retryable` | `bool \| None` | 是否可重试；`None` 表示由状态码推导 |
+| `retry_after` | `float \| None` | 服务端建议的重试等待秒数；未提供时为 `None` |
+| `to_dict()` | `dict[str, object]` | 返回包含 `code`、`message`、`path`、`status_code` 的安全字典 |
+
+`PublishResultUnknown` / `InmindExportResultUnknown` 还具有 `candidate_commit: str | None`，其
+`to_dict()` 会额外包含 `candidate_commit`。遇到结果未知时不要直接重新上传，应先根据该提交核对分支状态。
+
+## 12. 高级后端接口
+
+### 12.1 `GiteaBackend`
+
+```python
+backend = inmind_hub.GiteaBackend(resolved_config)
+```
+
+| 参数 | 类型 | 用途 |
+| --- | --- | --- |
+| `config` | `HubConfig` | 已解析配置；应包含有效 `base_url`，通常先调用 `config.resolve()` |
+
+它组合仓库元数据、Git/LFS 传输端点、上传快照和提交核对能力。普通调用无需手动创建；
+当通过 `provider=` 或 `backend=` 注入时，调用方负责其生命周期，并在使用结束后调用：
+
+```python
+await backend.aclose()
+```
+
+### 12.2 `HubBackend`
+
+`HubBackend` 是完整后端 Protocol，不是用于直接实例化的类。自定义后端需要实现：
+
+| 方法 | 用途 |
+| --- | --- |
+| `list_branches(repo)` | 列出分支及其固定提交 |
+| `list_files(repo, ref, path='')` | 列出指定提交和目录下的条目 |
+| `file_download_url(repo, commit, path)` | 生成普通文件下载 URL 和请求头 |
+| `lfs_batch_url(repo)` | 返回 LFS Batch 端点 |
+| `lfs_auth_headers()` | 返回 LFS Batch 认证请求头 |
+| `git_transport(repo)` | 创建 Git smart HTTP 传输及仓库路径 |
+| `snapshot(repo, branch)` | 同步读取上传前的仓库和分支快照 |
+| `head_equals(repo, branch, sha)` | 核对分支 HEAD 是否等于指定提交 |
+| `commit_parent(repo, sha)` | 查询指定提交的父提交 |
+
+下载的 `provider` 参数只要求下载相关的 `RepoBackend` 能力；上传的 `backend` 参数要求完整
+`HubBackend` 能力。Provider 的详细分层设计见 [01-architecture.md](01-architecture.md)。
+
+## 13. 同步与异步选择
+
+| 使用环境 | 推荐接口 |
+| --- | --- |
+| 普通命令行脚本、离线任务 | `download`、`upload`、`upload_directory` |
+| FastAPI、异步 Web 服务 | `download_async`、`upload_async`、`upload_directory_async` |
+| 已有运行中事件循环的 notebook | 异步接口 |
+| 同一配置执行多次操作 | `Client` 的同步或异步方法 |
+
+错误示例：
+
+```python
+async def handler():
+    # 不推荐：会抛出 RuntimeError
+    inmind_hub.download(config, 'owner/dataset', 'main', './dataset')
+```
+
+正确示例：
+
+```python
+async def handler():
+    files = await inmind_hub.download_async(
+        config,
+        'owner/dataset',
+        'main',
+        './dataset',
+    )
+```

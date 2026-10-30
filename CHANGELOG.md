@@ -1,7 +1,7 @@
 # Changelog
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 约定。
-公开面自 C16 起冻结、只做加法演进；如有破坏性变更，会在此显式标注并给出迁移说明。
+如有破坏性变更，会在此显式标注并给出迁移说明。
 
 ## [0.1.0] - 未发布
 
@@ -33,6 +33,10 @@
 - 测试：tests/ 按 src 结构分子目录（downloader/uploader/committer/providers），
   共享设施收口于各子包 support 模块。
 ### 变更
+
+- 下载公开入口改用 `branch`，内部固定分支 HEAD；新增 `paths` 部分下载参数。
+- 上传参数改为文件映射在前、提交信息使用关键字参数，并要求显式 `mode='replace'`。
+- 新增 `upload_directory` / `upload_directory_async` 与复用配置的 `Client`。
 
 - 下载产物改为仓库目录树，重复 LFS 对象仅传输一次但分别落盘。
 - 默认分支允许写入；已存在分支保留目标 HEAD 为父提交，新分支与空仓库使用无父根提交。

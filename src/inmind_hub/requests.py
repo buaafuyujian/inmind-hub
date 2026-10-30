@@ -1,55 +1,45 @@
-"""公开 API 的请求对象：长参数列表的演进容器（与 requests HTTP 库无关）。
-
-upload / download 各有 10+ 个参数。位置参数列表在大项目里演进痛苦
-（新增可选项即破签名）；请求对象把参数收敛为具名字段，今后新增可选
-项只需加带默认值的字段，公开面保持稳定。风格与 committer/base.py 的
-CommitRequest 一致。
-
-两种调用形态等价：
-
-    inmind_hub.download(config, "owner/repo", commit, dest)            # 位置参数（原样保留）
-    inmind_hub.download(inmind_hub.DownloadRequest(config=..., ...))   # 请求对象
-
-传请求对象时不得再传其他参数（TypeError）。coerce_* 是门面内部的归一化
-入口：把两种调用形态折叠成唯一请求对象，下游实现只面对请求对象。
-"""
+"""公开 API 请求对象及参数归一化。"""
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from .committer import Committer, GitattributesPolicy
 from .config import HubConfig
 from .progress import TransferHandle
-from .providers import FileEntry, HubBackend, RepoBackend
+from .providers import HubBackend, RepoBackend
+
+UploadMode = Literal['replace']
 
 
 @dataclass(frozen=True)
 class DownloadRequest:
-    """download / download_async 的完整参数集（字段与原位置参数一一对应）。"""
+    """download / download_async 的完整参数集。"""
 
     config: HubConfig
     repo: str
-    commit: str
+    branch: str
     directory: str | Path
-    files: Iterable[FileEntry] | None = None
+    paths: Iterable[str] | None = None
     progress: TransferHandle | None = None
     provider: RepoBackend | None = None
 
 
 @dataclass(frozen=True)
 class UploadRequest:
-    """upload / upload_async 的完整参数集（字段与原位置参数一一对应）。"""
+    """upload / upload_async 的完整参数集。"""
 
     config: HubConfig
     repo: str
     branch: str
+    files: Mapping[str, Path] | Iterable[tuple[str, Path]]
     message: str
     author_name: str
     author_email: str
-    files: Mapping[str, Path] | Iterable[tuple[str, Path]]
+    mode: UploadMode
     policy: GitattributesPolicy = GitattributesPolicy.AUTO
     gitattributes_content: bytes | None = None
     committer: Committer | None = None
@@ -72,30 +62,36 @@ def _require(kind: str, required: dict[str, object]) -> None:
 def coerce_download_request(
     config: HubConfig | DownloadRequest,
     repo: str | None,
-    commit: str | None,
+    branch: str | None,
     directory: str | Path | None,
-    files: Iterable[FileEntry] | None,
+    paths: Iterable[str] | None,
     progress: TransferHandle | None,
     provider: RepoBackend | None,
 ) -> DownloadRequest:
-    """把 download 的两种调用形态归一化为 DownloadRequest。"""
+    """把下载的两种调用形态归一化为请求对象。"""
     if isinstance(config, DownloadRequest):
         _reject_extras(
             'DownloadRequest',
             {
                 'repo': repo,
-                'commit': commit,
+                'branch': branch,
                 'directory': directory,
-                'files': files,
+                'paths': paths,
                 'progress': progress,
                 'provider': provider,
             },
         )
         return config
-    _require('download', {'repo': repo, 'commit': commit, 'directory': directory})
-    assert repo is not None and commit is not None and directory is not None  # _require 已保证
+    _require('download', {'repo': repo, 'branch': branch, 'directory': directory})
+    assert repo is not None and branch is not None and directory is not None
     return DownloadRequest(
-        config=config, repo=repo, commit=commit, directory=directory, files=files, progress=progress, provider=provider
+        config=config,
+        repo=repo,
+        branch=branch,
+        directory=directory,
+        paths=paths,
+        progress=progress,
+        provider=provider,
     )
 
 
@@ -103,10 +99,11 @@ def coerce_upload_request(
     config: HubConfig | UploadRequest,
     repo: str | None,
     branch: str | None,
+    files: Mapping[str, Path] | Iterable[tuple[str, Path]] | None,
     message: str | None,
     author_name: str | None,
     author_email: str | None,
-    files: Mapping[str, Path] | Iterable[tuple[str, Path]] | None,
+    mode: str | None,
     *,
     policy: GitattributesPolicy | None,
     gitattributes_content: bytes | None,
@@ -114,22 +111,18 @@ def coerce_upload_request(
     progress: TransferHandle | None,
     backend: HubBackend | None = None,
 ) -> UploadRequest:
-    """把 upload 的两种调用形态归一化为 UploadRequest。
-
-    签名中 policy 默认为 None 哨兵（"未传"），以便请求对象形态下能检出
-    重复传参；位置参数形态下 None 回落 GitattributesPolicy.AUTO，行为与
-    原默认值一致。
-    """
+    """把上传的两种调用形态归一化，并显式校验文件树替换模式。"""
     if isinstance(config, UploadRequest):
         _reject_extras(
             'UploadRequest',
             {
                 'repo': repo,
                 'branch': branch,
+                'files': files,
                 'message': message,
                 'author_name': author_name,
                 'author_email': author_email,
-                'files': files,
+                'mode': mode,
                 'policy': policy,
                 'gitattributes_content': gitattributes_content,
                 'committer': committer,
@@ -137,34 +130,40 @@ def coerce_upload_request(
                 'backend': backend,
             },
         )
+        if config.mode != 'replace':
+            raise ValueError(f'不支持的上传模式: {config.mode!r}；当前仅支持 mode="replace"')
         return config
     _require(
         'upload',
         {
             'repo': repo,
             'branch': branch,
+            'files': files,
             'message': message,
             'author_name': author_name,
             'author_email': author_email,
-            'files': files,
+            'mode': mode,
         },
     )
+    if mode != 'replace':
+        raise ValueError(f'不支持的上传模式: {mode!r}；当前仅支持 mode="replace"')
     assert (
         repo is not None
         and branch is not None
+        and files is not None
         and message is not None
         and author_name is not None
         and author_email is not None
-        and files is not None
-    )  # _require 已保证
+    )
     return UploadRequest(
         config=config,
         repo=repo,
         branch=branch,
+        files=files,
         message=message,
         author_name=author_name,
         author_email=author_email,
-        files=files,
+        mode='replace',
         policy=policy if policy is not None else GitattributesPolicy.AUTO,
         gitattributes_content=gitattributes_content,
         committer=committer,
