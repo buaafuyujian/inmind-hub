@@ -24,7 +24,7 @@
 
 - `repo` 使用 `owner/name` 格式，例如 `owner/dataset`。
 - 下载的 `branch` 是分支名称。SDK 会先固定分支当前 HEAD，再下载同一提交快照。
-- 上传当前只支持 `mode='replace'`：上传内容是目标分支的**完整新文件树**，未包含的旧文件会被删除。
+- 上传当前只支持替换模式：`mode='replace'` 和 `mode=UploadMode.REPLACE` 等价，省略时默认使用替换模式。上传内容是目标分支的**完整新文件树**，未包含的旧文件会被删除。
 - 同步函数不能在已经运行的事件循环中调用；Web 服务、notebook 等环境使用异步接口。
 - 仓库路径使用 `/` 分隔，不使用本地操作系统的路径分隔符。
 
@@ -229,7 +229,7 @@ outcome = await inmind_hub.upload_async(
 | `message` | `str` | 是 | `None` | Git 提交信息 |
 | `author_name` | `str` | 是 | `None` | Git 提交作者名称 |
 | `author_email` | `str` | 是 | `None` | Git 提交作者邮箱 |
-| `mode` | `str` | 是 | `None` | 上传模式；当前必须显式传 `'replace'`，确认完整替换目标分支文件树 |
+| `mode` | `str \| UploadMode` | 否 | `UploadMode.REPLACE`（`'replace'`） | 上传模式；字符串 `'replace'` 与枚举 `UploadMode.REPLACE` 均可，省略时完整替换目标分支文件树 |
 | `policy` | `GitattributesPolicy \| None` | 否 | `None`，实际按 `AUTO` | `.gitattributes` 生成策略，详见第 9 节 |
 | `gitattributes_content` | `bytes \| None` | `CUSTOM` 策略时必填 | `None` | 自定义 `.gitattributes` 的完整字节内容；仅 `CUSTOM` 策略使用 |
 | `committer` | `Committer \| None` | 否 | `None` | 高级提交器注入点；`None` 时使用默认 Dulwich 提交器 |
@@ -254,6 +254,38 @@ files = [
 - 默认分支也允许上传，使用前应确认分支保护和数据覆盖风险。
 - 自定义 `backend` 的生命周期由调用方管理。
 
+### 4.4 `UploadMode`
+
+`UploadMode` 是字符串枚举，当前只有一个成员：
+
+```python
+inmind_hub.UploadMode.REPLACE
+```
+
+以下三种写法等价：
+
+```python
+# 省略 mode：默认完整替换
+outcome = inmind_hub.upload(
+    config, 'owner/dataset', 'import-task-42', files,
+    message='Import dataset', author_name='Alice', author_email='alice@example.com',
+)
+
+# 字符串形式
+outcome = inmind_hub.upload(
+    config, 'owner/dataset', 'import-task-42', files,
+    message='Import dataset', author_name='Alice', author_email='alice@example.com',
+    mode='replace',
+)
+
+# 枚举形式
+outcome = inmind_hub.upload(
+    config, 'owner/dataset', 'import-task-42', files,
+    message='Import dataset', author_name='Alice', author_email='alice@example.com',
+    mode=inmind_hub.UploadMode.REPLACE,
+)
+```
+
 ## 5. 目录上传 API
 
 ### 5.1 `upload_directory`
@@ -268,7 +300,7 @@ upload_directory(
     message,
     author_name,
     author_email,
-    mode,
+    mode=UploadMode.REPLACE,
     policy=None,
     gitattributes_content=None,
     committer=None,
@@ -322,7 +354,7 @@ outcome = await inmind_hub.upload_directory_async(
 | `message` | `str` | 是 | 无 | Git 提交信息 |
 | `author_name` | `str` | 是 | 无 | Git 提交作者名称 |
 | `author_email` | `str` | 是 | 无 | Git 提交作者邮箱 |
-| `mode` | `str` | 是 | 无 | 当前必须为 `'replace'` |
+| `mode` | `str \| UploadMode` | 否 | `UploadMode.REPLACE`（`'replace'`） | 上传模式；字符串和枚举均可，省略时使用替换模式 |
 | `policy` | `GitattributesPolicy \| None` | 否 | `None`，实际按 `AUTO` | `.gitattributes` 生成策略 |
 | `gitattributes_content` | `bytes \| None` | `CUSTOM` 时必填 | `None` | 自定义 `.gitattributes` 内容 |
 | `committer` | `Committer \| None` | 否 | `None` | 自定义提交器 |
@@ -355,7 +387,7 @@ client = inmind_hub.Client(config)
 | `client.upload_directory_async(...)` | `upload_directory_async(...)` | 不传 `config`，其余参数相同，需要 `await` |
 
 Client 方法的参数均为显式必填或具有上述函数表中的默认值。例如 `client.upload()` 的
-`message`、`author_name`、`author_email` 和 `mode` 都是必填关键字参数。
+`message`、`author_name` 和 `author_email` 是必填关键字参数；`mode` 可选，默认 `UploadMode.REPLACE`。
 
 ```python
 client = inmind_hub.Client(config)
@@ -434,7 +466,7 @@ outcome = inmind_hub.upload(request)
 | `message` | `str` | 必填 | Git 提交信息 |
 | `author_name` | `str` | 必填 | Git 提交作者名称 |
 | `author_email` | `str` | 必填 | Git 提交作者邮箱 |
-| `mode` | `Literal['replace']` | 必填 | 上传模式，当前仅支持 `'replace'` |
+| `mode` | `str \| UploadMode` | `UploadMode.REPLACE` | 上传模式；也接受字符串 `'replace'`，当前仅支持替换模式 |
 | `policy` | `GitattributesPolicy` | `GitattributesPolicy.AUTO` | `.gitattributes` 生成策略 |
 | `gitattributes_content` | `bytes \| None` | `None` | 自定义 `.gitattributes` 内容 |
 | `committer` | `Committer \| None` | `None` | 自定义提交器 |

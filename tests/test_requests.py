@@ -121,6 +121,13 @@ def test_coerce_upload_from_positional(httpserver, tmp_path):
     assert request.files is files
 
 
+@pytest.mark.parametrize('mode', [None, 'replace', inmind_hub.UploadMode.REPLACE])
+def test_coerce_upload_accepts_string_enum_and_default(httpserver, tmp_path, mode):
+    request = coerce_upload(make_config(httpserver), {'note.txt': tmp_path / 'note.txt'}, mode=mode)
+
+    assert request.mode is inmind_hub.UploadMode.REPLACE
+
+
 def upload_request(server, tmp_path, **kwargs):
     return UploadRequest(
         config=make_config(server),
@@ -130,7 +137,6 @@ def upload_request(server, tmp_path, **kwargs):
         message='publish',
         author_name=AUTHOR[0],
         author_email=AUTHOR[1],
-        mode='replace',
         **kwargs,
     )
 

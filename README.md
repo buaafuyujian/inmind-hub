@@ -62,7 +62,7 @@ outcome = inmind_hub.upload(
     message='import: task 42',
     author_name='Alice',
     author_email='alice@example.com',
-    mode='replace',  # 必须显式确认完整替换
+    mode='replace',  # 也可写 UploadMode.REPLACE；省略时默认 replace
 )
 print(outcome.commit_sha)
 ```
@@ -116,6 +116,8 @@ print(handle.snapshot())  # 不可变快照，适合 UI 轮询
 ```
 
 两个入口也支持单请求对象形态（`DownloadRequest` / `UploadRequest`），与位置参数形态等价。
+
+上传的 `mode` 同时接受字符串 `'replace'` 和枚举 `inmind_hub.UploadMode.REPLACE`，省略时默认为替换模式。
 
 ## 配置
 

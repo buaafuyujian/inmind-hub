@@ -4,15 +4,28 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
-from typing import Literal
 
 from .committer import Committer, GitattributesPolicy
 from .config import HubConfig
 from .progress import TransferHandle
 from .providers import HubBackend, RepoBackend
 
-UploadMode = Literal['replace']
+
+class UploadMode(str, Enum):
+    """上传模式；字符串枚举同时支持与 'replace' 字面量比较和序列化。"""
+
+    REPLACE = 'replace'
+
+
+def _parse_upload_mode(mode: str | UploadMode | None) -> UploadMode:
+    if mode is None:
+        return UploadMode.REPLACE
+    try:
+        return UploadMode(mode)
+    except (TypeError, ValueError):
+        raise ValueError(f'不支持的上传模式: {mode!r}；当前仅支持 mode="replace"') from None
 
 
 @dataclass(frozen=True)
@@ -39,7 +52,7 @@ class UploadRequest:
     message: str
     author_name: str
     author_email: str
-    mode: UploadMode
+    mode: str | UploadMode = UploadMode.REPLACE
     policy: GitattributesPolicy = GitattributesPolicy.AUTO
     gitattributes_content: bytes | None = None
     committer: Committer | None = None
@@ -103,7 +116,7 @@ def coerce_upload_request(
     message: str | None,
     author_name: str | None,
     author_email: str | None,
-    mode: str | None,
+    mode: str | UploadMode | None,
     *,
     policy: GitattributesPolicy | None,
     gitattributes_content: bytes | None,
@@ -130,8 +143,7 @@ def coerce_upload_request(
                 'backend': backend,
             },
         )
-        if config.mode != 'replace':
-            raise ValueError(f'不支持的上传模式: {config.mode!r}；当前仅支持 mode="replace"')
+        _parse_upload_mode(config.mode)
         return config
     _require(
         'upload',
@@ -142,11 +154,9 @@ def coerce_upload_request(
             'message': message,
             'author_name': author_name,
             'author_email': author_email,
-            'mode': mode,
         },
     )
-    if mode != 'replace':
-        raise ValueError(f'不支持的上传模式: {mode!r}；当前仅支持 mode="replace"')
+    resolved_mode = _parse_upload_mode(mode)
     assert (
         repo is not None
         and branch is not None
@@ -163,7 +173,7 @@ def coerce_upload_request(
         message=message,
         author_name=author_name,
         author_email=author_email,
-        mode='replace',
+        mode=resolved_mode,
         policy=policy if policy is not None else GitattributesPolicy.AUTO,
         gitattributes_content=gitattributes_content,
         committer=committer,

@@ -11,6 +11,7 @@ from .config import HubConfig
 from .downloader import DownloadedFile
 from .progress import TransferHandle
 from .providers import HubBackend, RepoBackend
+from .requests import UploadMode
 from .uploader import UploadOutcome
 
 
@@ -53,7 +54,7 @@ class Client:
         message: str,
         author_name: str,
         author_email: str,
-        mode: str,
+        mode: str | UploadMode = UploadMode.REPLACE,
         policy: GitattributesPolicy | None = None,
         gitattributes_content: bytes | None = None,
         committer: Committer | None = None,
@@ -85,7 +86,7 @@ class Client:
         message: str,
         author_name: str,
         author_email: str,
-        mode: str,
+        mode: str | UploadMode = UploadMode.REPLACE,
         policy: GitattributesPolicy | None = None,
         gitattributes_content: bytes | None = None,
         committer: Committer | None = None,
@@ -117,7 +118,7 @@ class Client:
         message: str,
         author_name: str,
         author_email: str,
-        mode: str,
+        mode: str | UploadMode = UploadMode.REPLACE,
         policy: GitattributesPolicy | None = None,
         gitattributes_content: bytes | None = None,
         committer: Committer | None = None,
@@ -149,7 +150,7 @@ class Client:
         message: str,
         author_name: str,
         author_email: str,
-        mode: str,
+        mode: str | UploadMode = UploadMode.REPLACE,
         policy: GitattributesPolicy | None = None,
         gitattributes_content: bytes | None = None,
         committer: Committer | None = None,

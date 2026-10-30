@@ -1,7 +1,7 @@
 """inmind_hub：面向 InMind 平台的数据集上传/下载 SDK。
 
-包级提供函数式 API 与复用配置的 Client；下载按分支选择快照，上传必须显式
-声明 mode='replace'，避免误把完整文件树替换当成增量上传。
+包级提供函数式 API 与复用配置的 Client；下载按分支选择快照，上传默认使用
+mode='replace'，调用方需注意完整文件树替换语义。
 """
 
 from .aio import download_async, upload_async, upload_directory_async
@@ -19,7 +19,7 @@ from .errors import (
 )
 from .progress import TransferHandle
 from .providers import GiteaBackend, HubBackend
-from .requests import DownloadRequest, UploadRequest
+from .requests import DownloadRequest, UploadMode, UploadRequest
 from .uploader import UploadOutcome
 
 __all__ = [
@@ -36,6 +36,7 @@ __all__ = [
     'PublishResultUnknown',
     'RepositoryError',
     'TransferHandle',
+    'UploadMode',
     'UploadOutcome',
     'UploadRequest',
     'download',

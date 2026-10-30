@@ -1,4 +1,4 @@
-"""异步公开门面：分支下载、显式替换上传和目录上传。"""
+"""异步公开门面：分支下载、替换上传和目录上传。"""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from .progress import TransferHandle
 from .providers import FileEntry, GiteaBackend, GiteaProvider, HubBackend, RepoBackend, RepoProvider
 from .requests import (
     DownloadRequest,
+    UploadMode,
     UploadRequest,
     coerce_download_request,
     coerce_upload_request,
@@ -116,7 +117,7 @@ async def upload_async(
     message: str | None = None,
     author_name: str | None = None,
     author_email: str | None = None,
-    mode: str | None = None,
+    mode: str | UploadMode | None = None,
     policy: GitattributesPolicy | None = None,
     gitattributes_content: bytes | None = None,
     committer: Committer | None = None,
@@ -164,7 +165,7 @@ async def upload_directory_async(
     message: str,
     author_name: str,
     author_email: str,
-    mode: str,
+    mode: str | UploadMode = UploadMode.REPLACE,
     policy: GitattributesPolicy | None = None,
     gitattributes_content: bytes | None = None,
     committer: Committer | None = None,

@@ -35,7 +35,7 @@
 ### 变更
 
 - 下载公开入口改用 `branch`，内部固定分支 HEAD；新增 `paths` 部分下载参数。
-- 上传参数改为文件映射在前、提交信息使用关键字参数，并要求显式 `mode='replace'`。
+- 上传参数改为文件映射在前、提交信息使用关键字参数；`mode` 支持字符串与 `UploadMode` 枚举，默认 `replace`。
 - 新增 `upload_directory` / `upload_directory_async` 与复用配置的 `Client`。
 
 - 下载产物改为仓库目录树，重复 LFS 对象仅传输一次但分别落盘。

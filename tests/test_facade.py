@@ -127,7 +127,7 @@ def test_sync_upload_via_package_facade(httpserver, tmp_path):
         message='publish',
         author_name=AUTHOR[0],
         author_email=AUTHOR[1],
-        mode='replace',
+        mode=inmind_hub.UploadMode.REPLACE,
         committer=fake,
     )
 
@@ -157,19 +157,24 @@ async def test_async_upload_via_package_facade(httpserver, tmp_path):
     assert len(fake.requests) == 1
 
 
-def test_upload_requires_explicit_mode(httpserver, tmp_path):
+def test_upload_defaults_to_replace(httpserver, tmp_path):
     local = tmp_path / 'note.txt'
     local.write_bytes(b'hello\n')
-    with pytest.raises(TypeError, match='mode'):
-        inmind_hub.upload(
-            make_config(httpserver),
-            'owner/repo',
-            'out',
-            {'note.txt': local},
-            message='publish',
-            author_name=AUTHOR[0],
-            author_email=AUTHOR[1],
-        )
+    fake = FakeCommitter()
+
+    outcome = inmind_hub.upload(
+        make_config(httpserver),
+        'owner/repo',
+        'out',
+        {'note.txt': local},
+        message='publish',
+        author_name=AUTHOR[0],
+        author_email=AUTHOR[1],
+        committer=fake,
+    )
+
+    assert outcome.commit_sha == 'c' * 40
+    assert len(fake.requests) == 1
 
 
 def test_upload_directory_and_client(httpserver, tmp_path):
@@ -187,7 +192,6 @@ def test_upload_directory_and_client(httpserver, tmp_path):
         message='publish',
         author_name=AUTHOR[0],
         author_email=AUTHOR[1],
-        mode='replace',
         committer=fake,
     )
 

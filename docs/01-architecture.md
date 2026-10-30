@@ -163,7 +163,7 @@ unsubscribe()  # 不再需要事件时取消订阅
 
 包级提供 `upload` / `download` 同步入口和 `upload_async` / `download_async` 异步入口，
 并提供 `upload_directory` / `upload_directory_async` 目录上传入口。`Client` 保存公共配置，
-避免连续操作时重复传入 `HubConfig`。上传必须显式指定 `mode='replace'`。
+避免连续操作时重复传入 `HubConfig`。上传支持字符串 `'replace'` 和枚举 `UploadMode.REPLACE`，省略 `mode` 时默认完整替换。
 
 ```python
 from pathlib import Path

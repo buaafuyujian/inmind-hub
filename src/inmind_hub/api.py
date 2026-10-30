@@ -12,7 +12,7 @@ from .config import HubConfig
 from .downloader import DownloadedFile
 from .progress import TransferHandle
 from .providers import HubBackend, RepoBackend
-from .requests import DownloadRequest, UploadRequest
+from .requests import DownloadRequest, UploadMode, UploadRequest
 from .uploader import UploadOutcome
 
 
@@ -49,14 +49,14 @@ def upload(
     message: str | None = None,
     author_name: str | None = None,
     author_email: str | None = None,
-    mode: str | None = None,
+    mode: str | UploadMode | None = None,
     policy: GitattributesPolicy | None = None,
     gitattributes_content: bytes | None = None,
     committer: Committer | None = None,
     progress: TransferHandle | None = None,
     backend: HubBackend | None = None,
 ) -> UploadOutcome:
-    """同步上传文件映射；必须显式指定 mode='replace'。"""
+    """同步上传文件映射；mode 默认为 'replace'。"""
     _ensure_no_running_loop()
     return asyncio.run(
         upload_async(
@@ -86,14 +86,14 @@ def upload_directory(
     message: str,
     author_name: str,
     author_email: str,
-    mode: str,
+    mode: str | UploadMode = UploadMode.REPLACE,
     policy: GitattributesPolicy | None = None,
     gitattributes_content: bytes | None = None,
     committer: Committer | None = None,
     progress: TransferHandle | None = None,
     backend: HubBackend | None = None,
 ) -> UploadOutcome:
-    """同步递归上传目录；必须显式指定 mode='replace'。"""
+    """同步递归上传目录；mode 默认为 'replace'。"""
     _ensure_no_running_loop()
     return asyncio.run(
         upload_directory_async(
