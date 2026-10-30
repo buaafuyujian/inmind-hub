@@ -51,6 +51,9 @@ $env:INMIND_HUB_UPLOAD_DIR = './upload_data'
 在项目根目录执行：
 
 ```bash
+# Builder 链式创建请求对象
+python example/builders.py
+
 # Client、指定路径下载和可选目录上传
 python example/client_usage.py
 

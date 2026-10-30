@@ -6,6 +6,7 @@ mode='replace'，调用方需注意完整文件树替换语义。
 
 from .aio import download_async, upload_async, upload_directory_async
 from .api import download, upload, upload_directory
+from .builders import DownloadBuilder, UploadBuilder
 from .client import Client
 from .committer import GitattributesPolicy
 from .config import HubConfig
@@ -24,6 +25,7 @@ from .uploader import UploadOutcome
 
 __all__ = [
     'Client',
+    'DownloadBuilder',
     'DownloadRequest',
     'DownloadedFile',
     'GitattributesPolicy',
@@ -36,6 +38,7 @@ __all__ = [
     'PublishResultUnknown',
     'RepositoryError',
     'TransferHandle',
+    'UploadBuilder',
     'UploadMode',
     'UploadOutcome',
     'UploadRequest',

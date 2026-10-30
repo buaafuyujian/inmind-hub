@@ -119,6 +119,33 @@ print(handle.snapshot())  # 不可变快照，适合 UI 轮询
 
 上传的 `mode` 同时接受字符串 `'replace'` 和枚举 `inmind_hub.UploadMode.REPLACE`，省略时默认为替换模式。
 
+### 使用 Builder 链式创建请求
+
+```python
+request = (
+    inmind_hub.DownloadBuilder(config)
+    .repo('owner/dataset')
+    .branch('main')
+    .directory('./dataset')
+    .paths(['README.md'])
+    .build()
+)
+files = client.download(request)
+
+upload_request = (
+    inmind_hub.UploadBuilder(config)
+    .repo('owner/dataset')
+    .branch('import-task-42')
+    .directory('./upload_data')
+    .message('import: task 42')
+    .author('Alice', 'alice@example.com')
+    .build()
+)
+outcome = client.upload(upload_request)
+```
+
+Builder 只创建 `DownloadRequest` / `UploadRequest`，不执行网络操作；Client 接收 `.build()` 的结果，并使用请求对象中的配置。
+
 ## 配置
 
 优先级：显式参数 > `INMIND_HUB_*` 环境变量 > 默认值。凭证（base_url / token）也支持环境变量默认值，

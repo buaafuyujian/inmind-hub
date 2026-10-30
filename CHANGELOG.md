@@ -36,7 +36,7 @@
 
 - 下载公开入口改用 `branch`，内部固定分支 HEAD；新增 `paths` 部分下载参数。
 - 上传参数改为文件映射在前、提交信息使用关键字参数；`mode` 支持字符串与 `UploadMode` 枚举，默认 `replace`。
-- 新增 `upload_directory` / `upload_directory_async` 与复用配置的 `Client`。
+- 新增 `upload_directory` / `upload_directory_async`、复用配置的 `Client`，以及链式创建请求对象的 `DownloadBuilder` / `UploadBuilder`。
 
 - 下载产物改为仓库目录树，重复 LFS 对象仅传输一次但分别落盘。
 - 默认分支允许写入；已存在分支保留目标 HEAD 为父提交，新分支与空仓库使用无父根提交。

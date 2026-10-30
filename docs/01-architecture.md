@@ -61,6 +61,7 @@ inmind_hub/
 │   ├── middlewares.py          # 改写型 HTTP transport 中间件与异常脱敏日志
 │   ├── paths.py                # 仓库相对路径、分支名与完整提交 SHA 校验
 │   ├── pool.py                 # 下载/上传共享的并发客户端工作池
+│   ├── builders.py             # DownloadBuilder / UploadBuilder 链式请求构建
 │   ├── client.py               # 复用配置的同步/异步 Client
 │   ├── directory.py            # 目录上传文件收集
 │   ├── requests.py             # DownloadRequest / UploadRequest 与参数归一化
@@ -160,6 +161,9 @@ unsubscribe()  # 不再需要事件时取消订阅
 `list[DownloadedFile]`，二者都不返回 `TransferHandle`。
 
 ## 公开 API
+
+`DownloadBuilder` / `UploadBuilder` 通过链式方法创建不可变请求对象，Builder 不执行网络操作。
+Client 与包级函数接收 `.build()` 生成的请求对象，请求对象中的配置优先于 Client 默认配置。
 
 包级提供 `upload` / `download` 同步入口和 `upload_async` / `download_async` 异步入口，
 并提供 `upload_directory` / `upload_directory_async` 目录上传入口。`Client` 保存公共配置，
