@@ -20,6 +20,7 @@ from .errors import (
 )
 from .progress import TransferHandle
 from .providers import GiteaBackend, HubBackend
+from .repo_url import parse_repo_url
 from .requests import DownloadRequest, UploadMode, UploadRequest
 from .uploader import UploadOutcome
 
@@ -44,6 +45,7 @@ __all__ = [
     'UploadRequest',
     'download',
     'download_async',
+    'parse_repo_url',
     'upload',
     'upload_async',
     'upload_directory',

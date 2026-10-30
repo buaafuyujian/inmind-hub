@@ -148,6 +148,21 @@ Builder 只创建 `DownloadRequest` / `UploadRequest`，不执行网络操作；
 
 ## 配置
 
+### 从仓库 URL 解析配置
+
+```python
+config, repo = inmind_hub.parse_repo_url(
+    'http://admin:<token>@gitea.example.com/owner/dataset.git'
+)
+
+# repo == 'owner/dataset'
+# config.base_url == 'http://gitea.example.com'
+# config.token 来自 URL；也可用显式 token 参数覆盖
+files = inmind_hub.download(config, repo, 'main', './dataset')
+```
+
+也支持不带凭证的 `http(s)://host/owner/repo.git` URL。原始 URL 不会保存在解析结果或错误信息中。
+
 优先级：显式参数 > `INMIND_HUB_*` 环境变量 > 默认值。凭证（base_url / token）也支持环境变量默认值，
 显式参数优先覆盖；注意环境变量对同机其他进程可见，生产环境建议显式传参。
 

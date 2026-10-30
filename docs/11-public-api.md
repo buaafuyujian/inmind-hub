@@ -96,6 +96,36 @@ patterns = config.effective_lfs_patterns
 
 `effective_lfs_patterns` 返回实际生效的 LFS pattern 元组，即内置模板加上 `lfs_patterns` 中的追加项。
 
+### 2.4 从仓库 URL 解析：`parse_repo_url`
+
+```python
+config, repo = inmind_hub.parse_repo_url(
+    'http://admin:<token>@gitea.example.com/owner/dataset.git'
+)
+```
+
+| 参数 | 类型 | 必填 | 默认值 | 用途 |
+| --- | --- | --- | --- | --- |
+| `url` | `str` | 是 | 无 | Git HTTP(S) 仓库地址；最后两个路径段必须是 `owner/repo`，`.git` 后缀可选 |
+| `token` | `str \| None` | 否 | `None` | 显式访问令牌；提供时覆盖 URL userinfo 中的密码 |
+
+返回 `tuple[HubConfig, str]`，分别为配置和 `owner/repo`。URL 中的用户名被忽略，密码作为
+Token；服务子路径会保留在 `base_url` 中，例如 `https://host/root/owner/repo.git` 对应
+`base_url='https://host/root'`。
+
+```python
+# 无内嵌凭证时，可单独传入 Token
+config, repo = inmind_hub.parse_repo_url(
+    'https://gitea.example.com/owner/dataset.git',
+    token='<personal-access-token>',
+)
+
+files = inmind_hub.download(config, repo, 'main', './dataset')
+```
+
+仅支持 `http` 和 `https`，不允许 query 或 fragment。原始 URL 不会保存在返回值中，解析错误
+也不会回显 URL 或其中的凭证。
+
 ## 3. 下载 API
 
 ### 3.1 `download`
