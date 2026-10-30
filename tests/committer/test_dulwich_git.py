@@ -1,6 +1,6 @@
 """提交器单元测试（不联网）：FakeApi + FakeTransport 注入验证全部决策路径。
 
-对应 docs/09 C14：
+对应 docs/dev/commit-plan.md C14：
 - 树/提交构造白盒直测（dulwich MemoryRepo，验证排序/模式位/时区 int/缺父截断）；
 - .gitattributes 三策略（AUTO 渲染覆盖、CUSTOM 覆盖、NONE 保留调用方内容）；
 - 推送 CAS 冲突 → GiteaBaseBranchChanged(retryable)；

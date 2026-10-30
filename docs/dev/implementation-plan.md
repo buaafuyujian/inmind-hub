@@ -36,14 +36,14 @@
 
 | 文档 | 内容 |
 |---|---|
-| [docs/01-architecture.md](01-architecture.md) | 分层、同步/异步模型、包结构、配置、Provider 接口 |
-| [docs/02-download.md](02-download.md) | 下载流程、并发模型、续传与重试、进度上报 |
-| [docs/03-upload.md](03-upload.md) | 上传流程、LFS 去重、并发 PUT、Committer 提交 |
-| [docs/04-performance.md](04-performance.md) | 性能参数表、退避公式、与 hf/ms 对照、不做的优化 |
-| [docs/05-portability.md](05-portability.md) | 标准/私有协议边界、GitLab 适配映射、UA 配置化 |
-| [docs/06-roadmap.md](06-roadmap.md) | M0-M4 里程碑、测试策略、Label Studio 切换计划 |
-| [docs/07-open-questions.md](07-open-questions.md) | 开放问题确认状态 |
-| [docs/08-gitless-upload.md](08-gitless-upload.md) | 无 git 二进制上传方案评估（dulwich vs ChangeFiles API vs pygit2） |
+| [docs/01-architecture.md](../01-architecture.md) | 分层、同步/异步模型、包结构、配置、Provider 接口 |
+| [docs/02-download.md](../02-download.md) | 下载流程、并发模型、续传与重试、进度上报 |
+| [docs/03-upload.md](../03-upload.md) | 上传流程、LFS 去重、并发 PUT、Committer 提交 |
+| [docs/04-performance.md](../04-performance.md) | 性能参数表、退避公式、与 hf/ms 对照、不做的优化 |
+| [docs/05-portability.md](../05-portability.md) | 标准/私有协议边界、GitLab 适配映射、UA 配置化 |
+| [docs/06-roadmap.md](../06-roadmap.md) | M0-M4 里程碑、测试策略、Label Studio 切换计划 |
+| [docs/07-open-questions.md](../07-open-questions.md) | 开放问题确认状态 |
+| [docs/08-gitless-upload.md](../08-gitless-upload.md) | 无 git 二进制上传方案评估（dulwich vs ChangeFiles API vs pygit2） |
 
 ## 里程碑概览
 

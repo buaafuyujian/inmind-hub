@@ -1,6 +1,6 @@
 """提交器真实 Gitea e2e 测试（C14）。
 
-非破坏性约定（设计评审确认，docs/09 C14）：
+非破坏性约定（设计评审确认，docs/dev/commit-plan.md C14）：
 
 - 成功路径的写入全部落在专用分支 ``committer-e2e/{uuid8}``，fixture 在
   测试结束后用 REST 删除该分支，仓库回到测试前状态；

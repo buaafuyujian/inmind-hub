@@ -13,11 +13,18 @@ from .committer import GitattributesPolicy
 from .config import HubConfig
 from .downloader import DownloadedFile
 from .errors import (
+    BranchNotFound,
+    DownloadError,
     InmindExportResultUnknown,
     InmindHubError,
     InmindHubRetryExhausted,
+    LfsUploadError,
     PublishResultUnknown,
+    RepositoryAuthenticationError,
     RepositoryError,
+    RepositoryFileNotFound,
+    RepositoryNotFound,
+    RepositoryPermissionDenied,
 )
 from .progress import TransferHandle
 from .providers import GiteaBackend, HubBackend
@@ -27,10 +34,12 @@ from .uploader import UploadOutcome
 
 __all__ = [
     'AsyncClient',
+    'BranchNotFound',
     'Client',
     'DownloadBuilder',
     'DownloadRequest',
     'DownloadedFile',
+    'DownloadError',
     'GitattributesPolicy',
     'GiteaBackend',
     'HubBackend',
@@ -38,8 +47,13 @@ __all__ = [
     'InmindExportResultUnknown',
     'InmindHubError',
     'InmindHubRetryExhausted',
+    'LfsUploadError',
     'PublishResultUnknown',
+    'RepositoryAuthenticationError',
     'RepositoryError',
+    'RepositoryFileNotFound',
+    'RepositoryNotFound',
+    'RepositoryPermissionDenied',
     'TransferHandle',
     'UploadBuilder',
     'UploadMode',

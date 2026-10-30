@@ -22,6 +22,10 @@
   内建脱敏日志（`http_log` 配置开启）。
 - **多后端契约**：`RepoProvider`、`TransportProvider` 与 `HubBackend` 分层组合，
   当前内置完整 `GiteaBackend`。
+- **CLI 与异步复用**：`inmind download/upload`、dry-run、JSON 和安全确认；
+  `AsyncClient` 跨操作复用 Backend 与连接池。
+- **目录与重复传输优化**：目录上传支持可覆盖的 `.gitignore` 规则；下载通过 commit、
+  大小和 SHA-256 manifest 复用已完成文件；Gitea 使用单分支查询。
 - **配置**：`HubConfig` 显式参数 > `INMIND_HUB_*` 环境变量 > 默认值；
   LFS pattern 模板为 HF ∪ ModelScope 并集，支持阈值兜底字面声明。
 

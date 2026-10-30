@@ -5,7 +5,7 @@
 
 | 脚本 | 验证主题 | 结论去向 |
 |---|---|---|
-| `c13_dulwich_gitea.py` | C13：dulwich 纯 Python 提交对 Gitea 的可行性（缺父 push、分支保护报错映射等） | docs/08-gitless-upload.md（方案 A 选型）、docs/09-commit-plan.md |
+| `c13_dulwich_gitea.py` | C13：dulwich 纯 Python 提交对 Gitea 的可行性（缺父 push、分支保护报错映射等） | docs/08-gitless-upload.md（方案 A 选型）、docs/dev/commit-plan.md |
 
 新增 spike 的约定：文件名带提交计划编号前缀（如 `c13_`），跑完把结论写进 docs/
 后再提交脚本本体；若结论被后续决策推翻，脚本与文档同步标注作废。

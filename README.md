@@ -250,7 +250,7 @@ HTTP/HTTPS 分别沿用默认 80/443 或 URL 显式端口。命中映射后不�
 
 | 文档 | 内容 |
 |---|---|
-| [docs/00-implementation-plan.md](docs/00-implementation-plan.md) | 总体实施计划与决策记录（D1-D10） |
+| [docs/dev/implementation-plan.md](docs/dev/implementation-plan.md) | 总体实施计划与决策记录（D1-D10） |
 | [docs/01-architecture.md](docs/01-architecture.md) | 分层、同步/异步模型、包结构、配置、Provider 接口 |
 | [docs/02-download.md](docs/02-download.md) | 下载流程、并发模型、续传与重试、进度上报 |
 | [docs/03-upload.md](docs/03-upload.md) | 上传流程、LFS 去重、并发 PUT、Committer 提交 |
@@ -259,7 +259,7 @@ HTTP/HTTPS 分别沿用默认 80/443 或 URL 显式端口。命中映射后不�
 | [docs/06-roadmap.md](docs/06-roadmap.md) | M0-M4 里程碑、测试策略 |
 | [docs/07-open-questions.md](docs/07-open-questions.md) | 开放问题确认状态 |
 | [docs/08-gitless-upload.md](docs/08-gitless-upload.md) | 无 git 二进制上传方案评估（dulwich vs ChangeFiles API） |
-| [docs/09-commit-plan.md](docs/09-commit-plan.md) | 提交计划（C01-C20），当前进度以该文档为准 |
+| [docs/dev/commit-plan.md](docs/dev/commit-plan.md) | 提交计划（C01-C20），当前进度以该文档为准 |
 | [docs/10-release-checks.md](docs/10-release-checks.md) | CI、覆盖率、构建安装检查与手动 e2e 发布门禁 |
 | [docs/11-public-api.md](docs/11-public-api.md) | 公开 API、全部参数、返回值、配置、进度与异常参考 |
 

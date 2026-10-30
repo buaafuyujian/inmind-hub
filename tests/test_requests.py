@@ -30,10 +30,7 @@ def make_config(server: HTTPServer, **kwargs: object) -> HubConfig:
 
 
 def expect_branch_and_file(server: HTTPServer) -> None:
-    server.expect_request(f'{API}/branches', query_string={'page': '1', 'limit': '50'}).respond_with_json(
-        [{'name': 'main', 'commit': {'id': COMMIT}}]
-    )
-    server.expect_request(f'{API}/branches', query_string={'page': '2', 'limit': '50'}).respond_with_json([])
+    server.expect_request(f'{API}/branches/main').respond_with_json({'name': 'main', 'commit': {'id': COMMIT}})
     server.expect_request(f'{API}/git/trees/{COMMIT}', query_string={'recursive': 'true'}).respond_with_json(
         {
             'sha': COMMIT,

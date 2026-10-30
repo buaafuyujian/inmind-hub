@@ -37,6 +37,7 @@ Builder 只创建请求对象，不执行网络操作；将 `.build()` 的结果
 - 上传当前只支持替换模式：`mode='replace'` 和 `mode=UploadMode.REPLACE` 等价，省略时默认使用替换模式。上传内容是目标分支的**完整新文件树**，未包含的旧文件会被删除。
 - 同步函数不能在已经运行的事件循环中调用；Web 服务、notebook 等环境使用异步接口。
 - 仓库路径使用 `/` 分隔，不使用本地操作系统的路径分隔符。
+- 复杂调用优先使用请求对象；现有函数、Client 和 Builder 保持稳定，不再增加新的调用形态。
 
 ## 2. 配置：`HubConfig`
 
@@ -805,6 +806,13 @@ handle.forget()
 | --- | --- |
 | `InmindHubError` | 所有 SDK 异常的基类，适合统一捕获 |
 | `RepositoryError` | 仓库访问、认证、下载、LFS、提交等错误的基类 |
+| `RepositoryAuthenticationError` | 仓库认证失败 |
+| `RepositoryPermissionDenied` | 仓库权限不足 |
+| `RepositoryNotFound` | 仓库不存在或不可见 |
+| `BranchNotFound` | 分支不存在 |
+| `RepositoryFileNotFound` | 仓库文件不存在 |
+| `DownloadError` | 下载失败基类 |
+| `LfsUploadError` | LFS 实体上传失败 |
 | `InmindHubRetryExhausted` | 自动重试预算耗尽 |
 | `PublishResultUnknown` | 上传提交结果无法确认，可能已经成功；携带 `candidate_commit` 供核对 |
 | `InmindExportResultUnknown` | `PublishResultUnknown` 的兼容别名 |
