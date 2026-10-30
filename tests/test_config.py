@@ -107,6 +107,22 @@ class TestResolvePrecedence:
         with pytest.raises(ValueError, match='max_workers'):
             HubConfig(max_workers=0).resolve(env={})
 
+    @pytest.mark.parametrize('field', ['connect_timeout', 'read_timeout', 'backoff_base', 'backoff_cap'])
+    @pytest.mark.parametrize('value', [float('nan'), float('inf'), float('-inf')])
+    def test_validation_rejects_non_finite_floats(self, field, value):
+        with pytest.raises(ValueError, match='有限数值'):
+            HubConfig(**{field: value}).resolve(env={})
+
+    @pytest.mark.parametrize('value', [True, 1.5, '4'])
+    def test_validation_rejects_non_integer_values(self, value):
+        with pytest.raises(ValueError, match='必须是整数'):
+            HubConfig(max_workers=value).resolve(env={})
+
+    @pytest.mark.parametrize('value', [True, '10'])
+    def test_validation_rejects_non_numeric_timeouts(self, value):
+        with pytest.raises(ValueError, match='有限数值'):
+            HubConfig(connect_timeout=value).resolve(env={})
+
     @pytest.mark.parametrize(
         'field,value',
         [

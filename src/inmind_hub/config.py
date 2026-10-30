@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, fields, replace
@@ -233,6 +234,13 @@ def _parse_env(var: str, raw: str, name: str) -> object:
 
 
 def _validate(name: str, value: object) -> None:
+    # dataclass 注解不做运行时类型校验；在配置边界拒绝 bool、字符串和非有限浮点数。
+    if name in _INT_FIELDS and type(value) is not int:
+        raise ValueError(f'{name} 必须是整数，当前值: {value!r}')
+    if name in _FLOAT_FIELDS and (
+        isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+    ):
+        raise ValueError(f'{name} 必须是有限数值，当前值: {value!r}')
     # 数值上下界（仅 _MIN_VALUES 登记的字段）
     if name in _MIN_VALUES:
         minimum = _MIN_VALUES[name]
