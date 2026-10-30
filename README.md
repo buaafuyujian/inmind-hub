@@ -155,9 +155,7 @@ Builder 只创建 `DownloadRequest` / `UploadRequest`，不执行网络操作；
 ### 从仓库 URL 解析配置
 
 ```python
-config, repo = inmind_hub.parse_repo_url(
-    'http://admin:<token>@gitea.example.com/owner/dataset.git'
-)
+config, repo = inmind_hub.parse_repo_url('http://admin:<token>@gitea.example.com/owner/dataset.git')
 
 # repo == 'owner/dataset'
 # config.base_url == 'http://gitea.example.com'

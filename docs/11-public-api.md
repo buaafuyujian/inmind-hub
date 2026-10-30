@@ -99,9 +99,7 @@ patterns = config.effective_lfs_patterns
 ### 2.4 从仓库 URL 解析：`parse_repo_url`
 
 ```python
-config, repo = inmind_hub.parse_repo_url(
-    'http://admin:<token>@gitea.example.com/owner/dataset.git'
-)
+config, repo = inmind_hub.parse_repo_url('http://admin:<token>@gitea.example.com/owner/dataset.git')
 ```
 
 | 参数 | 类型 | 必填 | 默认值 | 用途 |
@@ -308,21 +306,36 @@ inmind_hub.UploadMode.REPLACE
 ```python
 # 省略 mode：默认完整替换
 outcome = inmind_hub.upload(
-    config, 'owner/dataset', 'import-task-42', files,
-    message='Import dataset', author_name='Alice', author_email='alice@example.com',
+    config,
+    'owner/dataset',
+    'import-task-42',
+    files,
+    message='Import dataset',
+    author_name='Alice',
+    author_email='alice@example.com',
 )
 
 # 字符串形式
 outcome = inmind_hub.upload(
-    config, 'owner/dataset', 'import-task-42', files,
-    message='Import dataset', author_name='Alice', author_email='alice@example.com',
+    config,
+    'owner/dataset',
+    'import-task-42',
+    files,
+    message='Import dataset',
+    author_name='Alice',
+    author_email='alice@example.com',
     mode='replace',
 )
 
 # 枚举形式
 outcome = inmind_hub.upload(
-    config, 'owner/dataset', 'import-task-42', files,
-    message='Import dataset', author_name='Alice', author_email='alice@example.com',
+    config,
+    'owner/dataset',
+    'import-task-42',
+    files,
+    message='Import dataset',
+    author_name='Alice',
+    author_email='alice@example.com',
     mode=inmind_hub.UploadMode.REPLACE,
 )
 ```
@@ -716,9 +729,7 @@ files = inmind_hub.download(
 订阅进度事件，返回无参数的取消订阅函数。
 
 ```python
-unsubscribe = handle.on_event(
-    lambda event: print(event.kind, event.path, event.bytes_done, event.bytes_total)
-)
+unsubscribe = handle.on_event(lambda event: print(event.kind, event.path, event.bytes_done, event.bytes_total))
 
 # 不再需要时：
 unsubscribe()
