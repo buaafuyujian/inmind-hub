@@ -52,6 +52,10 @@ files = inmind_hub.download(
 for f in files:
     print(f.path, f.local)
 
+下载目录中的 `.inmind_hub/manifest.json` 记录 commit、文件大小和 SHA-256。重复下载会先
+校验本地文件并跳过未变化的产物；本地内容被修改、manifest 损坏或 commit 变化时会自动
+重新下载。该目录名为 SDK 保留路径，不会保存 URL 或凭证。
+
 # 上传：完整替换目标分支文件树（默认分支也允许写入）
 # 已存在分支保留目标 HEAD 为父提交；新分支创建无父根提交
 outcome = inmind_hub.upload(

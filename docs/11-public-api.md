@@ -165,6 +165,10 @@ files = await inmind_hub.download_async(
 )
 ```
 
+下载成功后会在目标目录写入 `.inmind_hub/manifest.json`。同一 commit 的后续下载会逐个
+校验已有文件的大小和 SHA-256，匹配时跳过网络传输；校验失败会正常重下。`.inmind_hub/`
+是元数据保留目录，manifest 损坏时忽略并重建。
+
 ### 3.3 下载参数
 
 | 参数 | 类型 | 必填 | 默认值 | 用途 |

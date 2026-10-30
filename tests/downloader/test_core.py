@@ -119,7 +119,7 @@ async def test_ordinary_stream_and_fixed_commit(httpserver, tmp_path):
     # raw 下载携带 raw_user_agent（网关按 UA 分流，S3 同款约束）。
     assert seen['ua'] == DEFAULT_RAW_USER_AGENT
     # .part 已替换，根目录只保留仓库中的目录。
-    assert list(tmp_path.iterdir()) == [tmp_path / '训练 #1']
+    assert [path for path in tmp_path.iterdir() if path.name != '.inmind_hub'] == [tmp_path / '训练 #1']
 
 
 async def test_raw_request_carries_configured_user_agent(httpserver, tmp_path):

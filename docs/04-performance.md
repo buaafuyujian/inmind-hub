@@ -29,7 +29,7 @@
 | 文件级并发 | max_workers=8 | 有 | M1/M2，默认 4，环境变量可调 |
 | 断点续传 | .incomplete + Range | 有 | M1（仅下载） |
 | 指数退避重试 | http_backoff | 有 | M1/M2 |
-| 内容寻址缓存 | blobs/snapshots | 有 | 暂不做（Q3 已确认，见 07 文档） |
+| 内容寻址缓存 | blobs/snapshots | 有 | 已完成文件 manifest 复用；跨任务 CAS 缓存暂不做 |
 | 上传服务端去重 | preupload | 有 | 协议原生支持，M2 锁定测试 |
 | 单文件分块并行 | hf_transfer (Rust) | 无成熟方案 | 不做（场景不足） |
 | 切块去重存储 | Xet | 无 | 不做（需服务端支持） |

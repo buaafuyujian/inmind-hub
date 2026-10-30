@@ -52,6 +52,14 @@ from ..providers.base import FileEntry, RepoBackend, TransportProvider
 from ..retry import RetryPolicy
 from .batch import LfsBatchRequester
 from .local_paths import destination_for, plan_destinations
+from .manifest import (
+    MANIFEST_RELATIVE_PATH,
+    ManifestEntry,
+    file_sha256,
+    load_manifest,
+    manifest_entry_matches,
+    write_manifest,
+)
 from .registry import OidRegistry
 from .rules import MAX_REDIRECT_HOPS
 from .transfer import stream_file_to_disk
@@ -89,6 +97,7 @@ class Downloader:
         commit: str,
         directory: str | Path,
         progress: TransferHandle | None = None,
+        skip_existing: bool = True,
     ):
         # 入参先于网络使用校验，错误尽早暴露且不带任何凭证。
         if not valid_relative_path(repo) or len(repo.split('/')) != 2:
@@ -119,6 +128,9 @@ class Downloader:
         # progress=None 时创建私有句柄（默认隔离，多下载器并发互不干扰）；
         # 显式传入同一句柄则是调用方主动要求的聚合视图。
         self.progress = progress if progress is not None else TransferHandle()
+        self._skip_existing = skip_existing
+        self._manifest: dict[str, ManifestEntry] = {}
+        self._hashes: dict[str, str] = {}
         self._client = create_async_client(config)
         transport = provider if isinstance(provider, TransportProvider) else None
         self._batch = LfsBatchRequester(
@@ -207,14 +219,35 @@ class Downloader:
         )
         return await requester.request_download_action(pointer, path=path)
 
+    async def _prepare_entries(self, files: Iterable[FileEntry]) -> list[FileEntry]:
+        entries = list(files)
+        reserved = MANIFEST_RELATIVE_PATH.parts[0]
+        if any(entry.path == reserved or entry.path.startswith(f'{reserved}/') for entry in entries):
+            raise ValueError(f'仓库路径使用了下载元数据保留目录: {reserved}/')
+        plan_destinations(self.directory, (entry.path for entry in entries))
+        self._manifest = (
+            await asyncio.to_thread(load_manifest, self.directory, self._commit) if self._skip_existing else {}
+        )
+        self._hashes = {}
+        return entries
+
+    async def _save_manifest(self, results: Iterable[DownloadedFile]) -> None:
+        if not self._skip_existing:
+            return
+        records: dict[str, ManifestEntry] = {
+            result.path: {'size': result.size, 'sha256': self._hashes[result.path]}
+            for result in results
+            if result.path in self._hashes
+        }
+        await asyncio.to_thread(write_manifest, self.directory, self._commit, records)
+
     async def download(self, files: Iterable[FileEntry]) -> list[DownloadedFile]:
         """完整下载所有文件后才返回；返回值不包含服务地址、Token 或 LFS 授权头。
 
         固定数量的 worker 并发领取文件，失败 fail-fast：抛序号最小的
         失败（带 path），未开始的文件不再下载。
         """
-        entries = list(files)
-        plan_destinations(self.directory, (entry.path for entry in entries))
+        entries = await self._prepare_entries(files)
         if not entries:
             return []
         # 池大小取 min(max_workers, 文件数)：小批次不空转客户端，池即限流器。
@@ -263,7 +296,9 @@ class Downloader:
             if failures:
                 raise failures[min(failures)]
             # 无失败时全部任务已完成；results 按下标落位，天然保序。
-            return [result for result in results if result is not None]
+            completed = [result for result in results if result is not None]
+            await self._save_manifest(completed)
+            return completed
         finally:
             await pool.aclose()
 
@@ -275,14 +310,14 @@ class Downloader:
         - 失败语义天然与并发 fail-fast 一致（取最小序号的失败）；
         - max_workers=1 时 download() 会自动路由到这里。
         """
-        entries = list(files)
-        plan_destinations(self.directory, (entry.path for entry in entries))
+        entries = await self._prepare_entries(files)
         if not entries:
             return []
         registry = OidRegistry()
         results: list[DownloadedFile] = []
         for entry in entries:
             results.append(await self._download_one(entry, registry, self._client))
+        await self._save_manifest(results)
         return results
 
     async def _run_one(
@@ -306,9 +341,15 @@ class Downloader:
         """下载单个条目：raw 落盘 → pointer 识别 → LFS 实体替换（或复用）。"""
         path = entry.path
         size = entry.size if type(entry.size) is int else _raise_not_file(path)
+        destination = destination_for(self.directory, path)
+        cached = self._manifest.get(path)
+        if cached is not None and await asyncio.to_thread(manifest_entry_matches, cached, destination):
+            self.progress.file_start(self._repo, path, cached['size'])
+            self.progress.file_skip(self._repo, path)
+            self._hashes[path] = cached['sha256']
+            return DownloadedFile(path=path, local=destination, size=cached['size'])
         self.progress.file_start(self._repo, path, size)
         try:
-            destination = destination_for(self.directory, path)
             url, headers = self._provider.file_download_url(self._repo, self._commit, path)
             await self._stream(
                 url,
@@ -322,12 +363,14 @@ class Downloader:
             pointer = await read_pointer(destination, path=path)
             if pointer:
                 destination = await self._materialize_lfs(pointer, destination, registry, path, client)
+            local_size = destination.stat().st_size
+            self._hashes[path] = await asyncio.to_thread(file_sha256, destination)
         except Exception:
             # 观测与传输解耦：进度条坏了不该影响下载结果，反之亦然。
             self.progress.file_failed(self._repo, path)
             raise
         self.progress.file_done(self._repo, path)
-        return DownloadedFile(path=path, local=destination, size=destination.stat().st_size)
+        return DownloadedFile(path=path, local=destination, size=local_size)
 
     async def _materialize_lfs(
         self,

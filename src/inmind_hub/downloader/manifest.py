@@ -1,0 +1,78 @@
+"""按 commit 校验本地产物的下载 manifest；不保存 URL 或凭证。"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from pathlib import Path
+from typing import TypedDict
+
+from ..paths import valid_commit, valid_relative_path
+
+MANIFEST_RELATIVE_PATH = Path('.inmind_hub/manifest.json')
+_MANIFEST_VERSION = 1
+_OID_RE = re.compile(r'[0-9a-f]{64}')
+
+
+class ManifestEntry(TypedDict):
+    size: int
+    sha256: str
+
+
+def manifest_path(root: Path) -> Path:
+    return root / MANIFEST_RELATIVE_PATH
+
+
+def load_manifest(root: Path, commit: str) -> dict[str, ManifestEntry]:
+    """读取同一 commit 的完整有效清单；任何损坏都安全回退为全量下载。"""
+    try:
+        payload = json.loads(manifest_path(root).read_text(encoding='utf-8'))
+        if payload.get('version') != _MANIFEST_VERSION or payload.get('commit') != commit:
+            return {}
+        raw_files = payload['files']
+        if not isinstance(raw_files, dict):
+            return {}
+        files: dict[str, ManifestEntry] = {}
+        for path, raw in raw_files.items():
+            if not valid_relative_path(path) or not isinstance(raw, dict):
+                return {}
+            size = raw['size']
+            sha256 = raw['sha256']
+            if type(size) is not int or size < 0 or not isinstance(sha256, str) or not _OID_RE.fullmatch(sha256):
+                return {}
+            files[path] = {'size': size, 'sha256': sha256}
+        return files
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def manifest_entry_matches(entry: ManifestEntry, destination: Path) -> bool:
+    """大小与内容哈希都匹配才允许跳过，防止复用被本地修改的文件。"""
+    try:
+        return (
+            destination.is_file()
+            and destination.stat().st_size == entry['size']
+            and file_sha256(destination) == entry['sha256']
+        )
+    except OSError:
+        return False
+
+
+def write_manifest(root: Path, commit: str, files: dict[str, ManifestEntry]) -> None:
+    if not valid_commit(commit):
+        raise ValueError('commit 必须是完整提交哈希')
+    path = manifest_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {'version': _MANIFEST_VERSION, 'commit': commit, 'files': files}
+    temporary = path.with_name(path.name + '.tmp')
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2), encoding='utf-8')
+    temporary.replace(path)
