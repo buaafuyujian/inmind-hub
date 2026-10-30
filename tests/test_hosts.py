@@ -76,11 +76,13 @@ def test_git_transport_uses_same_hosts(threaded_server):
     seen = []
 
     def handler(request):
-        seen.append(request.headers['Host'])
+        seen.append((request.headers['Host'], request.headers['User-Agent']))
         return Response(b'ok')
 
     threaded_server.expect_request('/root/owner/repo/info/refs').respond_with_handler(handler)
     client, _ = create_git_transport(_config(threaded_server), 'owner/repo')
     response = client.pool_manager.request('GET', _mapped_url(threaded_server, '/root/owner/repo/info/refs'))
     assert response.status == 200
-    assert seen == [f'gitea.test:{threaded_server.port}']
+    host, user_agent = seen[0]
+    assert host == f'gitea.test:{threaded_server.port}'
+    assert user_agent.startswith('git/')
