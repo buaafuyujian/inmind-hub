@@ -184,8 +184,24 @@ files = inmind_hub.download(config, repo, 'main', './dataset')
 | `INMIND_HUB_LFS_FOLLOW_REDIRECTS` | lfs_follow_redirects | `true`（仅影响 LFS 实体下载；上传 PUT 禁跳是安全不变量，不可配置） |
 | `INMIND_HUB_MAX_REDIRECT_HOPS` | max_redirect_hops | 5（上限 10） |
 | `INMIND_HUB_HTTP_LOG` | http_log | `false`（开启内建脱敏 HTTP 日志：请求/响应 filter + 传输异常中间件，DEBUG 级） |
+| `INMIND_HUB_HOSTS` | hosts | 无（格式：`域名=IP,...`） |
 
 布尔环境变量接受 `1/true/yes/on` 与 `0/false/no/off`（大小写不敏感），其余取值报错；空白值视为未设置。
+
+### 内置 hosts
+
+内网环境可将 Base URL 或 LFS `href` 中的域名固定映射到内网 IP，避免请求绕到外网：
+
+```python
+config = inmind_hub.HubConfig(
+    base_url='https://inmind-ai.com',
+    token='<personal-access-token>',
+    hosts={'inmind-ai.com': '172.19.70.30'},
+)
+```
+
+映射对 REST、Raw、Git、LFS 上传/下载及重定向统一生效。只替换 TCP 连接地址，URL、Host、HTTPS SNI 和证书校验仍使用原域名；
+HTTP/HTTPS 分别沿用默认 80/443 或 URL 显式端口。命中映射后不查询系统 DNS，连接失败也不回退外网 DNS；未命中的域名保持原行为。
 
 ## 错误处理
 

@@ -29,6 +29,7 @@ class TestResolvePrecedence:
         assert cfg.raw_user_agent == DEFAULT_RAW_USER_AGENT
         assert cfg.base_url is None
         assert cfg.token is None
+        assert cfg.hosts == {}
 
     def test_env_overrides_default(self):
         env = {
@@ -193,6 +194,6 @@ class TestFieldRegistrationInvariant:
         assert config_mod._INT_FIELDS.isdisjoint(config_mod._BOOL_FIELDS)
         assert config_mod._FLOAT_FIELDS.isdisjoint(config_mod._BOOL_FIELDS)
         strings = set(config_mod._ENV_VARS) - typed
-        assert strings == {'base_url', 'token', 'lfs_user_agent', 'raw_user_agent'}, (
+        assert strings == {'base_url', 'token', 'lfs_user_agent', 'raw_user_agent', 'hosts'}, (
             '新增 string 字段请显式加入本断言集合（静默走 string 分支的护栏）'
         )

@@ -9,6 +9,7 @@ import urllib3
 from dulwich.client import HttpGitClient
 
 from .config import HubConfig
+from .hosts import HostsPoolManager
 
 
 def create_git_transport(config: HubConfig, repo: str) -> tuple[Any, str]:
@@ -19,8 +20,10 @@ def create_git_transport(config: HubConfig, repo: str) -> tuple[Any, str]:
     # Dulwich 声明为 float，但其 default_urllib3_manager 会原样交给 urllib3；
     # Timeout 对象可同时保留连接/读取配置，并沿用 Dulwich 的认证与代理路径。
     timeout: Any = urllib3.Timeout(connect=config.connect_timeout, read=config.read_timeout)
+    pool_manager = HostsPoolManager(config.hosts, timeout=timeout) if config.hosts else None
     client = HttpGitClient(
         url,
+        pool_manager=pool_manager,
         username='inmind-hub',
         password=config.token or '',
         timeout=timeout,

@@ -15,6 +15,7 @@ from dataclasses import dataclass, fields, replace
 from .gitattributes import is_lfs_path as is_lfs_path
 from .gitattributes import literal_lfs_pattern as literal_lfs_pattern
 from .gitattributes import matches_pattern as matches_pattern
+from .hosts import parse_hosts
 
 # 内置 LFS pattern 模板：HF Hub 默认 .gitattributes 模板 ∪ ModelScope 默认列表，
 # 与 Label Studio lfs_client.PATTERNS 保持顺序一致（已确认清单，D9）。
@@ -99,6 +100,7 @@ _DEFAULTS: dict[str, object] = {
     'max_redirect_hops': 5,
     # 内建脱敏 HTTP 日志 filter（filters.py）：默认关闭，开启后走 logging DEBUG 级
     'http_log': False,
+    'hosts': {},
 }
 
 _INT_FIELDS = {'max_workers', 'max_retries', 'chunk_size', 'lfs_batch_size', 'lfs_threshold', 'max_redirect_hops'}
@@ -123,6 +125,7 @@ _ENV_VARS: dict[str, str] = {
     'lfs_follow_redirects': 'INMIND_HUB_LFS_FOLLOW_REDIRECTS',
     'max_redirect_hops': 'INMIND_HUB_MAX_REDIRECT_HOPS',
     'http_log': 'INMIND_HUB_HTTP_LOG',
+    'hosts': 'INMIND_HUB_HOSTS',
 }
 
 _MIN_VALUES = {
@@ -171,6 +174,7 @@ class HubConfig:
     lfs_follow_redirects: bool | None = None  # C18：None=默认跟随
     max_redirect_hops: int | None = None  # C18：None=默认 5 跳
     http_log: bool | None = None  # 内建脱敏 HTTP 日志 filter，None=默认关闭
+    hosts: Mapping[str, str] | None = None  # 域名 -> 内网 IP；命中后不查询、不回退系统 DNS
 
     lfs_patterns: tuple[str, ...] | None = None
 
@@ -200,6 +204,8 @@ class HubConfig:
                 value = _DEFAULTS.get(name)
             if value is not None and (name in _MIN_VALUES or name in _NONEMPTY_FIELDS):
                 _validate(name, value)
+            if name == 'hosts':
+                value = parse_hosts(value)
             updates[name] = value
         # updates 的键取自 dataclass fields、值经 _parse_env/_DEFAULTS 按字段类型产出，
         # mypy 无法对 **kwargs 做逐字段类型校验，此处以 ignore 声明该不变量。

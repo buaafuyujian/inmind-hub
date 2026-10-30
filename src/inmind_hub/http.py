@@ -21,6 +21,7 @@ import httpx
 from .config import HubConfig
 from .errors import GiteaAuthenticationError, GiteaError, GiteaPermissionDenied
 from .filters import HttpFilter, build_filter_chain
+from .hosts import HostsAsyncHTTPTransport, HostsHTTPTransport
 from .middlewares import (
     AsyncHttpMiddleware,
     SyncHttpMiddleware,
@@ -115,8 +116,14 @@ def create_async_client(
     """
     timeout = _make_timeout(config)
     headers = {'User-Agent': user_agent or DEFAULT_USER_AGENT}
+    ssl_context = shared_ssl_context()
+    base_transport = (
+        HostsAsyncHTTPTransport(config.hosts or {}, ssl_context)
+        if config.hosts
+        else httpx.AsyncHTTPTransport(verify=ssl_context, trust_env=False)
+    )
     transport = wrap_async_transport(
-        httpx.AsyncHTTPTransport(verify=shared_ssl_context(), trust_env=False),
+        base_transport,
         build_async_middleware_chain(bool(config.http_log), middlewares),
     )
     return httpx.AsyncClient(
@@ -143,8 +150,14 @@ def create_sync_client(
     """
     timeout = _make_timeout(config)
     headers = {'User-Agent': user_agent or DEFAULT_USER_AGENT}
+    ssl_context = shared_ssl_context()
+    base_transport = (
+        HostsHTTPTransport(config.hosts or {}, ssl_context)
+        if config.hosts
+        else httpx.HTTPTransport(verify=ssl_context, trust_env=False)
+    )
     transport = wrap_sync_transport(
-        httpx.HTTPTransport(verify=shared_ssl_context(), trust_env=False),
+        base_transport,
         build_sync_middleware_chain(bool(config.http_log), middlewares),
     )
     return httpx.Client(
