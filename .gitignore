@@ -17,3 +17,10 @@ coverage.xml
 # 本地测试凭证（勿提交）
 .env
 .pytest-tmp/
+
+# AI 工作流本地文件
+.agents/
+.trellis/
+.codex/
+.codegraph/
+AGENTS.md
