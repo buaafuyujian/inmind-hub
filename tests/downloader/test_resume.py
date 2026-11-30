@@ -8,12 +8,20 @@
 from __future__ import annotations
 
 import hashlib
+from pathlib import Path
 
 import httpx
 import pytest
 
 import inmind_hub.downloader.transfer as download_transfer
-from inmind_hub.downloader.resume import ResumeState, meta_path, resume_key_for_url, write_resume_state
+from inmind_hub.downloader.resume import (
+    ResumeState,
+    clear_resume_state,
+    meta_path,
+    read_resume_state,
+    resume_key_for_url,
+    write_resume_state,
+)
 from inmind_hub.errors import GiteaDownloadHashMismatch, GiteaDownloadSizeMismatch, InmindHubRetryExhausted
 from tests.downloader.support import TOKEN, ScriptedClient, ScriptedResponse, git_blob_sha, make_downloader
 
@@ -624,6 +632,55 @@ def test_legacy_sidecar_with_raw_url_is_not_trusted(tmp_path):
         '"etag":null,"lfs":false,"oid":null}',
         encoding='utf-8',
     )
-    from inmind_hub.downloader.resume import read_resume_state
-
     assert read_resume_state(partial) is None
+
+
+def test_resume_state_atomic_write_roundtrip(tmp_path):
+    partial = tmp_path / '0.part'
+    partial.write_bytes(PAYLOAD[:CUT])
+    expected = ResumeState(key=resume_key_for_url(URL), size=len(PAYLOAD), etag='"v1"', lfs=False)
+
+    write_resume_state(partial, expected)
+
+    assert read_resume_state(partial) == expected
+    # 正式替换完成后不得遗留临时 JSON，读取路径也只认正式 sidecar。
+    assert not (tmp_path / '0.part.meta.tmp').exists()
+
+
+def test_clear_resume_state_removes_temporary_meta(tmp_path):
+    partial = tmp_path / '0.part'
+    partial.write_bytes(PAYLOAD[:CUT])
+    write_resume_state(
+        partial,
+        ResumeState(key=resume_key_for_url(URL), size=len(PAYLOAD), etag=None, lfs=False),
+    )
+    temporary = tmp_path / '0.part.meta.tmp'
+    temporary.write_text('{unfinished', encoding='utf-8')
+
+    clear_resume_state(partial)
+
+    assert not meta_path(partial).exists()
+    assert not temporary.exists()
+
+
+def test_resume_state_write_failure_preserves_previous_meta(tmp_path, monkeypatch):
+    partial = tmp_path / '0.part'
+    partial.write_bytes(PAYLOAD[:CUT])
+    previous = ResumeState(key=resume_key_for_url(URL), size=len(PAYLOAD), etag='"old"', lfs=False)
+    write_resume_state(partial, previous)
+    original_bytes = meta_path(partial).read_bytes()
+    real_write_text = Path.write_text
+
+    def fail_temporary_write(self, *args, **kwargs):
+        if self.name == '0.part.meta.tmp':
+            raise OSError('模拟临时 sidecar 写入失败')
+        return real_write_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'write_text', fail_temporary_write)
+    replacement = ResumeState(key=resume_key_for_url(URL), size=len(PAYLOAD), etag='"new"', lfs=False)
+    with pytest.raises(OSError, match='模拟临时 sidecar 写入失败'):
+        write_resume_state(partial, replacement)
+
+    # 新 JSON 未写完就不能替换旧文件，上次断点仍可安全恢复。
+    assert meta_path(partial).read_bytes() == original_bytes
+    assert read_resume_state(partial) == previous

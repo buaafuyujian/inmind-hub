@@ -85,8 +85,14 @@ def read_resume_state(partial: Path) -> ResumeState | None:
     return ResumeState(key=key, size=size, etag=etag, lfs=lfs, oid=oid)
 
 
+def _meta_temporary_path(partial: Path) -> Path:
+    """与正式 sidecar 同目录的临时文件，保证 replace 不跨文件系统。"""
+    meta = meta_path(partial)
+    return meta.with_name(meta.name + '.tmp')
+
+
 def write_resume_state(partial: Path, state: ResumeState) -> None:
-    """写入 sidecar（覆盖写）；与 .part 的写入顺序无关，两者都尽力保留。"""
+    """先完整写入临时 JSON，再原子替换，避免读者看到半截 sidecar。"""
     payload = {
         'key': state.key,
         'size': state.size,
@@ -94,9 +100,13 @@ def write_resume_state(partial: Path, state: ResumeState) -> None:
         'lfs': state.lfs,
         'oid': state.oid,
     }
-    meta_path(partial).write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+    temporary = _meta_temporary_path(partial)
+    temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+    # 写入失败不会执行到这里，上一份正式 sidecar 因而保持完整。
+    temporary.replace(meta_path(partial))
 
 
 def clear_resume_state(partial: Path) -> None:
-    """删除 sidecar（成功收尾 / 损坏清理时与 .part 一起删除）。"""
+    """删除正式及临时 sidecar；成功收尾和损坏清理都不得留下元数据。"""
     meta_path(partial).unlink(missing_ok=True)
+    _meta_temporary_path(partial).unlink(missing_ok=True)
