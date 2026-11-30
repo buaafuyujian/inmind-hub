@@ -6,11 +6,12 @@
 
 ```
 file_download_url (Provider)
-  → GET 流式下载到 <dest>.part
+  → GET 流式下载 raw 内容到 <dest>.part
+  → 校验字节数；Provider 提供 git_sha 时另按 Git blob 格式校验 SHA-1/SHA-256
   → 读前 1KB 判断是否 LFS pointer
-  → 是：LFS Batch 换 download action → 下载实体到 <dest>.part
-  → 校验：字节数 == size；LFS 另校验 SHA-256 == oid
-  → 原子 replace 为正式文件
+  → 是：LFS Batch 换 download action → 下载实体到 <dest>.lfs.part
+  → 校验实体字节数与 SHA-256 == oid
+  → 各阶段校验通过后原子 replace 为正式文件
 ```
 
 沿用现有不变的安全约束：
@@ -21,6 +22,9 @@ file_download_url (Provider)
 - 外部 href 绝不自动附加 token；action 自带 Authorization 优先，同源才回退 Basic。
 - 每个响应结束后清空客户端 Cookie，对象存储 Cookie 不跨文件传播。
 - 超过声明长度立即停止（防无穷响应）。
+- 最终 200/206 响应若携带 Content-Length，必须等于本次应接收字节数；允许分块传输省略该头。
+- 内容编码必须为 identity 或省略，避免压缩/解压改变 Range 偏移和内容哈希的字节语义。
+- Gitea 元数据必须带合法 Git blob SHA；自定义 Provider 的 `FileEntry.git_sha` 为可选兼容扩展点。
 
 注意：httpx 与 requests 在 Cookie 处理、重定向钩子、流式 API 上有差异，M0 平移时逐条写契约测试对照现有行为。
 
@@ -42,10 +46,23 @@ file_download_url (Provider)
 
 ## M1 新增：断点续传
 
-- `.part` 已存在且大小 < 声明 size：请求加 `Range: bytes=<已有>-`，响应须为 206，否则删 `.part` 从头下。
-- `.part` 大小 > 声明 size 或校验失败：删除重下（etag 变化场景）。
-- raw 与 LFS 实体都支持续传；sidecar 只保存 URL 的 SHA-256 指纹、oid、size、etag 与类型，原始签名 URL 和查询凭证不落盘。旧 URL 格式 sidecar 自动失效并全量重下。
+- `.part` 已存在且大小 < 声明 size：请求加 `Range: bytes=<已有>-`。206 必须完整匹配
+  `bytes <start>-<end>/<total>`，起点等于碎片大小、终点等于 size-1、总大小等于 size。
+- 旧碎片保存了强 ETag 时，206 必须返回相同 ETag，缺失或变化都拒绝拼接；弱 ETag 不用于
+  `If-Range`，原本没有 ETag 的服务保持兼容。
+- 服务端以 200 返回完整内容时截断重写，并重置 LFS SHA-256 计算器；416 只允许已完成碎片
+  通过大小、Git blob/LFS 哈希校验后收尾。
+- `.part` 大小 > 声明 size 或任一响应头、内容校验失败：删除碎片和 sidecar，下次从头重下。
+- raw 与 LFS 实体都支持续传；sidecar 只保存 URL 的 SHA-256 指纹、oid、size、etag 与类型，
+  原始签名 URL 和查询凭证不落盘。旧 URL 格式 sidecar 自动失效并全量重下。
 - SHA-256 校验需完整字节流：对已存在部分先流式补算 hash，再追加新数据（顺序一遍读，内存恒定）。
+
+## 完成文件 manifest
+
+- `.inmind_hub/manifest.json` 当前版本为 2，记录固定 commit、文件大小和内容 SHA-256。
+- 同目录、同 commit 的后续下载逐个复核本地文件，匹配时跳过；本地修改、清单损坏或 commit
+  变化会安全回退为重新下载。
+- 版本 1 清单早于普通文件 Git blob 校验，不能证明 raw 内容已经验证，因此不会继续复用。
 
 ## M1 新增：重试
 
@@ -58,7 +75,8 @@ file_download_url (Provider)
 
 沿用现有：`GITEA_DOWNLOAD_ERROR` / `GITEA_DOWNLOAD_SIZE_MISMATCH` / `GITEA_LFS_INVALID_POINTER` / `GITEA_LFS_INVALID_RESPONSE` / `GITEA_LFS_OBJECT_ERROR` / `GITEA_LFS_HASH_MISMATCH` / `GITEA_LFS_DOWNLOAD_ERROR` / `GITEA_AUTHENTICATION` / `GITEA_PERMISSION_DENIED`。
 
-新增：`INMIND_HUB_RETRY_EXHAUSTED`（重试耗尽，包装原始错误码并保留 path）。
+新增：`GITEA_DOWNLOAD_HASH_MISMATCH`（普通文件 Git blob 内容校验失败，不自动重试），以及
+`INMIND_HUB_RETRY_EXHAUSTED`（重试耗尽，包装原始错误码并保留 path）。
 
 ## 验收标准（M1）
 

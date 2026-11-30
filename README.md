@@ -75,7 +75,11 @@ for f in files:
 
 下载目录中的 `.inmind_hub/manifest.json` 记录 commit、文件大小和 SHA-256。重复下载会先
 校验本地文件并跳过未变化的产物；本地内容被修改、manifest 损坏或 commit 变化时会自动
-重新下载。该目录名为 SDK 保留路径，不会保存 URL 或凭证。
+重新下载。当前 manifest 版本为 2，旧版清单不能证明普通文件已经过 Git blob 校验，因此升级后
+会重新校验或下载一次。该目录名为 SDK 保留路径，不会保存 URL 或凭证。
+
+Gitea Provider 会提供文件的 Git blob SHA，普通文件在替换正式文件前按 Git 格式校验内容；
+自定义 Provider 未提供 `git_sha` 时保留原有大小校验行为。
 
 # 上传：完整替换目标分支文件树（默认分支也允许写入）
 # 已存在分支保留目标 HEAD 为父提交；新分支创建无父根提交
@@ -91,6 +95,10 @@ outcome = inmind_hub.upload(
 )
 print(outcome.commit_sha)
 ```
+
+LFS PUT 会同步统计实际交给 HTTP 传输层的字节数和 SHA-256，并与扫描阶段的 size、OID 比较。
+不一致时停止后续 verify 和 Git 提交；上传期间应保持本地文件不变。对象存储已经接收的孤立
+对象不由 SDK 回滚。
 
 ### 更简洁的 Client 与目录上传
 

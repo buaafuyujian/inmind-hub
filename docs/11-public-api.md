@@ -168,7 +168,13 @@ files = await inmind_hub.download_async(
 
 下载成功后会在目标目录写入 `.inmind_hub/manifest.json`。同一 commit 的后续下载会逐个
 校验已有文件的大小和 SHA-256，匹配时跳过网络传输；校验失败会正常重下。`.inmind_hub/`
-是元数据保留目录，manifest 损坏时忽略并重建。
+是元数据保留目录，manifest 损坏时忽略并重建。当前清单版本为 2，版本 1 不会因本地文件仍在
+而继续复用，升级后需要重新校验或下载一次。
+
+Gitea Provider 会提供 Git blob SHA，普通文件在落盘前按 Git blob 格式校验 SHA-1/SHA-256。
+续传使用完整 Content-Range 校验；Content-Length 若存在必须等于本次剩余字节数，内容编码必须
+为 identity 或省略。保存了强 ETag 的碎片只有在 206 返回相同 ETag 时才继续拼接，弱 ETag 不用于
+`If-Range`。
 
 ### 3.3 下载参数
 
@@ -800,7 +806,7 @@ handle.forget()
 
 ## 12. 异常接口
 
-### 12.1 包级异常类型
+### 12.1 主要异常类型
 
 | 类型 | 用途 |
 | --- | --- |
@@ -812,7 +818,8 @@ handle.forget()
 | `BranchNotFound` | 分支不存在 |
 | `RepositoryFileNotFound` | 仓库文件不存在 |
 | `DownloadError` | 下载失败基类 |
-| `LfsUploadError` | LFS 实体上传失败 |
+| `DownloadHashMismatch` | 普通文件 Git blob 哈希校验失败；位于 `inmind_hub.errors`，兼容别名为 `GiteaDownloadHashMismatch` |
+| `LfsUploadError` | LFS 实体上传失败，包括扫描后实际 PUT 内容与 OID 不一致 |
 | `InmindHubRetryExhausted` | 自动重试预算耗尽 |
 | `PublishResultUnknown` | 上传提交结果无法确认，可能已经成功；携带 `candidate_commit` 供核对 |
 | `InmindExportResultUnknown` | `PublishResultUnknown` 的兼容别名 |
@@ -881,6 +888,12 @@ await backend.aclose()
 
 下载的 `provider` 参数只要求下载相关的 `RepoBackend` 能力；上传的 `backend` 参数要求完整
 `HubBackend` 能力。Provider 的详细分层设计见 [01-architecture.md](01-architecture.md)。
+
+### 13.3 `FileEntry.git_sha`
+
+`FileEntry` 的可选字段 `git_sha` 用于携带完整 Git blob SHA-1 或 SHA-256。内置 Gitea Provider
+会严格校验并规范化该字段；普通文件下载在替换正式文件前据此校验内容。自定义 Provider 无法
+提供时保留 `None` 即可，现有大小校验和 LFS OID 校验不变。
 
 ## 14. 同步与异步选择
 
