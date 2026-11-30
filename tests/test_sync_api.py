@@ -15,6 +15,7 @@ TOKEN = 'fake-gitea-secret'
 API = '/api/v1/repos/owner/repo'
 RAW_RE = re.compile(r'/api/v1/repos/owner/repo/raw/')
 PAYLOAD = b'x' * 64
+BLOB_SHA = '2036367ceafc6ad317a509db8f6b9c2773f731e0'  # PAYLOAD 对应的 Git blob SHA-1
 
 
 def make_config(server: HTTPServer, *, max_workers: int) -> HubConfig:
@@ -29,7 +30,10 @@ def expect_tree(server: HTTPServer, paths: list[str]) -> None:
     server.expect_request(f'{API}/git/trees/{COMMIT}', query_string={'recursive': 'true'}).respond_with_json(
         {
             'sha': COMMIT,
-            'tree': [{'path': path, 'type': 'blob', 'mode': '100644', 'size': len(PAYLOAD)} for path in paths],
+            'tree': [
+                {'path': path, 'type': 'blob', 'mode': '100644', 'size': len(PAYLOAD), 'sha': BLOB_SHA}
+                for path in paths
+            ],
             'truncated': False,
         }
     )
@@ -82,11 +86,11 @@ def test_sync_download_walks_tree_when_recursive_tree_is_truncated(httpserver, t
     httpserver.expect_request(f'{API}/contents', query_string={'ref': COMMIT}).respond_with_json(
         [
             {'name': 'images', 'path': 'images', 'type': 'dir'},
-            {'name': 'a.txt', 'path': 'a.txt', 'type': 'file', 'size': len(PAYLOAD)},
+            {'name': 'a.txt', 'path': 'a.txt', 'type': 'file', 'size': len(PAYLOAD), 'sha': BLOB_SHA},
         ]
     )
     httpserver.expect_request(f'{API}/contents/images', query_string={'ref': COMMIT}).respond_with_json(
-        [{'name': 'b.txt', 'path': 'images/b.txt', 'type': 'file', 'size': len(PAYLOAD)}]
+        [{'name': 'b.txt', 'path': 'images/b.txt', 'type': 'file', 'size': len(PAYLOAD), 'sha': BLOB_SHA}]
     )
     httpserver.expect_request(RAW_RE).respond_with_data(PAYLOAD)
 

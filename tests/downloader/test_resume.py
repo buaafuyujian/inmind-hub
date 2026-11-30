@@ -14,8 +14,8 @@ import pytest
 
 import inmind_hub.downloader.transfer as download_transfer
 from inmind_hub.downloader.resume import ResumeState, meta_path, resume_key_for_url, write_resume_state
-from inmind_hub.errors import GiteaDownloadSizeMismatch, InmindHubRetryExhausted
-from tests.downloader.support import TOKEN, ScriptedClient, ScriptedResponse, make_downloader
+from inmind_hub.errors import GiteaDownloadHashMismatch, GiteaDownloadSizeMismatch, InmindHubRetryExhausted
+from tests.downloader.support import TOKEN, ScriptedClient, ScriptedResponse, git_blob_sha, make_downloader
 
 URL = 'http://objects.example/data'
 # 16 字节，cut=7 与 make_downloader 的 chunk_size=7 对齐，便于构造首段
@@ -198,6 +198,42 @@ async def test_range_not_satisfiable_finalizes(httpserver, tmp_path):
         assert (tmp_path / '0').read_bytes() == PAYLOAD
         assert not (tmp_path / '0.part').exists()
         assert not meta_path(tmp_path / '0.part').exists()
+
+
+async def test_raw_resume_rejects_changed_prefix(httpserver, tmp_path):
+    _stage_partial(tmp_path)
+    partial = tmp_path / '0.part'
+    partial.write_bytes(b'X' * CUT)
+    stub = ScriptedClient(
+        [
+            ScriptedResponse(
+                206,
+                {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}'},
+                chunks=[PAYLOAD[CUT:]],
+            )
+        ]
+    )
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        with pytest.raises(GiteaDownloadHashMismatch):
+            await _stream(downloader, tmp_path, git_sha=git_blob_sha(PAYLOAD))
+    assert not partial.exists()
+    assert not meta_path(partial).exists()
+    assert not (tmp_path / '0').exists()
+
+
+async def test_raw_completed_partial_hash_checked_before_416_promotion(httpserver, tmp_path):
+    _stage_partial(tmp_path, cut=len(PAYLOAD))
+    partial = tmp_path / '0.part'
+    partial.write_bytes(b'X' * len(PAYLOAD))
+    stub = ScriptedClient([ScriptedResponse(416)])
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        with pytest.raises(GiteaDownloadHashMismatch):
+            await _stream(downloader, tmp_path, git_sha=git_blob_sha(PAYLOAD))
+    assert not partial.exists()
+    assert not meta_path(partial).exists()
+    assert not (tmp_path / '0').exists()
 
 
 async def test_range_not_satisfiable_incomplete_partial_is_corrupt(httpserver, tmp_path):

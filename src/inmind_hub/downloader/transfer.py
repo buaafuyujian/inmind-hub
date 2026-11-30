@@ -48,6 +48,7 @@ import httpx
 from ..errors import (
     GiteaAuthenticationError,
     GiteaDownloadError,
+    GiteaDownloadHashMismatch,
     GiteaDownloadSizeMismatch,
     GiteaLfsDownloadError,
     GiteaLfsHashMismatch,
@@ -67,6 +68,22 @@ from .rules import MAX_REDIRECT_HOPS, REDIRECT_STATUSES, http_url, origin
 _CONTENT_RANGE_RE = re.compile(r'bytes (\d+)-\d+/(?:\d+|\*)')
 
 
+def _git_blob_matches(path: Path, size: int, expected: str) -> bool:
+    """按 Git blob 格式校验完整内容；续传碎片也在替换正式文件前经过这里。"""
+    digest = hashlib.sha1() if len(expected) == 40 else hashlib.sha256()
+    digest.update(f'blob {size}\0'.encode('ascii'))
+    with path.open('rb') as stream:
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest() == expected
+
+
+async def _verify_git_blob(partial: Path, size: int, git_sha: str | None, path: str) -> None:
+    """Provider 未给哈希时保持原有契约；给定哈希时绝不信任仅凭大小完整的碎片。"""
+    if git_sha is not None and not await asyncio.to_thread(_git_blob_matches, partial, size, git_sha):
+        raise GiteaDownloadHashMismatch(path=path)
+
+
 async def stream_file_to_disk(
     client: httpx.AsyncClient,
     url: str,
@@ -76,6 +93,7 @@ async def stream_file_to_disk(
     size: int,
     headers: dict[str, str],
     oid: str | None = None,
+    git_sha: str | None = None,
     lfs: bool = False,
     lfs_user_agent: str,
     chunk_size: int,
@@ -101,6 +119,8 @@ async def stream_file_to_disk(
         首跳请求头；LFS 重定向到跨源时会被替换为最小头
     oid:
         内容的 SHA-256（LFS 对象）；给定时逐 chunk 校验；普通文件为 None
+    git_sha:
+        普通 Git blob 的完整 SHA-1/SHA-256；Provider 提供时在落盘前校验
     lfs:
         True 表示 LFS 实体下载（允许重定向）；False 表示 REST raw 下载，禁止重定向
     lfs_user_agent:
@@ -133,6 +153,7 @@ async def stream_file_to_disk(
             size=size,
             headers=headers,
             oid=oid,
+            git_sha=git_sha,
             lfs=lfs,
             lfs_user_agent=lfs_user_agent,
             chunk_size=chunk_size,
@@ -156,6 +177,7 @@ async def _stream_once(
     size: int,
     headers: dict[str, str],
     oid: str | None = None,
+    git_sha: str | None = None,
     lfs: bool = False,
     lfs_user_agent: str,
     chunk_size: int,
@@ -194,7 +216,9 @@ async def _stream_once(
                     continue
                 if state is not None and response.status_code == 416:
                     # Range 不可满足：本地碎片应已完整，只做校验 + 原子替换
-                    _finalize_completed_partial(partial, destination, downloaded, size, digest, oid, path)
+                    await _finalize_completed_partial(
+                        partial, destination, downloaded, size, digest, oid, path, git_sha=git_sha
+                    )
                     return
                 if state is not None and response.status_code == 206:
                     _check_content_range(response, downloaded, path)
@@ -234,13 +258,14 @@ async def _stream_once(
                             digest.update(chunk)
                 if downloaded != size:
                     raise GiteaDownloadSizeMismatch('下载文件大小不匹配', path=path)
+                await _verify_git_blob(partial, size, git_sha, path)
                 if digest is not None and digest.hexdigest() != oid:
                     raise GiteaLfsHashMismatch('Git LFS 文件 SHA-256 校验失败', path=path)
                 # 文件句柄先关闭再替换（兼容 Windows，删除占用文件时才可成功替换）
                 partial.replace(destination)
                 clear_resume_state(partial)
                 return
-        except (GiteaDownloadSizeMismatch, GiteaLfsHashMismatch):
+        except (GiteaDownloadSizeMismatch, GiteaDownloadHashMismatch, GiteaLfsHashMismatch):
             # 内容损坏（大小/哈希/续传范围不符）：碎片不可信，删除后下次全量重下
             partial.unlink(missing_ok=True)
             clear_resume_state(partial)
@@ -298,7 +323,7 @@ def _check_content_range(response: httpx.Response, expected_start: int, path: st
         raise GiteaDownloadSizeMismatch('续传响应范围与本地碎片不一致', path=path)
 
 
-def _finalize_completed_partial(
+async def _finalize_completed_partial(
     partial: Path,
     destination: Path,
     downloaded: int,
@@ -306,10 +331,13 @@ def _finalize_completed_partial(
     digest: hashlib._Hash | None,
     oid: str | None,
     path: str,
+    *,
+    git_sha: str | None = None,
 ) -> None:
     """416：本地碎片已完整，只做校验和原子替换，零字节下载。"""
     if downloaded != size:
         raise GiteaDownloadSizeMismatch('续传碎片大小与期望不符', path=path)
+    await _verify_git_blob(partial, size, git_sha, path)
     if digest is not None and digest.hexdigest() != oid:
         raise GiteaLfsHashMismatch('Git LFS 文件 SHA-256 校验失败', path=path)
     partial.replace(destination)

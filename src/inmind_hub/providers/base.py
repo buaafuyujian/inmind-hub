@@ -25,12 +25,14 @@ class FileEntry:
     """单目录内的一项。
 
     SDK 不过滤扩展名（Label Studio 的 SUPPORTED_EXTENSIONS 由调用方注入过滤）。
+    git_sha 为完整 Git blob 哈希；Provider 能提供时，下载器在落盘前校验内容。
     """
 
     name: str
     path: str  # 仓库相对路径
     is_directory: bool
     size: int | None = None  # 仅普通文件有值；目录为 None
+    git_sha: str | None = None  # 兼容无法提供 Git blob 哈希的自定义 Provider
 
 
 @runtime_checkable

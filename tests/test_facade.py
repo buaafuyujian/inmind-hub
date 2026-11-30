@@ -18,6 +18,7 @@ TOKEN = 'fake-gitea-secret'
 API = '/api/v1/repos/owner/repo'
 RAW_RE = re.compile(r'/api/v1/repos/owner/repo/raw/')
 PAYLOAD = b'x' * 64
+BLOB_SHA = '2036367ceafc6ad317a509db8f6b9c2773f731e0'  # PAYLOAD 对应的 Git blob SHA-1
 AUTHOR = ('inmind-hub test', 'test@inmind-hub.local')
 
 
@@ -37,7 +38,10 @@ def expect_tree(server: HTTPServer, files: list[FileEntry]) -> None:
     server.expect_request(f'{API}/git/trees/{COMMIT}', query_string={'recursive': 'true'}).respond_with_json(
         {
             'sha': COMMIT,
-            'tree': [{'path': item.path, 'type': 'blob', 'mode': '100644', 'size': item.size} for item in files],
+            'tree': [
+                {'path': item.path, 'type': 'blob', 'mode': '100644', 'size': item.size, 'sha': BLOB_SHA}
+                for item in files
+            ],
             'truncated': False,
         }
     )
@@ -97,8 +101,8 @@ def test_download_selected_paths(httpserver, tmp_path):
     expect_branch(httpserver)
     httpserver.expect_request(f'{API}/contents/dir', query_string={'ref': COMMIT}).respond_with_json(
         [
-            {'name': 'a.json', 'path': 'dir/a.json', 'type': 'file', 'size': len(PAYLOAD)},
-            {'name': 'b.json', 'path': 'dir/b.json', 'type': 'file', 'size': len(PAYLOAD)},
+            {'name': 'a.json', 'path': 'dir/a.json', 'type': 'file', 'size': len(PAYLOAD), 'sha': BLOB_SHA},
+            {'name': 'b.json', 'path': 'dir/b.json', 'type': 'file', 'size': len(PAYLOAD), 'sha': BLOB_SHA},
         ]
     )
     httpserver.expect_request(RAW_RE).respond_with_data(PAYLOAD)

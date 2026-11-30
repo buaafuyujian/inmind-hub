@@ -152,6 +152,13 @@ class DownloadSizeMismatch(RepositoryError):
     message = '下载文件大小不匹配'
 
 
+class DownloadHashMismatch(RepositoryError):
+    retryable = False  # 内容损坏是永久性错误，重试只会再失败
+
+    code = 'GITEA_DOWNLOAD_HASH_MISMATCH'
+    message = '下载文件 Git 哈希校验失败'
+
+
 class LfsBatchError(RepositoryError):
     code = 'GITEA_LFS_BATCH_ERROR'
     message = 'Git LFS 对象查询失败'
@@ -321,6 +328,7 @@ GiteaInvalidResponse = InvalidProviderResponse
 GiteaNotDirectory = RepositoryNotDirectory
 GiteaDownloadError = DownloadError
 GiteaDownloadSizeMismatch = DownloadSizeMismatch
+GiteaDownloadHashMismatch = DownloadHashMismatch
 GiteaLfsBatchError = LfsBatchError
 GiteaLfsInvalidPointer = LfsInvalidPointer
 GiteaLfsInvalidResponse = LfsInvalidResponse

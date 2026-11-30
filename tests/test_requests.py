@@ -22,6 +22,7 @@ TOKEN = 'fake-gitea-secret'
 API = '/api/v1/repos/owner/repo'
 RAW_RE = re.compile(r'/api/v1/repos/owner/repo/raw/')
 PAYLOAD = b'x' * 64
+BLOB_SHA = '2036367ceafc6ad317a509db8f6b9c2773f731e0'  # PAYLOAD 对应的 Git blob SHA-1
 AUTHOR = ('inmind-hub test', 'test@inmind-hub.local')
 
 
@@ -34,7 +35,7 @@ def expect_branch_and_file(server: HTTPServer) -> None:
     server.expect_request(f'{API}/git/trees/{COMMIT}', query_string={'recursive': 'true'}).respond_with_json(
         {
             'sha': COMMIT,
-            'tree': [{'path': 'dir/f.json', 'type': 'blob', 'mode': '100644', 'size': len(PAYLOAD)}],
+            'tree': [{'path': 'dir/f.json', 'type': 'blob', 'mode': '100644', 'size': len(PAYLOAD), 'sha': BLOB_SHA}],
             'truncated': False,
         }
     )

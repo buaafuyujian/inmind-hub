@@ -44,6 +44,14 @@ def _parse_branch(row: object) -> BranchInfo:
     return BranchInfo(name=row['name'], commit=commit['id'])
 
 
+def _parse_blob_sha(row: dict[str, Any]) -> str:
+    """读取完整 Git blob 哈希；提交与 blob 使用相同的 SHA-1/SHA-256 文本格式。"""
+    sha = row.get('sha')
+    if not isinstance(sha, str) or not valid_commit(sha):
+        raise GiteaInvalidResponse()
+    return sha.lower()
+
+
 class GiteaProvider:
     """Gitea 宿主适配器；字节下载由 downloader 独立负责，此处只查元数据。"""
 
@@ -206,7 +214,15 @@ class GiteaProvider:
                 # Python 的 bool 是 int 子类，这里使用精确类型检查排除布尔值。
                 if type(size) is not int or size < 0:
                     raise GiteaInvalidResponse()
-                entries.append(FileEntry(name=name, path=filename, is_directory=False, size=size))
+                entries.append(
+                    FileEntry(
+                        name=name,
+                        path=filename,
+                        is_directory=False,
+                        size=size,
+                        git_sha=_parse_blob_sha(row),
+                    )
+                )
             elif kind not in ('symlink', 'submodule'):
                 raise GiteaInvalidResponse()
         # 固定为目录优先、同类按名称排序，避免调用方依赖 Gitea 的原始返回顺序。
@@ -253,7 +269,15 @@ class GiteaProvider:
             size = row.get('size')
             if type(size) is not int or size < 0:
                 raise GiteaInvalidResponse()
-            entries.append(FileEntry(name=filename.rsplit('/', 1)[-1], path=filename, is_directory=False, size=size))
+            entries.append(
+                FileEntry(
+                    name=filename.rsplit('/', 1)[-1],
+                    path=filename,
+                    is_directory=False,
+                    size=size,
+                    git_sha=_parse_blob_sha(row),
+                )
+            )
 
         def order(entry: FileEntry) -> tuple[tuple[int, str], ...]:
             parts = entry.path.split('/')

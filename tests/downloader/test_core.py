@@ -21,6 +21,7 @@ from inmind_hub.downloader.batch import LfsBatchRequester
 from inmind_hub.errors import (
     GiteaAuthenticationError,
     GiteaDownloadError,
+    GiteaDownloadHashMismatch,
     GiteaDownloadSizeMismatch,
     GiteaLfsDownloadError,
     GiteaLfsHashMismatch,
@@ -43,6 +44,7 @@ from tests.downloader.support import (
     StubClient,
     batch_dict,
     entry,
+    git_blob_sha,
     json_response,
     make_downloader,
     pointer_bytes,
@@ -120,6 +122,27 @@ async def test_ordinary_stream_and_fixed_commit(httpserver, tmp_path):
     assert seen['ua'] == DEFAULT_RAW_USER_AGENT
     # .part 已替换，根目录只保留仓库中的目录。
     assert [path for path in tmp_path.iterdir() if path.name != '.inmind_hub'] == [tmp_path / '训练 #1']
+
+
+@pytest.mark.parametrize('use_sha256', [False, True])
+async def test_ordinary_download_verifies_git_blob_hash(httpserver, tmp_path, use_sha256):
+    httpserver.expect_oneshot_request(RAW_RE).respond_with_data(DATA)
+    expected = git_blob_sha(DATA, use_sha256=use_sha256)
+    async with make_downloader(httpserver, tmp_path) as downloader:
+        result = await downloader.download([entry('a.json', len(DATA), git_sha=expected)])
+    assert result[0].local.read_bytes() == DATA
+
+
+async def test_ordinary_download_rejects_same_size_content_with_wrong_hash(httpserver, tmp_path):
+    httpserver.expect_oneshot_request(RAW_RE).respond_with_data(DATA)
+    wrong_hash = git_blob_sha(b'x' * len(DATA))
+    async with make_downloader(httpserver, tmp_path) as downloader:
+        with pytest.raises(GiteaDownloadHashMismatch) as error:
+            await downloader.download([entry('a.json', len(DATA), git_sha=wrong_hash)])
+    assert error.value.path == 'a.json'
+    assert not (tmp_path / 'a.json').exists()
+    assert not (tmp_path / 'a.json.part').exists()
+    assert not (tmp_path / 'a.json.part.meta').exists()
 
 
 async def test_raw_request_carries_configured_user_agent(httpserver, tmp_path):

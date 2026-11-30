@@ -162,6 +162,7 @@ class Downloader:
         *,
         headers: dict[str, str],
         oid: str | None = None,
+        git_sha: str | None = None,
         lfs: bool = False,
         on_bytes: Callable[[int], None] | None = None,
         client: httpx.AsyncClient | None = None,
@@ -182,6 +183,7 @@ class Downloader:
             size=size,
             headers=headers,
             oid=oid,
+            git_sha=git_sha,
             lfs=lfs,
             lfs_user_agent=self._lfs_ua,
             chunk_size=self._chunk_size,
@@ -357,6 +359,7 @@ class Downloader:
                 path,
                 size,
                 headers={**headers, 'Accept-Encoding': 'identity'},
+                git_sha=entry.git_sha,
                 on_bytes=lambda count: self.progress.file_bytes(self._repo, path, count),
                 client=client,
             )

@@ -33,8 +33,16 @@ RAW_PATH_RE = re.compile(r'^/api/v1/repos/owner/repo/raw/(?P<path>.+)$')
 PAYLOAD = b'x' * 64
 
 
-def entry(path, size):
-    return FileEntry(name=path.rsplit('/', 1)[-1], path=path, is_directory=False, size=size)
+def entry(path, size, git_sha=None):
+    return FileEntry(name=path.rsplit('/', 1)[-1], path=path, is_directory=False, size=size, git_sha=git_sha)
+
+
+def git_blob_sha(content: bytes, *, use_sha256=False) -> str:
+    """构造测试文件的 Git blob SHA-1 或 SHA-256。"""
+    digest = hashlib.sha256() if use_sha256 else hashlib.sha1()
+    digest.update(f'blob {len(content)}\0'.encode('ascii'))
+    digest.update(content)
+    return digest.hexdigest()
 
 
 def pointer_bytes(content: bytes) -> bytes:

@@ -125,7 +125,7 @@ async def test_list_files_root_empty_path(httpserver):
     httpserver.expect_request(f'{API}/contents', query_string={'ref': SHA}).respond_with_json(
         [
             {'name': 'images', 'path': 'images', 'type': 'dir'},
-            {'name': 'a.txt', 'path': 'a.txt', 'type': 'file', 'size': 3},
+            {'name': 'a.txt', 'path': 'a.txt', 'type': 'file', 'size': 3, 'sha': SHA},
         ]
     )
     async with GiteaProvider(make_config(httpserver)) as provider:
@@ -133,7 +133,7 @@ async def test_list_files_root_empty_path(httpserver):
     # 目录优先，同类按名称排序。
     assert entries == [
         FileEntry(name='images', path='images', is_directory=True),
-        FileEntry(name='a.txt', path='a.txt', is_directory=False, size=3),
+        FileEntry(name='a.txt', path='a.txt', is_directory=False, size=3, git_sha=SHA),
     ]
 
 
@@ -144,7 +144,9 @@ async def test_list_files_subdirectory_quoted(httpserver):
     def handler(request: Request) -> Response:
         # 断言在服务端线程外的测试主体中进行。
         seen['path'] = request.path
-        payload = [{'name': '样 本#1.png', 'path': f'{subdir}/样 本#1.png', 'type': 'file', 'size': 7}]
+        payload = [
+            {'name': '样 本#1.png', 'path': f'{subdir}/样 本#1.png', 'type': 'file', 'size': 7, 'sha': SHA.upper()}
+        ]
         import json
 
         return Response(
@@ -159,7 +161,9 @@ async def test_list_files_subdirectory_quoted(httpserver):
         entries = await provider.list_files(REPO, SHA, subdir)
     # 请求路径解码后必须等于子目录（目录层级保留 /）。
     assert seen['path'] == f'{API}/contents/{subdir}'
-    assert entries == [FileEntry(name='样 本#1.png', path=f'{subdir}/样 本#1.png', is_directory=False, size=7)]
+    assert entries == [
+        FileEntry(name='样 本#1.png', path=f'{subdir}/样 本#1.png', is_directory=False, size=7, git_sha=SHA)
+    ]
 
 
 async def test_list_files_skips_symlink_and_submodule(httpserver):
@@ -167,12 +171,12 @@ async def test_list_files_skips_symlink_and_submodule(httpserver):
         [
             {'name': 'link', 'path': 'link', 'type': 'symlink'},
             {'name': 'sub', 'path': 'sub', 'type': 'submodule'},
-            {'name': 'real.txt', 'path': 'real.txt', 'type': 'file', 'size': 1},
+            {'name': 'real.txt', 'path': 'real.txt', 'type': 'file', 'size': 1, 'sha': SHA},
         ]
     )
     async with GiteaProvider(make_config(httpserver)) as provider:
         entries = await provider.list_files(REPO, SHA)
-    assert entries == [FileEntry(name='real.txt', path='real.txt', is_directory=False, size=1)]
+    assert entries == [FileEntry(name='real.txt', path='real.txt', is_directory=False, size=1, git_sha=SHA)]
 
 
 async def test_list_files_unknown_type_rejected(httpserver):
@@ -188,8 +192,8 @@ async def test_list_files_no_extension_filtering(httpserver):
     # C06 契约：SDK 不过滤扩展名，SUPPORTED_EXTENSIONS 由调用方注入。
     httpserver.expect_request(f'{API}/contents', query_string={'ref': SHA}).respond_with_json(
         [
-            {'name': 'note.txt', 'path': 'note.txt', 'type': 'file', 'size': 5},
-            {'name': 'model.bin', 'path': 'model.bin', 'type': 'file', 'size': 9},
+            {'name': 'note.txt', 'path': 'note.txt', 'type': 'file', 'size': 5, 'sha': SHA},
+            {'name': 'model.bin', 'path': 'model.bin', 'type': 'file', 'size': 9, 'sha': SHA256},
         ]
     )
     async with GiteaProvider(make_config(httpserver)) as provider:
@@ -199,7 +203,7 @@ async def test_list_files_no_extension_filtering(httpserver):
 
 async def test_list_files_path_is_file_raises_not_directory(httpserver):
     httpserver.expect_request(f'{API}/contents', query_string={'ref': SHA}).respond_with_json(
-        {'name': 'a.txt', 'path': 'a.txt', 'type': 'file', 'size': 3}
+        {'name': 'a.txt', 'path': 'a.txt', 'type': 'file', 'size': 3, 'sha': SHA}
     )
     async with GiteaProvider(make_config(httpserver)) as provider:
         with pytest.raises(GiteaNotDirectory):
@@ -227,7 +231,7 @@ async def test_repo_level_404_maps_to_repository_not_found(httpserver):
 async def test_list_files_boundary_violation_rejected(httpserver):
     # 服务端返回的后代路径不属于当前目录，拒绝越界条目。
     httpserver.expect_request(f'{API}/contents', query_string={'ref': SHA}).respond_with_json(
-        [{'name': 'deep.txt', 'path': 'sub/deep.txt', 'type': 'file', 'size': 1}]
+        [{'name': 'deep.txt', 'path': 'sub/deep.txt', 'type': 'file', 'size': 1, 'sha': SHA}]
     )
     async with GiteaProvider(make_config(httpserver)) as provider:
         with pytest.raises(GiteaInvalidResponse):
@@ -237,8 +241,8 @@ async def test_list_files_boundary_violation_rejected(httpserver):
 async def test_list_files_duplicate_path_rejected(httpserver):
     httpserver.expect_request(f'{API}/contents', query_string={'ref': SHA}).respond_with_json(
         [
-            {'name': 'a.txt', 'path': 'a.txt', 'type': 'file', 'size': 1},
-            {'name': 'a.txt', 'path': 'a.txt', 'type': 'file', 'size': 1},
+            {'name': 'a.txt', 'path': 'a.txt', 'type': 'file', 'size': 1, 'sha': SHA},
+            {'name': 'a.txt', 'path': 'a.txt', 'type': 'file', 'size': 1, 'sha': SHA},
         ]
     )
     async with GiteaProvider(make_config(httpserver)) as provider:
@@ -248,8 +252,19 @@ async def test_list_files_duplicate_path_rejected(httpserver):
 
 async def test_list_files_bool_size_rejected(httpserver):
     httpserver.expect_request(f'{API}/contents', query_string={'ref': SHA}).respond_with_json(
-        [{'name': 'a.txt', 'path': 'a.txt', 'type': 'file', 'size': True}]
+        [{'name': 'a.txt', 'path': 'a.txt', 'type': 'file', 'size': True, 'sha': SHA}]
     )
+    async with GiteaProvider(make_config(httpserver)) as provider:
+        with pytest.raises(GiteaInvalidResponse):
+            await provider.list_files(REPO, SHA)
+
+
+@pytest.mark.parametrize('blob_sha', [None, 'not-a-sha'])
+async def test_list_files_invalid_blob_sha_rejected(httpserver, blob_sha):
+    row = {'name': 'a.txt', 'path': 'a.txt', 'type': 'file', 'size': 1}
+    if blob_sha is not None:
+        row['sha'] = blob_sha
+    httpserver.expect_request(f'{API}/contents', query_string={'ref': SHA}).respond_with_json([row])
     async with GiteaProvider(make_config(httpserver)) as provider:
         with pytest.raises(GiteaInvalidResponse):
             await provider.list_files(REPO, SHA)
@@ -383,9 +398,9 @@ async def test_list_files_recursive_filters_special_entries_and_orders(httpserve
         {
             'sha': SHA,
             'tree': [
-                {'path': 'root.txt', 'mode': '100644', 'type': 'blob', 'size': 4},
+                {'path': 'root.txt', 'mode': '100644', 'type': 'blob', 'size': 4, 'sha': SHA},
                 {'path': 'data', 'mode': '040000', 'type': 'tree'},
-                {'path': 'data/a.bin', 'mode': '100644', 'type': 'blob', 'size': 8},
+                {'path': 'data/a.bin', 'mode': '100644', 'type': 'blob', 'size': 8, 'sha': SHA256},
                 {'path': 'data/link', 'mode': '120000', 'type': 'blob', 'size': 1},
                 {'path': 'vendor', 'mode': '160000', 'type': 'commit'},
             ],
@@ -395,9 +410,22 @@ async def test_list_files_recursive_filters_special_entries_and_orders(httpserve
     async with GiteaProvider(make_config(httpserver, max_retries=0)) as provider:
         entries = await provider.list_files_recursive(REPO, SHA)
     assert entries == [
-        FileEntry(name='a.bin', path='data/a.bin', is_directory=False, size=8),
-        FileEntry(name='root.txt', path='root.txt', is_directory=False, size=4),
+        FileEntry(name='a.bin', path='data/a.bin', is_directory=False, size=8, git_sha=SHA256),
+        FileEntry(name='root.txt', path='root.txt', is_directory=False, size=4, git_sha=SHA),
     ]
+
+
+async def test_list_files_recursive_missing_blob_sha_rejected(httpserver):
+    httpserver.expect_request(f'{API}/git/trees/{SHA}', query_string={'recursive': 'true'}).respond_with_json(
+        {
+            'sha': SHA,
+            'tree': [{'path': 'root.txt', 'mode': '100644', 'type': 'blob', 'size': 4}],
+            'truncated': False,
+        }
+    )
+    async with GiteaProvider(make_config(httpserver)) as provider:
+        with pytest.raises(GiteaInvalidResponse):
+            await provider.list_files_recursive(REPO, SHA)
 
 
 async def test_list_files_recursive_truncated_requests_fallback(httpserver):

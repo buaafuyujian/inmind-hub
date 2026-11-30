@@ -12,6 +12,7 @@ from inmind_hub.errors import (
     DatasetRepositoryNotFound,
     GiteaAuthenticationError,
     GiteaDownloadError,
+    GiteaDownloadHashMismatch,
     GiteaDownloadSizeMismatch,
     GiteaError,
     GiteaInvalidResponse,
@@ -185,6 +186,7 @@ class TestRetryableAudit:
         'exc_type',
         [
             GiteaInvalidResponse,
+            GiteaDownloadHashMismatch,
             GiteaDownloadSizeMismatch,
             GiteaLfsInvalidPointer,
             GiteaLfsInvalidResponse,

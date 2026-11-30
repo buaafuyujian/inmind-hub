@@ -7,6 +7,7 @@ import pytest
 from inmind_hub import errors
 from inmind_hub.errors import (
     GiteaDownloadError,
+    GiteaDownloadHashMismatch,
     GiteaError,
     GiteaLfsHashMismatch,
     InmindExportResultUnknown,
@@ -44,6 +45,7 @@ class TestCodeUniqueness:
         'cls,expected_code,expected_status',
         [
             (GiteaDownloadError, 'GITEA_DOWNLOAD_ERROR', 502),
+            (GiteaDownloadHashMismatch, 'GITEA_DOWNLOAD_HASH_MISMATCH', 502),
             (GiteaLfsHashMismatch, 'GITEA_LFS_HASH_MISMATCH', 502),
             (InmindHubRetryExhausted, 'INMIND_HUB_RETRY_EXHAUSTED', 502),
         ],

@@ -32,6 +32,7 @@ fail-fast（取消在途、未开始不再下载、抛序号最小的失败）�
   Accept-Encoding: identity 与 LFS User-Agent，避免授权信息泄露。
 - 响应 Cookie 不跨文件或重定向传播（httpx 客户端 cookie jar 每跳清空）；
   并发客户端池保证协程之间也不共享客户端。
+- Provider 提供 Git blob 哈希时，普通文件在落盘前校验 SHA-1/SHA-256。
 - LFS 实体逐 chunk 校验 SHA-256；下载字节数与声明不一致即失败。
 - 先写 .part，校验通过后原子替换；中断、截断、校验失败均不留可用文件。
 - 本地按仓库目录树落盘；拒绝目录逃逸、Windows 非法名称及本地路径冲突。

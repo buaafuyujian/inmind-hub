@@ -11,7 +11,8 @@ from typing import TypedDict
 from ..paths import valid_commit, valid_relative_path
 
 MANIFEST_RELATIVE_PATH = Path('.inmind_hub/manifest.json')
-_MANIFEST_VERSION = 1
+# 2：普通文件开始支持 Git blob 校验，旧清单不能证明 raw 内容已验证。
+_MANIFEST_VERSION = 2
 _OID_RE = re.compile(r'[0-9a-f]{64}')
 
 
