@@ -270,10 +270,25 @@ async def test_range_not_satisfiable_incomplete_partial_is_corrupt(httpserver, t
         assert not meta_path(tmp_path / '0.part').exists()
 
 
-async def test_resume_range_mismatch_treated_as_corrupt(httpserver, tmp_path):
-    """续传响应起点与本地碎片不一致（Content-Range 对不上）：损坏，全量重下。"""
+@pytest.mark.parametrize(
+    'content_range',
+    [
+        f'bytes 3-{len(PAYLOAD) - 1}/{len(PAYLOAD)}',  # 起点不是本地碎片大小
+        f'bytes {CUT}-{len(PAYLOAD) - 2}/{len(PAYLOAD)}',  # 未覆盖到文件末尾
+        f'bytes {CUT}-{len(PAYLOAD)}/{len(PAYLOAD)}',  # 结束位置越过文件末尾
+        f'bytes {len(PAYLOAD)}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}',  # start > end
+        f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD) - 1}',  # 声明总大小错误
+        f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)} trailing',  # 尾随垃圾文本
+        f'bytes {CUT}-{len(PAYLOAD) - 1}/*',  # 总大小未知
+        None,  # 缺少 Content-Range
+    ],
+)
+async def test_resume_invalid_content_range_treated_as_corrupt(httpserver, tmp_path, content_range):
+    """任何范围字段不匹配都拒绝写盘；下次调用能从零安全重下。"""
     _stage_partial(tmp_path, cut=CUT)
-    wrong = ScriptedResponse(206, {'Content-Range': f'bytes 3-{len(PAYLOAD) - 1}/{len(PAYLOAD)}'})
+    headers = {} if content_range is None else {'Content-Range': content_range}
+    # 即使响应体恰好是剩余内容，也不能用它弥补不可信的响应元数据。
+    wrong = ScriptedResponse(206, headers, chunks=[PAYLOAD[CUT:]])
     fresh = ScriptedResponse(200, {'ETag': '"v2"'}, chunks=[PAYLOAD])
     stub = ScriptedClient([wrong, fresh])
     async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
@@ -281,7 +296,8 @@ async def test_resume_range_mismatch_treated_as_corrupt(httpserver, tmp_path):
         with pytest.raises(GiteaDownloadSizeMismatch):
             await _stream(downloader, tmp_path)
         assert not (tmp_path / '0.part').exists()
-        # 下次调用从零全量重下并成功
+        assert not meta_path(tmp_path / '0.part').exists()
+        # 损坏碎片和 sidecar 已清理，第二次调用应从头下载并成功。
         await _stream(downloader, tmp_path)
         assert (tmp_path / '0').read_bytes() == PAYLOAD
 

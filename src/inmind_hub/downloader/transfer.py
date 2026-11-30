@@ -64,8 +64,9 @@ from .resume import (
 )
 from .rules import MAX_REDIRECT_HOPS, REDIRECT_STATUSES, http_url, origin
 
-# Content-Range 首段校验：bytes <start>-<end>/<total|*>
-_CONTENT_RANGE_RE = re.compile(r'bytes (\d+)-\d+/(?:\d+|\*)')
+# 续传请求固定为 bytes=<start>-，因此 206 必须明确给出起止位置和总大小。
+# 三个数字都捕获下来逐项检查；fullmatch 负责拒绝尾随文本等非法格式。
+_CONTENT_RANGE_RE = re.compile(r'bytes (\d+)-(\d+)/(\d+)')
 
 
 def _git_blob_matches(path: Path, size: int, expected: str) -> bool:
@@ -221,7 +222,7 @@ async def _stream_once(
                     )
                     return
                 if state is not None and response.status_code == 206:
-                    _check_content_range(response, downloaded, path)
+                    _check_content_range(response, downloaded, size, path)
                     mode = 'ab'
                 else:
                     # 200：If-Range 失效（内容已变）或服务端忽略 Range，
@@ -319,10 +320,20 @@ def _seed_digest(partial: Path, digest: hashlib._Hash, chunk_size: int) -> None:
             digest.update(chunk)
 
 
-def _check_content_range(response: httpx.Response, expected_start: int, path: str) -> None:
-    """206 响应的续传起点必须与本地碎片大小一致，否则视为损坏。"""
-    match = _CONTENT_RANGE_RE.match(response.headers.get('Content-Range', ''))
-    if not match or int(match.group(1)) != expected_start:
+def _check_content_range(response: httpx.Response, expected_start: int, size: int, path: str) -> None:
+    """校验 206 是否精确对应当前 ``bytes=<start>-`` 续传请求。
+
+    当前实现一次请求全部剩余字节，所以结束位置必须是 ``size - 1``。
+    服务端自行缩短区间需要多轮 Range 请求，现有写入逻辑尚不支持，不能
+    把它误当成完整剩余响应。总大小不同或 start > end 也都属于不可信响应。
+    """
+    match = _CONTENT_RANGE_RE.fullmatch(response.headers.get('Content-Range', ''))
+    if match is None:
+        raise GiteaDownloadSizeMismatch('续传响应范围与本地碎片不一致', path=path)
+
+    start, end, total = (int(value) for value in match.groups())
+    # 空文件本来就不应返回 206；start > end 同样在这里被明确拒绝。
+    if start != expected_start or end != size - 1 or total != size or start > end:
         raise GiteaDownloadSizeMismatch('续传响应范围与本地碎片不一致', path=path)
 
 
