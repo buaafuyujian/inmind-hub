@@ -10,7 +10,8 @@
 - S5 网络异常统一映射且 ``from None``：原始 httpx 异常可能携带完整请求
   （含签名 URL、Authorization 头），不能外泄；
 - 实体按 chunk 流式发送并显式 Content-Length（对象存储要求）；文件读取
-  通过工作线程执行，避免阻塞事件循环；
+  通过工作线程执行，避免阻塞事件循环；同时计算实际交给传输层的内容哈希，
+  防止扫描后源文件变化导致 pointer 与实体不一致；
 - Cookie 每个 action 结束清空：Batch 的 Cookie 不传入对象存储，对象存储
   下发的 Cookie 不跨对象传播。
 
@@ -22,6 +23,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
@@ -45,6 +47,7 @@ async def put_entity(
     *,
     local_path: Path,
     size: int,
+    oid: str | None = None,
     path: str,
     chunk_size: int,
     on_bytes: Callable[[int], None] | None = None,
@@ -58,7 +61,10 @@ async def put_entity(
     url / headers:
         已由 ``rules.decide_action`` 校验并决定好凭证的地址与请求头。
     local_path / size:
-        本地实体文件与其精确字节数；Content-Length 显式取 size。
+        本地实体文件与扫描阶段的精确字节数；Content-Length 显式取 size。
+    oid:
+        扫描阶段计算的 SHA-256。提供时同时校验实际交给 HTTP 传输层的内容；
+        这里证明的是请求体未被本地改写，不替代服务端的接收确认。
     path:
         仓库相对路径，仅用于错误归属。
     on_bytes:
@@ -67,12 +73,21 @@ async def put_entity(
     """
     request_headers = {**headers, 'content-length': str(size)}
     response: httpx.Response | None = None
+    sent = 0
+    digest = hashlib.sha256() if oid is not None else None
+
+    def track_bytes(count: int) -> None:
+        nonlocal sent
+        sent += count
+        if on_bytes is not None:
+            on_bytes(count)
+
     try:
         # S1：客户端 follow_redirects=False；3xx 落白名单外即失败。
         response = await client.put(
             url,
             headers=request_headers,
-            content=_file_chunks(local_path, chunk_size, on_bytes),
+            content=_file_chunks(local_path, chunk_size, track_bytes, digest=digest),
         )
         # S4：成功码白名单 + text/html 拒绝（错误页可能伪装 200）。
         if response.status_code not in _PUT_OK or _looks_like_html(response):
@@ -82,6 +97,10 @@ async def put_entity(
             if retry_after is not None:
                 error.retry_after = retry_after
             raise error
+        # 即使服务端返回成功，也不能让扫描后的本地改写悄悄进入发布流程。
+        # 对象存储可能已留下孤立对象，但后续 verify 和 Git 提交必须在这里停止。
+        if sent != size or (digest is not None and digest.hexdigest() != oid):
+            raise GiteaLfsUploadError('本地文件在扫描后发生变化，已停止发布', path=path, retryable=False)
     except httpx.TimeoutException:
         raise InmindExportTimeout('Git LFS 实体上传超时，尚未发布分支') from None
     except httpx.HTTPError:
@@ -91,7 +110,7 @@ async def put_entity(
         if response is not None:
             await response.aclose()
         client.cookies.clear()  # S2：每个 action 结束清 Cookie
-    return size
+    return sent
 
 
 async def verify_object(
@@ -129,11 +148,20 @@ async def verify_object(
         client.cookies.clear()  # S2：每个 action 结束清 Cookie
 
 
-async def _file_chunks(path: Path, chunk_size: int, on_bytes: Callable[[int], None] | None) -> AsyncIterator[bytes]:
-    """按块读取文件用于上传；读取在工作线程执行，回调仍在事件循环执行。"""
+async def _file_chunks(
+    path: Path,
+    chunk_size: int,
+    on_bytes: Callable[[int], None] | None,
+    *,
+    digest: hashlib._Hash | None = None,
+) -> AsyncIterator[bytes]:
+    """按块读取文件用于上传；读取在工作线程执行，回调和哈希更新在事件循环执行。"""
     # open/close 由上下文管理器统一负责，避免取消发生在工作线程 open 期间时泄漏句柄。
     with path.open('rb') as stream:
         while chunk := await asyncio.to_thread(stream.read, chunk_size):
+            # 哈希覆盖实际交给 httpx 的每一个 chunk，而不是上传后重新读原路径。
+            if digest is not None:
+                digest.update(chunk)
             if on_bytes is not None:
                 on_bytes(len(chunk))
             yield chunk

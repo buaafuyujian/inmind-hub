@@ -287,6 +287,7 @@ class LfsUploader:
                 plan.headers,
                 local_path=item.local_path,
                 size=item.size,
+                oid=item.sha256,
                 path=item.path,
                 chunk_size=self._chunk_size,
                 on_bytes=self._tick(item),

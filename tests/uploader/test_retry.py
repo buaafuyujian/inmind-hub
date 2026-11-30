@@ -78,6 +78,11 @@ class _ScriptedClient:
         outcome = self.outcomes.pop(0)
         if isinstance(outcome, Exception):
             raise outcome
+        content = kwargs.get('content')
+        if content is not None and hasattr(content, '__aiter__'):
+            # 成功响应前消费请求体，模拟真实传输，让上传层能核对完整内容。
+            async for _chunk in content:
+                pass
         return outcome  # type: ignore[return-value]
 
     async def post(self, url: str, **kwargs: object) -> _StubResponse:
@@ -153,6 +158,67 @@ async def test_put_network_error_clears_cookies(tmp_path):
         assert len(client.cookies) == 0
 
 
+@pytest.mark.parametrize('changed_content', [b'PNG-CONTENT', b'short'])
+async def test_put_rejects_file_changed_after_scan(tmp_path, changed_content):
+    item = make_artifact(tmp_path)
+    item.local_path.write_bytes(changed_content)
+
+    def succeed(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(succeed)) as client:
+        with pytest.raises(GiteaLfsUploadError) as error:
+            await put_entity(
+                client,
+                'https://objects.example/obj',
+                {},
+                local_path=item.local_path,
+                size=item.size,
+                oid=item.sha256,
+                path=item.path,
+                chunk_size=7,
+            )
+    assert error.value.retryable is False
+    assert '扫描后发生变化' in str(error.value)
+
+
+async def test_changed_file_does_not_call_verify(httpserver, tmp_path):
+    httpserver.expect_oneshot_request(re.compile(BATCH_URI)).respond_with_response(
+        Response(
+            response=json.dumps(
+                {
+                    'objects': [
+                        upload_row(
+                            href=httpserver.url_for('/obj'),
+                            verify_href=httpserver.url_for(VERIFY_URI),
+                        )
+                    ]
+                }
+            ).encode(),
+            content_type='application/json',
+        )
+    )
+    calls = {'put': 0, 'verify': 0}
+
+    def put_handler(request):
+        calls['put'] += 1
+        return Response(response=b'', status=200)
+
+    def verify_handler(request):
+        calls['verify'] += 1
+        return Response(response=b'', status=200)
+
+    httpserver.expect_oneshot_request('/obj').respond_with_handler(put_handler)
+    httpserver.expect_request(VERIFY_URI).respond_with_handler(verify_handler)
+    item = make_artifact(tmp_path)
+    item.local_path.write_bytes(b'PNG-CONTENT')
+    async with make_uploader(httpserver, max_retries=0) as uploader:
+        with pytest.raises(GiteaLfsUploadError, match='扫描后发生变化'):
+            await uploader.upload([item])
+
+    assert calls == {'put': 1, 'verify': 0}
+
+
 async def test_verify_network_error_clears_cookies():
     def fail_request(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError('连接失败', request=request)
@@ -189,6 +255,7 @@ async def test_put_and_verify_success_close_responses_and_clear_cookies(tmp_path
                 {},
                 local_path=item.local_path,
                 size=item.size,
+                oid=item.sha256,
                 path=item.path,
                 chunk_size=7,
             )
