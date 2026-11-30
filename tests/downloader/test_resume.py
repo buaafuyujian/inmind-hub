@@ -302,6 +302,48 @@ async def test_resume_invalid_content_range_treated_as_corrupt(httpserver, tmp_p
         assert (tmp_path / '0').read_bytes() == PAYLOAD
 
 
+@pytest.mark.parametrize(
+    'headers',
+    [
+        {'Content-Length': 'not-a-number'},
+        {'Content-Length': '-1'},
+        {'Content-Length': str(len(PAYLOAD) - 1)},
+        {'Content-Encoding': 'gzip'},
+    ],
+)
+async def test_full_response_rejects_invalid_entity_headers(httpserver, tmp_path, headers):
+    """全量响应在写盘前拒绝非法长度、错误总长度和压缩编码。"""
+    stub = ScriptedClient([ScriptedResponse(200, headers, chunks=[PAYLOAD])])
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        with pytest.raises(GiteaDownloadSizeMismatch):
+            await _stream(downloader, tmp_path)
+    assert not (tmp_path / '0.part').exists()
+    assert not meta_path(tmp_path / '0.part').exists()
+    assert not (tmp_path / '0').exists()
+
+
+async def test_resume_rejects_content_length_other_than_remaining_bytes(httpserver, tmp_path):
+    """206 的 Content-Length 必须是剩余字节数，而不是整个文件大小。"""
+    _stage_partial(tmp_path, cut=CUT)
+    response = ScriptedResponse(
+        206,
+        {
+            'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}',
+            'Content-Length': str(len(PAYLOAD)),
+        },
+        chunks=[PAYLOAD[CUT:]],
+    )
+    stub = ScriptedClient([response])
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        with pytest.raises(GiteaDownloadSizeMismatch):
+            await _stream(downloader, tmp_path)
+    assert not (tmp_path / '0.part').exists()
+    assert not meta_path(tmp_path / '0.part').exists()
+    assert not (tmp_path / '0').exists()
+
+
 async def test_pointer_redownload_keeps_lfs_fragment(httpserver, tmp_path):
     """pointer 碎片（.part）与实体碎片（.lfs.part）分后缀：重下 pointer 不清实体碎片。
 

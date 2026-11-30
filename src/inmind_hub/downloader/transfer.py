@@ -246,6 +246,8 @@ async def _stream_once(
                         ),
                     )
                     mode = 'wb'
+                # 响应元数据全部可信后才开始写碎片，避免无效长度或编码污染续传现场。
+                _check_response_headers(response, size - downloaded, path)
                 # open/close 仍由上下文管理器负责，避免工作线程 open 的取消窗口。
                 with open(partial, mode) as output:
                     async for chunk in response.aiter_bytes(chunk_size):
@@ -335,6 +337,26 @@ def _check_content_range(response: httpx.Response, expected_start: int, size: in
     # 空文件本来就不应返回 206；start > end 同样在这里被明确拒绝。
     if start != expected_start or end != size - 1 or total != size or start > end:
         raise GiteaDownloadSizeMismatch('续传响应范围与本地碎片不一致', path=path)
+
+
+def _check_response_headers(response: httpx.Response, expected_bytes: int, path: str) -> None:
+    """校验最终数据响应是否仍表示未经转换的剩余文件字节。
+
+    Content-Length 可以因 chunked 传输而省略，但一旦提供就必须等于本次
+    待接收字节数。httpx 会解码压缩内容，而非 identity 编码会让 Range 偏移、
+    Git blob 哈希和 LFS OID 的字节语义失去依据，因此在写盘前直接拒绝。
+    """
+    encoding = response.headers.get('Content-Encoding')
+    if encoding is not None and encoding.strip().lower() != 'identity':
+        raise GiteaDownloadSizeMismatch('下载响应长度或编码与预期不一致', path=path)
+
+    raw_length = response.headers.get('Content-Length')
+    if raw_length is None:
+        return
+    length = raw_length.strip()
+    # 只接受 ASCII 十进制非负整数；负数、指数、逗号和其他文本均不合法。
+    if re.fullmatch(r'[0-9]+', length) is None or int(length) != expected_bytes:
+        raise GiteaDownloadSizeMismatch('下载响应长度或编码与预期不一致', path=path)
 
 
 async def _finalize_completed_partial(
