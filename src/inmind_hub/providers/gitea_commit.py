@@ -6,7 +6,7 @@ from urllib.parse import quote
 
 import httpx
 
-from ..committer.base import RepoSnapshot
+from ..committer.base import RemoteTreeEntry, RepoSnapshot
 from ..config import HubConfig
 from ..errors import (
     DatasetRepositoryNotFound,
@@ -17,7 +17,7 @@ from ..errors import (
     GiteaPermissionDenied,
 )
 from ..http import create_async_client, create_sync_client
-from ..paths import valid_commit
+from ..paths import valid_commit, valid_relative_path
 
 
 def _raise_for_status(resp: httpx.Response) -> None:
@@ -35,7 +35,8 @@ def _raise_for_status(resp: httpx.Response) -> None:
 class GiteaCommitBackend:
     """Gitea 上传提交后端：同步读取仓库快照，异步核对提交结果。
 
-    同时实现 RepoApi 与 CommitProbe；下载元数据仍由 GiteaProvider 负责。
+    同时实现 RepoApi、MergeRepoApi 与 CommitProbe；merge 只读 tree/raw 也在这里适配，
+    下载元数据仍由 GiteaProvider 负责。
     每次请求自建客户端，无需 close 生命周期，随方法调用即用即弃。
 
     仓库快照只读取仓库信息与分支头，不 fetch 任何 git 对象；提交结果
@@ -73,16 +74,77 @@ class GiteaCommitBackend:
             target_head=target_head,
         )
 
+    def remote_tree(self, repo: str, commit: str) -> tuple[RemoteTreeEntry, ...]:
+        """读取 merge 所需的完整远端叶子树；截断时拒绝冒险继续。"""
+        if not valid_commit(commit):
+            raise GiteaInvalidResponse()
+        quoted_repo = quote(repo, safe='/')
+        payload = self._get_json(
+            f'/api/v1/repos/{quoted_repo}/git/trees/{quote(commit, safe="")}',
+            params={'recursive': 'true'},
+        )
+        if not isinstance(payload.get('tree'), list) or payload.get('truncated') is not False:
+            raise GiteaInvalidResponse('merge 需要完整且未截断的远端文件树')
+        entries: list[RemoteTreeEntry] = []
+        seen: set[str] = set()
+        for row in payload['tree']:
+            if not isinstance(row, dict):
+                raise GiteaInvalidResponse()
+            kind = row.get('type')
+            if kind == 'tree':
+                continue
+            path = row.get('path')
+            sha = row.get('sha')
+            raw_mode = row.get('mode')
+            if not isinstance(path, str) or not isinstance(sha, str):
+                raise GiteaInvalidResponse()
+            if not valid_relative_path(path) or path in seen or not valid_commit(sha):
+                raise GiteaInvalidResponse()
+            if any(part == '.git' for part in path.split('/')) or not isinstance(raw_mode, str):
+                raise GiteaInvalidResponse()
+            try:
+                mode = int(raw_mode, 8)
+            except ValueError:
+                raise GiteaInvalidResponse() from None
+            allowed = (kind == 'blob' and mode in (0o100644, 0o100755, 0o120000)) or (
+                kind == 'commit' and mode == 0o160000
+            )
+            if not allowed:
+                raise GiteaInvalidResponse()
+            seen.add(path)
+            entries.append(RemoteTreeEntry(path=path, mode=mode, sha=sha.lower()))
+        return tuple(entries)
+
+    def remote_file(self, repo: str, commit: str, path: str) -> bytes | None:
+        """读取根 .gitattributes 等小型文本；限制大小，避免 merge 意外拉大响应。"""
+        if not valid_commit(commit) or not valid_relative_path(path):
+            raise GiteaInvalidResponse()
+        response = self._request(
+            'GET',
+            f'/api/v1/repos/{quote(repo, safe="/")}/raw/{quote(path, safe="/")}',
+            params={'ref': commit},
+        )
+        if response.status_code == 404:
+            return None
+        _raise_for_status(response)
+        media_type = response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
+        if 'text/html' in media_type:
+            # 网关或登录页的 200 HTML 不能被当作 .gitattributes 写入提交。
+            raise GiteaInvalidResponse('远端文本响应格式无效')
+        if len(response.content) > 1024 * 1024:
+            raise GiteaInvalidResponse('用于 merge 的远端文本超过 1 MiB')
+        return response.content
+
     # ---- REST 小工具 ----
 
-    def _request(self, method: str, path: str) -> httpx.Response:
+    def _request(self, method: str, path: str, *, params: dict | None = None) -> httpx.Response:
         headers = {'Authorization': f'token {self._token}'} if self._token else {}
         with create_sync_client(self._config) as client:
             # 完整 URL = base + 路径；REST 地址固定，path 由调用方拼装
-            return client.request(method, f'{self._base}{path}', headers=headers)
+            return client.request(method, f'{self._base}{path}', headers=headers, params=params)
 
-    def _get_json(self, path: str) -> dict:
-        resp = self._request('GET', path)
+    def _get_json(self, path: str, *, params: dict | None = None) -> dict:
+        resp = self._request('GET', path, params=params)
         _raise_for_status(resp)
         try:
             data = resp.json()

@@ -140,7 +140,7 @@ def test_upload_builder_validates_mode_at_build(tmp_path: Path):
         .files({'note.txt': tmp_path / 'note.txt'})
         .message('publish')
         .author(*AUTHOR)
-        .mode('merge')
+        .mode('invalid-mode')
     )
     with pytest.raises(ValueError, match='不支持的上传模式'):
         request.build()

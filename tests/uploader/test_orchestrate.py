@@ -137,6 +137,79 @@ def test_non_lfs_scan_does_not_read_file(tmp_path, monkeypatch):
     assert artifact.sha256 == ''
 
 
+async def test_merge_mode_reaches_commit_request(httpserver, tmp_path):
+    local = write(tmp_path, 'note.txt', b'hello\n')
+    committer = FakeDulwichCommitter()
+    probe = FakeProbe(landed=True, parent=BASE)
+    await run_upload(
+        make_config(httpserver.url_for('/')),
+        {'note.txt': local},
+        committer=committer,
+        probe=probe,
+        mode='merge',
+    )
+    assert committer.requests[0].mode == 'merge'
+
+
+async def test_merge_rejects_legacy_custom_committer(httpserver, tmp_path):
+    local = write(tmp_path, 'note.txt', b'hello\n')
+    committer = FakeCommitter([])
+    with pytest.raises(ValueError, match='未声明支持 merge'):
+        await run_upload(
+            make_config(httpserver.url_for('/')),
+            {'note.txt': local},
+            committer=committer,
+            probe=FakeProbe(landed=True),
+            backend=object(),
+            mode='merge',
+        )
+    assert committer.calls == 0
+
+
+class BackendWithoutTreeApi:
+    """只有 LFS 构造所需端点，没有 merge 的 remote_tree / remote_file。"""
+
+    def lfs_batch_url(self, repo):
+        return 'http://gitea.example/owner/repo.git/info/lfs/objects/batch'
+
+    def lfs_auth_headers(self):
+        return {}
+
+
+class ModeAwareCommitter(FakeCommitter):
+    """显式声明 merge 能力的自定义提交器。"""
+
+    def supports_mode(self, mode):
+        return mode == 'merge'
+
+
+async def test_mode_aware_custom_committer_does_not_require_gitea_tree_api(httpserver, tmp_path):
+    local = write(tmp_path, 'note.txt', b'hello\n')
+    committer = ModeAwareCommitter([CommitOutcome(commit_sha=CANDIDATE, base_commit=BASE, created=False)])
+    await run_upload(
+        make_config(httpserver.url_for('/')),
+        {'note.txt': local},
+        committer=committer,
+        probe=FakeProbe(landed=True),
+        backend=BackendWithoutTreeApi(),
+        mode='merge',
+    )
+    assert committer.requests[0].mode == 'merge'
+
+
+async def test_merge_rejects_unsupported_backend_before_transfer(httpserver, tmp_path):
+    local = write(tmp_path, 'note.txt', b'hello\n')
+    with pytest.raises(ValueError, match='不支持 merge'):
+        await run_upload(
+            make_config(httpserver.url_for('/')),
+            {'note.txt': local},
+            committer=FakeDulwichCommitter(),
+            probe=FakeProbe(landed=True),
+            backend=object(),
+            mode='merge',
+        )
+
+
 async def test_partial_config_is_resolved_before_upload(httpserver, tmp_path):
     """直接调用上传编排时，部分显式配置也会先完整解析。"""
     local = write(tmp_path, 'note.txt', b'hello\n')

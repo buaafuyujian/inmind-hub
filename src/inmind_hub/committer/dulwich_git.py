@@ -58,9 +58,11 @@ from .base import (
     CommitOutcome,
     CommitRequest,
     GitattributesPolicy,
+    RemoteTreeEntry,
     RepoApi,
     RepoSnapshot,
     TreeFile,
+    require_merge_api,
 )
 
 logger = logging.getLogger(__name__)
@@ -71,6 +73,8 @@ TreeEntry = tuple[str, bytes | Path, int]
 
 def _validate_request(request: CommitRequest) -> None:
     """调用方输入校验：非法输入是编程错误，抛 ValueError 而非传输错误。"""
+    if request.mode not in ('replace', 'merge'):
+        raise ValueError(f'不支持的提交模式: {request.mode!r}')
     if not valid_relative_path(request.repo) or len(request.repo.split('/')) != 2:
         raise ValueError('仓库名必须是 owner/repo 形式')
     if not valid_branch_name(request.branch):
@@ -114,7 +118,12 @@ def _render_gitattributes(patterns: Sequence[str]) -> bytes:
     return ('\n'.join(lines) + '\n').encode()
 
 
-def _merge_gitattributes(request: CommitRequest, patterns: tuple[str, ...]) -> tuple[TreeEntry, ...]:
+def _merge_gitattributes(
+    request: CommitRequest,
+    patterns: tuple[str, ...],
+    *,
+    base_content: bytes | None = None,
+) -> tuple[TreeEntry, ...]:
     """按策略生成根 .gitattributes 并与 files 合并，归一化为三元组清单。
 
     AUTO / CUSTOM 模式下提交器生成的条目覆盖 files 中的同名条目；
@@ -128,7 +137,15 @@ def _merge_gitattributes(request: CommitRequest, patterns: tuple[str, ...]) -> t
     if request.policy is GitattributesPolicy.AUTO:
         entries = [entry for entry in entries if entry[0] != '.gitattributes']
         merged = tuple(dict.fromkeys((*patterns, *request.extra_lfs_patterns)))
-        entries.append(('.gitattributes', _render_gitattributes(merged), 0o100644))
+        rendered = _render_gitattributes(merged)
+        if base_content is not None:
+            # merge 保留旧规则原文，只追加当前模板中尚不存在的完整行。
+            old_lines = base_content.splitlines()
+            additions = [line for line in rendered.splitlines() if line not in old_lines]
+            rendered = b'\n'.join([*old_lines, *additions])
+            if rendered:
+                rendered += b'\n'
+        entries.append(('.gitattributes', rendered, 0o100644))
     elif request.policy is GitattributesPolicy.CUSTOM:
         entries = [entry for entry in entries if entry[0] != '.gitattributes']
         # 校验已保证 CUSTOM 时 content 非 None；这里防御空白内容按空文件写入
@@ -138,38 +155,80 @@ def _merge_gitattributes(request: CommitRequest, patterns: tuple[str, ...]) -> t
     return tuple(entries)
 
 
-def build_tree(store: Any, files: Sequence[TreeEntry]) -> ObjectID:
-    """把扁平的 (路径, 内容, 模式) 清单递归写成一棵 git tree，返回 tree id。
+def _entry_path(entry: TreeEntry | RemoteTreeEntry) -> str:
+    """统一本次三元组与远端值对象的路径读取。"""
+    return entry.path if isinstance(entry, RemoteTreeEntry) else entry[0]
 
-    独立成纯函数的理由：树构造是提交器里最易错的一环（git 要求树条目
-    按规则排序、目录与文件同名字典序混排），便于白盒单测。
 
-    dulwich 的 ``Tree.add`` 后 ``iteritems()`` 会按 git 规则自动排序，
-    序列化顺序天然合法，无需手工排序（C13 spike 验证）。
+def _merged_entries(
+    files: Sequence[TreeEntry | RemoteTreeEntry],
+    base_entries: Sequence[RemoteTreeEntry],
+) -> tuple[TreeEntry | RemoteTreeEntry, ...]:
+    """以 base tree 为底应用本次覆盖，同时处理文件与目录相互替换。"""
+    merged: dict[str, TreeEntry | RemoteTreeEntry] = {}
+    for base_entry in base_entries:
+        if base_entry.path in merged:
+            raise InmindGitCommitFailed(f'Git 提交失败：远端树条目重复: {base_entry.path!r}')
+        merged[base_entry.path] = base_entry
+    seen: set[str] = set()
+    for entry in files:
+        path = _entry_path(entry)
+        if path in seen:
+            raise InmindGitCommitFailed(f'Git 提交失败：树条目重复: {path!r}')
+        for new_path in seen:
+            if new_path.startswith(path + '/') or path.startswith(new_path + '/'):
+                raise InmindGitCommitFailed(f'Git 提交失败：路径文件/目录冲突: {path!r}')
+        seen.add(path)
+        for old_path in tuple(merged):
+            # 同路径覆盖；新文件替换旧目录，或新目录替换旧文件时也要移除冲突项。
+            if old_path == path or old_path.startswith(path + '/') or path.startswith(old_path + '/'):
+                del merged[old_path]
+        merged[path] = entry
+    return tuple(merged.values())
+
+
+def build_tree(
+    store: Any,
+    files: Sequence[TreeEntry | RemoteTreeEntry],
+    *,
+    base_entries: Sequence[RemoteTreeEntry] = (),
+) -> ObjectID:
+    """把本次文件与可选 base tree 合并后递归写成 git tree。
+
+    远端旧条目只保存模式与 SHA，直接引用即可；只有本次新文件才创建 blob。
+    dulwich 的 ``Tree.add`` 后 ``iteritems()`` 会按 git 规则自动排序。
     """
     tree = Tree()
-    entries: dict[str, tuple[bytes | Path, int]] = {}
-    subdirs: dict[str, list[TreeEntry]] = {}
-    for path, content, mode in files:
-        head, _, rest = path.partition('/')
+    entries: dict[str, TreeEntry | RemoteTreeEntry] = {}
+    subdirs: dict[str, list[TreeEntry | RemoteTreeEntry]] = {}
+    for entry in _merged_entries(files, base_entries):
+        head, _, rest = _entry_path(entry).partition('/')
         if rest:
-            subdirs.setdefault(head, []).append((rest, content, mode))
+            # 递归层只保留相对路径；RemoteTreeEntry 也必须同步改写 path，防止目录层级重复。
+            child = (
+                RemoteTreeEntry(path=rest, mode=entry.mode, sha=entry.sha)
+                if isinstance(entry, RemoteTreeEntry)
+                else (rest, entry[1], entry[2])
+            )
+            subdirs.setdefault(head, []).append(child)
         else:
             if head in entries:
                 raise InmindGitCommitFailed(f'Git 提交失败：树条目重复: {head!r}')
-            entries[head] = (content, mode)
-    # 文件与子目录同名（如 'a' 与 'a/b'）在 git 树里是非法冲突，提前拦截
+            entries[head] = entry
     conflict = set(entries) & set(subdirs)
     if conflict:
         raise InmindGitCommitFailed(f'Git 提交失败：路径文件/目录冲突: {sorted(conflict)[0]!r}')
     for name in sorted(entries):
-        content, mode = entries[name]
-        # 条目清单只持有路径；每次仅读取当前 blob，避免整棵普通文件树同时驻留内存。
-        data = content.read_bytes() if isinstance(content, Path) else content
+        entry = entries[name]
+        if isinstance(entry, RemoteTreeEntry):
+            # 服务端已经持有旧对象，本地无需也不能伪造其内容。
+            tree.add(name.encode(), entry.mode, ObjectID(entry.sha.encode()))
+            continue
+        # 每次仅读取当前新 blob，避免整棵普通文件树同时驻留内存。
+        data = entry[1].read_bytes() if isinstance(entry[1], Path) else entry[1]
         blob = Blob.from_string(data)
         store.add_object(blob)
-        tree.add(name.encode(), mode, ObjectID(blob.id))
-        # 进入子目录前释放当前文件，避免每层递归都保留最后一个 blob。
+        tree.add(name.encode(), entry[2], ObjectID(blob.id))
         del data, blob
     for name in sorted(subdirs):
         sub_id = build_tree(store, subdirs[name])
@@ -227,6 +286,9 @@ def collect_local_objects(store: Any, head: bytes) -> list[bytes]:
     seen: set[bytes] = set()
 
     def walk(obj_id: bytes) -> None:
+        if obj_id not in store:
+            # merge 新 tree 会引用服务端旧 blob；这些对象不需要也不应重新打包。
+            return
         if obj_id in seen:
             return
         seen.add(obj_id)
@@ -285,8 +347,12 @@ class DulwichCommitter:
 
     # ---- 公开入口 ----
 
+    def supports_mode(self, mode: str) -> bool:
+        """声明内置提交器支持的树更新模式，供编排层在上传前核对。"""
+        return mode in ('replace', 'merge')
+
     def commit(self, request: CommitRequest) -> CommitOutcome:
-        """完整替换目标分支文件树：已存在分支延续历史，新分支创建根提交。
+        """replace 完整替换树，merge 保留未冲突旧条目；已存在分支延续历史。
 
         失败语义（对应错误码体系）：
         - 调用方参数非法           → ValueError（编程错误，应立即修复）；
@@ -296,9 +362,22 @@ class DulwichCommitter:
         """
         _validate_request(request)
         snapshot = self._api.snapshot(request.repo, request.branch)
-        files = _merge_gitattributes(request, self._config.effective_lfs_patterns)
+        merge_existing = request.mode == 'merge' and snapshot.target_exists
+        base_entries: tuple[RemoteTreeEntry, ...] = ()
+        base_attributes: bytes | None = None
+        if merge_existing:
+            remote = require_merge_api(self._api)
+            assert snapshot.target_head is not None
+            base_entries = remote.remote_tree(request.repo, snapshot.target_head)
+            if request.policy is GitattributesPolicy.AUTO:
+                base_attributes = remote.remote_file(request.repo, snapshot.target_head, '.gitattributes')
+        files = _merge_gitattributes(
+            request,
+            self._config.effective_lfs_patterns,
+            base_content=base_attributes,
+        )
         ref = f'refs/heads/{request.branch}'
-        commit_id = self._build_and_push(request, snapshot, files, ref)
+        commit_id = self._build_and_push(request, snapshot, files, ref, base_entries=base_entries)
         return CommitOutcome(
             # dulwich 1.x 的对象 id 是 40 字节 ASCII hex（bytes），decode 为 40 位字符串
             commit_sha=commit_id.decode(),
@@ -314,6 +393,8 @@ class DulwichCommitter:
         snapshot: RepoSnapshot,
         files: tuple[TreeEntry, ...],
         ref: str,
+        *,
+        base_entries: Sequence[RemoteTreeEntry] = (),
     ) -> bytes:
         """本地临时仓库构造对象树并推送；返回新提交 SHA（bytes）。
 
@@ -331,7 +412,7 @@ class DulwichCommitter:
         with tempfile.TemporaryDirectory(prefix='inmind-commit-', ignore_cleanup_errors=True) as tmp:
             repo = Repo.init(tmp)
             try:
-                tree_id = build_tree(repo.object_store, files)
+                tree_id = build_tree(repo.object_store, files, base_entries=base_entries)
                 commit_id = build_commit(repo.object_store, tree_id, parents, request.message, author)
                 objects = collect_local_objects(repo.object_store, commit_id)
                 self._push(request.repo, ref, commit_id, objects, repo.object_store, snapshot)

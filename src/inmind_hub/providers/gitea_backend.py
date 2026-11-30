@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..committer.base import RepoSnapshot
+from ..committer.base import RemoteTreeEntry, RepoSnapshot
 from ..config import HubConfig
 from .gitea import GiteaProvider
 from .gitea_commit import GiteaCommitBackend
@@ -17,6 +17,12 @@ class GiteaBackend(GiteaProvider):
 
     def snapshot(self, repo: str, branch: str) -> RepoSnapshot:
         return self._commits.snapshot(repo, branch)
+
+    def remote_tree(self, repo: str, commit: str) -> tuple[RemoteTreeEntry, ...]:
+        return self._commits.remote_tree(repo, commit)
+
+    def remote_file(self, repo: str, commit: str, path: str) -> bytes | None:
+        return self._commits.remote_file(repo, commit, path)
 
     async def head_equals(self, repo: str, branch: str, sha: str) -> bool | None:
         return await self._commits.head_equals(repo, branch, sha)

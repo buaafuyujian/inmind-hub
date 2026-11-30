@@ -113,6 +113,56 @@ def test_rest_snapshot_bad_commit_shape(threaded_server):
         _rest_api(server).snapshot('fyjuser/fyj-test', 'dataset-v1')
 
 
+def test_remote_tree_and_file_for_merge(threaded_server):
+    server = threaded_server
+    server.expect_request(
+        f'/api/v1/repos/fyjuser/fyj-test/git/trees/{OLD_HEAD}', query_string={'recursive': 'true'}
+    ).respond_with_json(
+        {
+            'tree': [
+                {'path': 'keep.txt', 'mode': '100644', 'type': 'blob', 'sha': '1' * 40},
+                {'path': 'nested/link', 'mode': '120000', 'type': 'blob', 'sha': '2' * 40},
+                {'path': 'vendor', 'mode': '160000', 'type': 'commit', 'sha': '3' * 40},
+                {'path': 'dir', 'mode': '040000', 'type': 'tree', 'sha': '4' * 40},
+            ],
+            'truncated': False,
+        }
+    )
+    server.expect_request(
+        '/api/v1/repos/fyjuser/fyj-test/raw/.gitattributes', query_string={'ref': OLD_HEAD}
+    ).respond_with_data('*.png filter=lfs diff=lfs merge=lfs -text\n', content_type='text/plain')
+    backend = _rest_api(server)
+
+    entries = backend.remote_tree('fyjuser/fyj-test', OLD_HEAD)
+    assert [(entry.path, entry.mode, entry.sha) for entry in entries] == [
+        ('keep.txt', 0o100644, '1' * 40),
+        ('nested/link', 0o120000, '2' * 40),
+        ('vendor', 0o160000, '3' * 40),
+    ]
+    assert (
+        backend.remote_file('fyjuser/fyj-test', OLD_HEAD, '.gitattributes')
+        == b'*.png filter=lfs diff=lfs merge=lfs -text\n'
+    )
+
+
+def test_remote_file_rejects_html_error_page(threaded_server):
+    server = threaded_server
+    server.expect_request(
+        '/api/v1/repos/fyjuser/fyj-test/raw/.gitattributes', query_string={'ref': OLD_HEAD}
+    ).respond_with_data('<html>login required</html>', content_type='text/html; charset=utf-8')
+    with pytest.raises(GiteaInvalidResponse, match='响应格式无效'):
+        _rest_api(server).remote_file('fyjuser/fyj-test', OLD_HEAD, '.gitattributes')
+
+
+def test_remote_tree_rejects_truncated_response(threaded_server):
+    server = threaded_server
+    server.expect_request(
+        f'/api/v1/repos/fyjuser/fyj-test/git/trees/{OLD_HEAD}', query_string={'recursive': 'true'}
+    ).respond_with_json({'tree': [], 'truncated': True})
+    with pytest.raises(GiteaInvalidResponse, match='完整且未截断'):
+        _rest_api(server).remote_tree('fyjuser/fyj-test', OLD_HEAD)
+
+
 async def test_probe_head_and_parent(threaded_server):
     """200 响应分别返回分支头比较结果和合法父 SHA。"""
     server = threaded_server

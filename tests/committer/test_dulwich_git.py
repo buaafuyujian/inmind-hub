@@ -25,6 +25,7 @@ from inmind_hub.committer import (
     CommitRequest,
     DulwichCommitter,
     GitattributesPolicy,
+    RemoteTreeEntry,
     RepoSnapshot,
     TreeFile,
 )
@@ -131,6 +132,37 @@ def _request(**kwargs) -> CommitRequest:
     )
     defaults.update(kwargs)
     return CommitRequest(**defaults)
+
+
+class FakeMergeApi(FakeApi):
+    """merge 只读接口替身，记录 tree 与属性读取。"""
+
+    def __init__(self, snapshot, entries, attributes):
+        super().__init__(snapshot)
+        self.entries = entries
+        self.attributes = attributes
+        self.tree_calls = []
+        self.file_calls = []
+
+    def remote_tree(self, repo, commit):
+        self.tree_calls.append((repo, commit))
+        return self.entries
+
+    def remote_file(self, repo, commit, path):
+        self.file_calls.append((repo, commit, path))
+        return self.attributes
+
+
+def _flatten_tree(store, tree_id, prefix=''):
+    """展开测试 tree，便于核对旧 SHA、模式位和新 blob。"""
+    result = {}
+    for name, mode, sha in store[tree_id].iteritems():
+        path = prefix + name.decode()
+        if mode == 0o040000:
+            result.update(_flatten_tree(store, sha, prefix=path + '/'))
+        else:
+            result[path] = (mode, sha)
+    return result
 
 
 def _ok_result() -> SendPackResult:
@@ -394,6 +426,88 @@ def test_build_commit_serializes_parent_line_as_ascii_hex():
 
 
 # ---------------------------------------------------------------------------
+def test_build_tree_merges_remote_entries_and_skips_remote_objects():
+    store = MemoryRepo().object_store
+    remote = (
+        RemoteTreeEntry('keep.txt', 0o100644, '1' * 40),
+        RemoteTreeEntry('nested/link', 0o120000, '2' * 40),
+        RemoteTreeEntry('vendor', 0o160000, '3' * 40),
+        RemoteTreeEntry('replace.txt', 0o100644, '4' * 40),
+    )
+    tree_id = build_tree(
+        store,
+        (('replace.txt', b'new-content', 0o100644), ('new.txt', b'added', 0o100755)),
+        base_entries=remote,
+    )
+    entries = _flatten_tree(store, tree_id)
+
+    assert entries['keep.txt'] == (0o100644, b'1' * 40)
+    assert entries['nested/link'] == (0o120000, b'2' * 40)
+    assert entries['vendor'] == (0o160000, b'3' * 40)
+    assert store[entries['replace.txt'][1]].data == b'new-content'
+    assert store[entries['new.txt'][1]].data == b'added'
+    assert entries['new.txt'][0] == 0o100755
+
+    commit_id = build_commit(store, tree_id, [], 'merge', b'T <t@e>')
+    objects = collect_local_objects(store, commit_id)
+    for entry in remote:
+        if entry.path != 'replace.txt':
+            assert entry.sha.encode() not in objects
+
+
+def test_merge_replaces_file_and_directory_in_both_directions():
+    store = MemoryRepo().object_store
+    base = (
+        RemoteTreeEntry('file-to-dir', 0o100644, '1' * 40),
+        RemoteTreeEntry('dir-to-file/child.txt', 0o100644, '2' * 40),
+    )
+    tree_id = build_tree(
+        store,
+        (
+            ('file-to-dir/child.txt', b'directory-now', 0o100644),
+            ('dir-to-file', b'file-now', 0o100644),
+        ),
+        base_entries=base,
+    )
+    entries = _flatten_tree(store, tree_id)
+    assert set(entries) == {'file-to-dir/child.txt', 'dir-to-file'}
+    assert store[entries['file-to-dir/child.txt'][1]].data == b'directory-now'
+    assert store[entries['dir-to-file'][1]].data == b'file-now'
+
+
+def test_merge_commit_reads_base_tree_and_preserves_old_attributes():
+    remote = (RemoteTreeEntry('keep.txt', 0o100644, '1' * 40),)
+    api = FakeMergeApi(_snapshot_existing(), remote, b'*.custom filter=lfs diff=lfs merge=lfs -text\n')
+    transport = FakeTransport(result=_ok_result(), advertised={REF: OLD_HEAD.encode()})
+    committer = DulwichCommitter(_config(), api=api, transport_factory=lambda repo: (transport, f'/{repo}'))
+
+    outcome = committer.commit(_request(mode='merge'))
+
+    assert outcome.base_commit == OLD_HEAD
+    assert api.tree_calls == [('fyjuser/fyj-test', OLD_HEAD)]
+    assert api.file_calls == [('fyjuser/fyj-test', OLD_HEAD, '.gitattributes')]
+    assert b'1' * 40 not in transport.produced_shas
+
+
+def test_merge_rejects_backend_without_read_capabilities():
+    committer = _committer(_snapshot_existing(), FakeTransport())
+    with pytest.raises(ValueError, match='不支持 merge'):
+        committer.commit(_request(mode='merge'))
+
+
+def test_merge_gitattributes_appends_only_missing_lines():
+    request = _request(mode='merge', extra_lfs_patterns=('"/literal.bin"',))
+    entries = _merge_gitattributes(
+        request,
+        ('*.bin',),
+        base_content=b'*.custom filter=lfs diff=lfs merge=lfs -text\n*.bin filter=lfs diff=lfs merge=lfs -text\n',
+    )
+    content = next(content for path, content, _mode in entries if path == '.gitattributes')
+    assert content.startswith(b'*.custom filter=lfs diff=lfs merge=lfs -text\n')
+    assert content.count(b'*.bin filter=lfs diff=lfs merge=lfs -text\n') == 1
+    assert b'"/literal.bin" filter=lfs diff=lfs merge=lfs -text\n' in content
+
+
 # .gitattributes 三策略
 # ---------------------------------------------------------------------------
 

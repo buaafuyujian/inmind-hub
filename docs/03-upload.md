@@ -13,8 +13,20 @@
   → Committer 提交（pointer 文件 + 普通文件 + 根 .gitattributes）
      默认 Dulwich 提交器在写各 blob 前按需读取普通文件，避免预读整棵树
      已存在分支：父提交 = target HEAD；新分支/空仓库：无父根提交
-     完整替换目标分支文件树
+     默认完整替换目标分支文件树；merge 时改为基于目标 HEAD base tree 合并
 ```
+
+## 替换与合并模式
+
+- `replace`（默认）：上传清单就是目标分支的完整新文件树，未包含的旧文件不再保留。
+- `merge`：以目标 HEAD 的 base tree 为底，同名覆盖、新增文件、保留未选择的旧文件；新文件
+  与旧目录、或新目录与旧文件发生冲突时，按本次上传路径替换。
+- merge 通过 Gitea tree 元数据引用旧 blob SHA，不下载整棵旧文件树，也不把旧对象重复打包。
+  服务端截断递归 tree 时明确失败，避免静默丢失旧文件。自定义后端需提供 `remote_tree` 与
+  `remote_file`，不支持时在 LFS 上传前报错。自定义 Committer 必须通过
+  `supports_mode('merge')` 明确声明支持；未声明时按仅支持 replace 处理，防止静默整树替换。
+- AUTO 属性策略保留旧 `.gitattributes` 的完整行，并追加当前模板中缺失的规则；CUSTOM 仍按
+  调用方内容覆盖根文件，NONE 不额外注入。
 
 按需读取意味着提交及重试时会重新读取普通文件，上传期间应保持本地文件不变。
 自定义 Committer 仍由编排层预读并接收完整 bytes，既有输入契约不变。

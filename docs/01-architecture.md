@@ -31,7 +31,8 @@
 
 原则：`RepoProvider` 适配分支列表、单级文件树与单文件下载 URL，`TransportProvider` 提供 LFS Batch 端点、认证头与 Git 传输。
 `HubBackend` 再组合 `RepoApi` 和 `CommitProbe`，形成上传/下载完整后端契约。目前仅内置 `GiteaBackend`，其内部组合
-`GiteaProvider` 与 `GiteaCommitBackend`；通用传输层不依赖 Gitea REST 路径。
+`GiteaProvider` 与 `GiteaCommitBackend`；通用传输层不依赖 Gitea REST 路径。内置 Dulwich merge 另通过
+`MergeRepoApi` 获取 base tree 和必要的远端文本，replace 不引入这部分读取。
 
 ## 同步与异步（D4 修订）
 
@@ -86,7 +87,7 @@ inmind_hub/
 │   │   └── rules.py            # 上传输入、URL、请求头与动作安全规则
 │   ├── committer/
 │   │   ├── __init__.py         # 提交器公开导出
-│   │   ├── base.py             # 提交请求/结果、RepoApi/CommitProbe/Committer 协议
+│   │   ├── base.py             # 提交请求/结果、RepoApi/MergeRepoApi/CommitProbe/Committer 协议
 │   │   └── dulwich_git.py      # 纯 Python git 树构造、提交与推送
 │   └── providers/
 │       ├── __init__.py         # Provider 公开导出
@@ -167,7 +168,8 @@ Client 与包级函数接收 `.build()` 生成的请求对象，请求对象中�
 
 包级提供 `upload` / `download` 同步入口和 `upload_async` / `download_async` 异步入口，
 并提供 `upload_directory` / `upload_directory_async` 目录上传入口。`Client` 保存公共配置，
-避免连续操作时重复传入 `HubConfig`。上传支持字符串 `'replace'` 和枚举 `UploadMode.REPLACE`，省略 `mode` 时默认完整替换。
+避免连续操作时重复传入 `HubConfig`。上传支持 `'replace'`、`'merge'` 及对应枚举，省略 `mode` 时默认 replace；
+merge 由 Committer 的 `supports_mode()` 显式声明能力，内置 DulwichCommitter 同时支持两种模式。
 
 ```python
 from pathlib import Path
@@ -234,7 +236,8 @@ class RepoProvider(Protocol):
 ```
 
 该协议仅抽象下载所需的元数据。上传另有两个契约：`committer.base.RepoApi` 同步读取仓库快照，
-`committer.base.CommitProbe` 异步核对分支头与提交父；`GiteaCommitBackend` 同时实现二者，并保留
+`committer.base.CommitProbe` 异步核对分支头与提交父；merge 还通过 `MergeRepoApi` 读取 base tree
+和必要的远端文本，不要求 replace 后端实现。`GiteaCommitBackend` 同时实现这些能力，并保留
 `inmind_hub.uploader.CommitProbe` 兼容导出。当前 `GiteaProvider` 已实现，`GitLabProvider` 仍为占位，
 调用会抛 `NotImplementedError`；仅实现上述下载方法不会让 GitLab 上传自动可用。
 

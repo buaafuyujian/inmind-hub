@@ -1,7 +1,7 @@
 """提交器契约：请求/结果/仓库快照/协议定义（C14）。
 
 提交器负责 git 层的最后一步：把调用方准备好的小文件（普通文本、LFS
-pointer、.gitattributes）写成一棵新提交树，完整替换目标分支文件树。
+pointer、.gitattributes）写成一棵新提交树；replace 整树替换，merge 保留未冲突旧条目。
 已存在分支以目标 HEAD 为父提交并延续历史；
 新分支从无父根提交开始。
 
@@ -30,7 +30,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol, cast
+
+CommitMode = Literal['replace', 'merge']
 
 
 class GitattributesPolicy(Enum):
@@ -57,11 +59,21 @@ class TreeFile:
 
 
 @dataclass(frozen=True)
+class RemoteTreeEntry:
+    """远端已有的叶子对象；合并构树时只引用 SHA，不回读旧 blob。"""
+
+    path: str
+    mode: int
+    sha: str
+
+
+@dataclass(frozen=True)
 class CommitRequest:
     """一次提交的全部输入。
 
     repo 为 owner/repo；branch 为目标分支（默认分支也允许写入）；
-    files 是整棵树的**完整清单**（不合并、不保留目标分支旧文件）。
+    mode='replace' 时 files 是整棵树的完整清单；mode='merge' 时 files 是本次
+    新增/覆盖清单，目标分支上未冲突的旧条目由 Committer 按 base tree 保留。
     已存在分支以目标 HEAD 为父提交，新分支创建无父根提交；
     message / author_name / author_email 原样写入提交对象。
 
@@ -82,6 +94,7 @@ class CommitRequest:
     policy: GitattributesPolicy = GitattributesPolicy.AUTO
     gitattributes_content: bytes | None = None  # 仅 policy=CUSTOM 时读取
     extra_lfs_patterns: tuple[str, ...] = ()  # 仅 policy=AUTO 时追加渲染
+    mode: CommitMode = 'replace'  # replace=整树替换；merge=保留未冲突的旧树条目
 
 
 @dataclass(frozen=True)
@@ -120,6 +133,27 @@ class RepoApi(Protocol):
         ...
 
 
+class MergeRepoApi(RepoApi, Protocol):
+    """merge 专用只读能力；replace 不要求自定义后端实现这两个方法。"""
+
+    def remote_tree(self, repo: str, commit: str) -> tuple[RemoteTreeEntry, ...]:
+        """返回固定提交的完整叶子清单；截断或非法响应必须显式失败。"""
+        ...
+
+    def remote_file(self, repo: str, commit: str, path: str) -> bytes | None:
+        """读取少量需要合并内容的远端文件；不存在时返回 None。"""
+        ...
+
+
+def require_merge_api(api: RepoApi) -> MergeRepoApi:
+    """把 merge 能力检查收口到一处；replace 永远不调用本函数。"""
+    has_tree = callable(getattr(api, 'remote_tree', None))
+    has_file = callable(getattr(api, 'remote_file', None))
+    if not has_tree or not has_file:
+        raise ValueError('当前后端不支持 merge 所需的 remote_tree / remote_file')
+    return cast(MergeRepoApi, api)
+
+
 class CommitProbe(Protocol):
     """candidate_commit 核对的最小接口；单测注入假实现即可离线验证重试路径。"""
 
@@ -133,7 +167,7 @@ class CommitProbe(Protocol):
 
 
 class Committer(Protocol):
-    """提交器协议：整体覆盖目标分支，返回新提交。"""
+    """提交器协议：按 CommitMode 替换或合并目标分支，返回新提交。"""
 
     def commit(self, request: CommitRequest) -> CommitOutcome:
         """执行一次提交；推送结果未知时抛 InmindExportResultUnknown。"""

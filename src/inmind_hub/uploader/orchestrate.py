@@ -13,7 +13,7 @@
    文件），普通文件读原始字节；根 .gitattributes 按
    ``GitattributesPolicy`` 三策略处理（AUTO/CUSTOM/NONE）；
 4. 提交：``committer.Committer``（默认 DulwichCommitter，同步实现，
-   以 asyncio.to_thread 包装不阻塞事件循环）完整替换目标分支文件树。
+   以 asyncio.to_thread 包装不阻塞事件循环）替换或合并目标分支文件树。
 
 candidate_commit 核对与整体重试（对应计划 C15）：
 
@@ -39,12 +39,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..committer.base import (
+    CommitMode,
     CommitOutcome,
     CommitProbe,
     CommitRequest,
     Committer,
     GitattributesPolicy,
     TreeFile,
+    require_merge_api,
 )
 from ..committer.dulwich_git import DulwichCommitter
 from ..config import DEFAULT_LFS_THRESHOLD, HubConfig
@@ -78,6 +80,15 @@ class UploadOutcome:
 _COMMIT_ATTEMPTS = 3
 
 
+def _require_committer_mode(committer: Committer, mode: CommitMode) -> None:
+    """merge 必须由提交器明确声明支持，避免旧实现静默退化成 replace。"""
+    if mode == 'replace':
+        return
+    supports_mode = getattr(committer, 'supports_mode', None)
+    if not callable(supports_mode) or supports_mode(mode) is not True:
+        raise ValueError('当前 Committer 未声明支持 merge，已停止上传')
+
+
 async def _upload_files_impl(
     config: HubConfig,
     repo: str,
@@ -93,13 +104,25 @@ async def _upload_files_impl(
     probe: CommitProbe | None = None,
     progress: TransferHandle | None = None,
     backend: HubBackend,
+    mode: CommitMode = 'replace',
 ) -> UploadOutcome:
-    """上传本地文件并完整替换目标分支文件树；失败时已上传实体不回滚（幂等可重跑）。
+    """上传本地文件；replace 整树替换，merge 保留未冲突旧条目。失败时已上传实体不回滚。
 
     files 为 {仓库相对路径: 本地路径} 映射或 (路径, 本地路径) 对清单。
     committer / probe 是可注入的测试缝；默认 DulwichCommitter + Gitea REST。
     """
     config = config.resolve()
+    if mode not in ('replace', 'merge'):
+        raise ValueError(f'不支持的上传模式: {mode!r}')
+    active_committer = (
+        committer
+        if committer is not None
+        else DulwichCommitter(config, api=backend, transport_factory=backend.git_transport)
+    )
+    _require_committer_mode(active_committer, mode)
+    if mode == 'merge' and isinstance(active_committer, DulwichCommitter):
+        # 只有内置 merge 需要 Gitea 风格只读接口；自定义提交器自行声明其能力。
+        require_merge_api(backend)
     pairs = _normalize_files(files)
     patterns = config.effective_lfs_patterns
     threshold = config.lfs_threshold if config.lfs_threshold is not None else DEFAULT_LFS_THRESHOLD
@@ -113,11 +136,6 @@ async def _upload_files_impl(
     async with LfsUploader(config, repo, branch, progress=progress, provider=backend) as uploader:
         transfer = await uploader.upload(artifacts)
 
-    active_committer = (
-        committer
-        if committer is not None
-        else DulwichCommitter(config, api=backend, transport_factory=backend.git_transport)
-    )
     # 仅默认实现及其子类支持路径延迟读取；自定义提交器继续接收完整 bytes。
     defer_non_lfs = isinstance(active_committer, DulwichCommitter)
     if defer_non_lfs:
@@ -134,6 +152,7 @@ async def _upload_files_impl(
         policy=policy,
         gitattributes_content=gitattributes_content,
         extra_lfs_patterns=extra_patterns,
+        mode=mode,
     )
     active_probe = probe if probe is not None else backend
     outcome = await _commit_with_recovery(active_committer, request, active_probe)
@@ -277,8 +296,9 @@ async def upload_files(
     probe: CommitProbe | None = None,
     progress: TransferHandle | None = None,
     backend: HubBackend | None = None,
+    mode: CommitMode = 'replace',
 ) -> UploadOutcome:
-    """使用指定后端完整发布文件树；缺省创建并关闭 GiteaBackend。"""
+    """使用指定后端发布文件树；replace 整树替换，merge 保留未冲突旧条目。"""
     config = config.resolve()
     owned: GiteaBackend | None = None
     if backend is None:
@@ -299,6 +319,7 @@ async def upload_files(
             probe=probe,
             progress=progress,
             backend=backend,
+            mode=mode,
         )
     finally:
         if owned is not None:

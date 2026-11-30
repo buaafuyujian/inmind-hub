@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import pytest
 from pytest_httpserver import HTTPServer
@@ -184,9 +185,15 @@ def test_coerce_upload_requires_files(httpserver):
         coerce_upload(make_config(httpserver), None)
 
 
+@pytest.mark.parametrize('mode', ['merge', inmind_hub.UploadMode.MERGE])
+def test_coerce_upload_accepts_merge(httpserver, mode):
+    request = coerce_upload(make_config(httpserver), {'note.txt': Path('note.txt')}, mode=mode)
+    assert request.mode is inmind_hub.UploadMode.MERGE
+
+
 def test_coerce_upload_rejects_unknown_mode(httpserver, tmp_path):
     with pytest.raises(ValueError, match='不支持的上传模式'):
-        coerce_upload(make_config(httpserver), {'note.txt': tmp_path / 'note.txt'}, mode='merge')
+        coerce_upload(make_config(httpserver), {'note.txt': tmp_path / 'note.txt'}, mode='invalid-mode')
 
 
 def test_sync_download_with_request_object(httpserver, tmp_path):

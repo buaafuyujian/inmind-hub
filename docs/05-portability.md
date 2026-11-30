@@ -32,9 +32,12 @@ class RepoProvider(Protocol):
 | `providers.base.RepoProvider` | 元数据查询异步、下载 URL 组装同步 | 分支列表、单级文件树、单文件下载地址 | `GiteaProvider` |
 | `committer.base.RepoApi` | 同步 | 读取默认分支、父提交及目标分支头组成的仓库快照 | `GiteaCommitBackend` |
 | `committer.base.CommitProbe` | 异步 | 核对候选提交是否成为分支头，并读取其父提交 | `GiteaCommitBackend` |
+| `committer.base.MergeRepoApi` | 同步、仅 merge 需要 | 读取 base tree 与必要的远端文本；replace 不要求 | `GiteaCommitBackend` |
 
 `GiteaBackend` 组合元数据、传输端点及后两个上传契约；`GiteaCommitBackend` 仅负责 Gitea REST 提交核对。其他后端若要覆盖完整上传，需同时实现 `TransportProvider`；GitLab 还
-除下载 Provider 外还需提供仓库快照和提交结果核对后端；dulwich 提交器与上传编排本身不变。
+除下载 Provider 外还需提供仓库快照和提交结果核对后端；若复用内置 Dulwich merge，还需实现
+`MergeRepoApi`。自定义 Committer 则通过 `supports_mode()` 声明模式能力，不强制绑定 Gitea 接口；
+dulwich 提交器与上传编排本身不变。
 `inmind_hub.uploader.CommitProbe` 是原导入路径的兼容导出，契约定义位于 `committer.base`。
 
 ### Gitea → GitLab 映射（M3 验证用）

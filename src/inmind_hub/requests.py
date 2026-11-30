@@ -14,9 +14,10 @@ from .providers import HubBackend, RepoBackend
 
 
 class UploadMode(str, Enum):
-    """上传模式；字符串枚举同时支持与 'replace' 字面量比较和序列化。"""
+    """上传模式；字符串枚举同时支持与字面量比较和序列化。"""
 
-    REPLACE = 'replace'
+    REPLACE = 'replace'  # 完整替换目标分支文件树
+    MERGE = 'merge'  # 覆盖同名并保留未选择的远端文件
 
 
 def _parse_upload_mode(mode: str | UploadMode | None) -> UploadMode:
@@ -25,7 +26,7 @@ def _parse_upload_mode(mode: str | UploadMode | None) -> UploadMode:
     try:
         return UploadMode(mode)
     except (TypeError, ValueError):
-        raise ValueError(f'不支持的上传模式: {mode!r}；当前仅支持 mode="replace"') from None
+        raise ValueError(f'不支持的上传模式: {mode!r}；支持 mode="replace" 或 mode="merge"') from None
 
 
 @dataclass(frozen=True)
@@ -124,7 +125,7 @@ def coerce_upload_request(
     progress: TransferHandle | None,
     backend: HubBackend | None = None,
 ) -> UploadRequest:
-    """把上传的两种调用形态归一化，并显式校验文件树替换模式。"""
+    """把上传的两种调用形态归一化，并显式校验上传模式。"""
     if isinstance(config, UploadRequest):
         _reject_extras(
             'UploadRequest',

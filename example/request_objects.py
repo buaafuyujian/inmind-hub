@@ -37,7 +37,7 @@ def upload_with_request() -> None:
         files=collect_upload_files(),
         mode='replace',
     )
-    # 与位置参数形态相同：此清单会完整替换目标分支文件树。
+    # 与位置参数形态相同：默认 replace；需要保留未选旧文件时使用 merge。
     outcome = inmind_hub.upload(request)
     print(f'提交 SHA: {outcome.commit_sha}')
 

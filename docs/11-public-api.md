@@ -11,8 +11,8 @@
 | --- | --- | --- |
 | `download()` | 同步下载分支的完整文件树或指定文件 | `list[DownloadedFile]` |
 | `download_async()` | 异步下载分支的完整文件树或指定文件 | `list[DownloadedFile]` |
-| `upload()` | 同步上传文件映射，完整替换目标分支文件树 | `UploadOutcome` |
-| `upload_async()` | 异步上传文件映射，完整替换目标分支文件树 | `UploadOutcome` |
+| `upload()` | 同步上传文件映射，支持 replace 与 merge | `UploadOutcome` |
+| `upload_async()` | 异步上传文件映射，支持 replace 与 merge | `UploadOutcome` |
 | `upload_directory()` | 同步递归上传本地目录 | `UploadOutcome` |
 | `upload_directory_async()` | 异步递归上传本地目录 | `UploadOutcome` |
 
@@ -34,7 +34,8 @@ Builder 只创建请求对象，不执行网络操作；将 `.build()` 的结果
 
 - `repo` 使用 `owner/name` 格式，例如 `owner/dataset`。
 - 下载的 `branch` 是分支名称。SDK 会先固定分支当前 HEAD，再下载同一提交快照。
-- 上传当前只支持替换模式：`mode='replace'` 和 `mode=UploadMode.REPLACE` 等价，省略时默认使用替换模式。上传内容是目标分支的**完整新文件树**，未包含的旧文件会被删除。
+- `mode='replace'`（默认）完整替换目标文件树，未包含的旧文件会被删除；`mode='merge'`
+  覆盖同名、增加新文件并保留未选择的旧文件。两种模式都保留分支历史和 CAS 冲突保护。
 - 同步函数不能在已经运行的事件循环中调用；Web 服务、notebook 等环境使用异步接口。
 - 仓库路径使用 `/` 分隔，不使用本地操作系统的路径分隔符。
 - 复杂调用优先使用请求对象；现有函数、Client 和 Builder 保持稳定，不再增加新的调用形态。
@@ -279,7 +280,7 @@ outcome = await inmind_hub.upload_async(
 | `message` | `str` | 是 | `None` | Git 提交信息 |
 | `author_name` | `str` | 是 | `None` | Git 提交作者名称 |
 | `author_email` | `str` | 是 | `None` | Git 提交作者邮箱 |
-| `mode` | `str \| UploadMode` | 否 | `UploadMode.REPLACE`（`'replace'`） | 上传模式；字符串 `'replace'` 与枚举 `UploadMode.REPLACE` 均可，省略时完整替换目标分支文件树 |
+| `mode` | `str \| UploadMode` | 否 | `UploadMode.REPLACE`（`'replace'`） | 支持 `'replace'` 与 `'merge'` 及对应枚举；省略时完整替换文件树 |
 | `policy` | `GitattributesPolicy \| None` | 否 | `None`，实际按 `AUTO` | `.gitattributes` 生成策略，详见第 10 节 |
 | `gitattributes_content` | `bytes \| None` | `CUSTOM` 策略时必填 | `None` | 自定义 `.gitattributes` 的完整字节内容；仅 `CUSTOM` 策略使用 |
 | `committer` | `Committer \| None` | 否 | `None` | 高级提交器注入点；`None` 时使用默认 Dulwich 提交器 |
@@ -300,6 +301,9 @@ files = [
 - 文件清单不能为空，本地路径必须是存在的普通文件。
 - 仓库路径必须是合法的相对路径，不允许路径逃逸、重复路径或 `.git` 路径段。
 - `mode='replace'` 不表示删除仓库历史：已有分支仍以当前 HEAD 为父提交，但旧文件不会自动保留。
+- `mode='merge'` 通过 base tree 引用旧对象，不要求下载整个仓库。Gitea 递归 tree 被截断时
+  会显式失败；AUTO 属性策略保留旧 `.gitattributes` 行并追加缺失规则。自定义 Committer
+  必须通过 `supports_mode('merge')` 明确声明支持，否则在上传前报错。
 - 目标分支不存在或仓库为空时，创建无父根提交。
 - 默认分支也允许上传，使用前应确认分支保护和数据覆盖风险。
 - 自定义 `backend` 的生命周期由调用方管理。
@@ -548,7 +552,7 @@ outcome = inmind_hub.upload(request)
 | `message` | `str` | 必填 | Git 提交信息 |
 | `author_name` | `str` | 必填 | Git 提交作者名称 |
 | `author_email` | `str` | 必填 | Git 提交作者邮箱 |
-| `mode` | `str \| UploadMode` | `UploadMode.REPLACE` | 上传模式；也接受字符串 `'replace'`，当前仅支持替换模式 |
+| `mode` | `str \| UploadMode` | `UploadMode.REPLACE` | 支持 `'replace'` 与 `'merge'` 及对应枚举 |
 | `policy` | `GitattributesPolicy` | `GitattributesPolicy.AUTO` | `.gitattributes` 生成策略 |
 | `gitattributes_content` | `bytes \| None` | `None` | 自定义 `.gitattributes` 内容 |
 | `committer` | `Committer \| None` | `None` | 自定义提交器 |
@@ -643,7 +647,7 @@ outcome = client.upload(request)
 | `directory(directory)` | `str \| Path` | 与文件映射二选一 | 设置待递归收集的本地目录 |
 | `message(message)` | `str` | 必填 | 设置 Git 提交信息 |
 | `author(author_name, author_email)` | 两个 `str` | 必填 | 一次设置提交作者名称和邮箱 |
-| `mode(mode)` | `str \| UploadMode` | `UploadMode.REPLACE` | 设置上传模式，接受 `'replace'` 或枚举 |
+| `mode(mode)` | `str \| UploadMode` | `UploadMode.REPLACE` | 设置上传模式，接受 `'replace'`、`'merge'` 或对应枚举 |
 | `policy(policy)` | `GitattributesPolicy` | `AUTO` | 设置 `.gitattributes` 策略 |
 | `gitattributes_content(content)` | `bytes` | `None` | 设置 `CUSTOM` 策略使用的完整内容 |
 | `committer(committer)` | `Committer` | `None` | 设置自定义提交器 |
@@ -883,6 +887,8 @@ await backend.aclose()
 | `lfs_auth_headers()` | 返回 LFS Batch 认证请求头 |
 | `git_transport(repo)` | 创建 Git smart HTTP 传输及仓库路径 |
 | `snapshot(repo, branch)` | 同步读取上传前的仓库和分支快照 |
+| `remote_tree(repo, commit)` | 仅内置 Dulwich merge 需要：读取 base tree；replace 不要求 |
+| `remote_file(repo, commit, path)` | 仅内置 Dulwich merge 需要：读取必要的远端文本；replace 不要求 |
 | `head_equals(repo, branch, sha)` | 核对分支 HEAD 是否等于指定提交 |
 | `commit_parent(repo, sha)` | 查询指定提交的父提交 |
 
@@ -894,6 +900,13 @@ await backend.aclose()
 `FileEntry` 的可选字段 `git_sha` 用于携带完整 Git blob SHA-1 或 SHA-256。内置 Gitea Provider
 会严格校验并规范化该字段；普通文件下载在替换正式文件前据此校验内容。自定义 Provider 无法
 提供时保留 `None` 即可，现有大小校验和 LFS OID 校验不变。
+
+### 13.4 merge 的 Committer 能力声明
+
+`CommitMode` 是 `Literal['replace', 'merge']`。内置 DulwichCommitter 通过 `supports_mode()` 声明支持
+两种模式。自定义 Committer 未实现该方法或返回非 `True` 时按仅支持 replace 处理；请求 merge 会在
+LFS 上传前失败，避免旧实现静默删除未选择的远端文件。自定义 merge 提交器不强制实现 Gitea 的
+`MergeRepoApi`，其所需后端能力由实现者自行定义。
 
 ## 14. 同步与异步选择
 

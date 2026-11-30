@@ -1,11 +1,12 @@
-"""异步公开门面：分支下载、替换上传和目录上传。"""
+"""异步公开门面：分支下载、替换/合并上传和目录上传。"""
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from pathlib import Path
+from typing import cast
 
-from .committer import Committer, GitattributesPolicy
+from .committer import CommitMode, Committer, GitattributesPolicy
 from .config import HubConfig
 from .directory import collect_directory_files
 from .downloader import DownloadedFile, Downloader
@@ -128,7 +129,7 @@ async def upload_async(
     progress: TransferHandle | None = None,
     backend: HubBackend | None = None,
 ) -> UploadOutcome:
-    """上传文件映射；mode='replace' 明确表示完整替换目标分支文件树。"""
+    """上传文件映射；replace 整树替换，merge 保留未冲突旧文件。"""
     request = coerce_upload_request(
         config,
         repo,
@@ -155,6 +156,7 @@ async def upload_async(
         policy=request.policy,
         gitattributes_content=request.gitattributes_content,
         committer=request.committer,
+        mode=cast(CommitMode, request.mode),
         progress=request.progress,
         backend=request.backend,
     )

@@ -57,17 +57,20 @@ def build_parser() -> argparse.ArgumentParser:
     download_parser.add_argument('--paths', nargs='+', help='只下载指定仓库相对路径')
     download_parser.set_defaults(handler=_download_command)
 
-    upload_parser = commands.add_parser('upload', parents=[common], help='完整替换目标分支文件树')
+    upload_parser = commands.add_parser('upload', parents=[common], help='上传并更新目标分支文件树')
     upload_parser.add_argument('repo', help='OWNER/REPO')
     upload_parser.add_argument('directory', type=Path, help='待上传目录')
     upload_parser.add_argument('--revision', required=True, help='目标分支')
+    upload_parser.add_argument(
+        '--mode', choices=['replace', 'merge'], default='replace', help='替换整树或合并保留旧文件'
+    )
     upload_parser.add_argument('--message', required=True, help='提交说明')
     upload_parser.add_argument('--author-name', default=os.environ.get('INMIND_HUB_AUTHOR_NAME'))
     upload_parser.add_argument('--author-email', default=os.environ.get('INMIND_HUB_AUTHOR_EMAIL'))
     upload_parser.add_argument('--include', action='append', help='包含的 GitIgnore 风格 pattern，可重复')
     upload_parser.add_argument('--exclude', action='append', help='排除的 GitIgnore 风格 pattern，可重复')
     upload_parser.add_argument('--dry-run', action='store_true', help='只列出文件，不访问网络或生成 .gitignore')
-    upload_parser.add_argument('--yes', action='store_true', help='确认完整替换；非交互环境必需')
+    upload_parser.add_argument('--yes', action='store_true', help='确认上传写入；非交互环境必需')
     upload_parser.set_defaults(handler=_upload_command)
     return parser
 
@@ -117,6 +120,7 @@ def _upload_command(args: argparse.Namespace) -> int:
             'branch': args.revision,
             'files': sorted(files),
             'files_total': len(files),
+            'mode': args.mode,
             'generates_gitignore': not (args.directory / '.gitignore').is_file(),
         }
         _emit(payload, json_enabled=args.json)
@@ -130,8 +134,9 @@ def _upload_command(args: argparse.Namespace) -> int:
         raise CliUsageError('上传需要 --author-name 和 --author-email（也可设置对应环境变量）')
     if not args.yes:
         if not sys.stdin.isatty():
-            raise CliUsageError('完整替换上传在非交互环境必须显式提供 --yes；可先使用 --dry-run')
-        print(f'即将完整替换 {args.repo}@{args.revision}，共 {len(files)} 个文件。', file=sys.stderr)
+            raise CliUsageError('上传写入在非交互环境必须显式提供 --yes；可先使用 --dry-run')
+        action = '完整替换' if args.mode == 'replace' else '合并更新'
+        print(f'即将{action} {args.repo}@{args.revision}，共 {len(files)} 个文件。', file=sys.stderr)
         print("输入 'yes' 继续：", end='', file=sys.stderr, flush=True)
         if sys.stdin.readline().strip().lower() != 'yes':
             print('已取消', file=sys.stderr)
@@ -145,6 +150,7 @@ def _upload_command(args: argparse.Namespace) -> int:
         message=args.message,
         author_name=args.author_name,
         author_email=args.author_email,
+        mode=args.mode,
     )
     _emit(asdict(outcome), json_enabled=args.json)
     if not args.json:

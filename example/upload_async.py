@@ -11,7 +11,7 @@ import inmind_hub
 
 
 async def main() -> None:
-    # 注意：上传清单会完整替换目标分支文件树，清单外的旧文件不会保留。
+    # 默认 replace 会替换目标文件树；需要保留未选旧文件时显式传 mode='merge'。
     outcome = await inmind_hub.upload_directory_async(
         hub_config(),
         repo=require_env('INMIND_HUB_REPO'),
