@@ -55,7 +55,7 @@ async def test_resume_after_interruption(httpserver, tmp_path):
     )
     second = ScriptedResponse(
         206,
-        {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}'},
+        {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}', 'ETag': '"v1"'},
         chunks=[PAYLOAD[CUT:]],
     )
     stub = ScriptedClient([first, second])
@@ -89,7 +89,7 @@ async def test_resume_reports_only_new_bytes(httpserver, tmp_path):
     )
     second = ScriptedResponse(
         206,
-        {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}'},
+        {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}', 'ETag': '"v1"'},
         chunks=[PAYLOAD[CUT:12], PAYLOAD[12:]],
     )
     stub = ScriptedClient([first, second])
@@ -138,7 +138,7 @@ async def test_lfs_resume_verifies_oid(httpserver, tmp_path):
     )
     second = ScriptedResponse(
         206,
-        {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}'},
+        {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}', 'ETag': '"v1"'},
         chunks=[PAYLOAD[CUT:]],
     )
     stub = ScriptedClient([first, second])
@@ -182,7 +182,7 @@ async def test_lfs_resume_seeds_digest_in_worker(httpserver, tmp_path, monkeypat
     )
     response = ScriptedResponse(
         206,
-        {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}'},
+        {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}', 'ETag': '"v1"'},
         chunks=[PAYLOAD[CUT:]],
     )
     stub = ScriptedClient([response])
@@ -229,7 +229,7 @@ async def test_raw_resume_rejects_changed_prefix(httpserver, tmp_path):
         [
             ScriptedResponse(
                 206,
-                {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}'},
+                {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}', 'ETag': '"v1"'},
                 chunks=[PAYLOAD[CUT:]],
             )
         ]
@@ -302,6 +302,46 @@ async def test_resume_invalid_content_range_treated_as_corrupt(httpserver, tmp_p
         assert (tmp_path / '0').read_bytes() == PAYLOAD
 
 
+@pytest.mark.parametrize('response_etag', ['"v2"', None])
+async def test_resume_rejects_changed_or_missing_etag(httpserver, tmp_path, response_etag):
+    """保存了强 ETag 时，206 改变或省略它都不能继续拼接。"""
+    _stage_partial(tmp_path, cut=CUT)
+    headers = {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}'}
+    if response_etag is not None:
+        headers['ETag'] = response_etag
+    stub = ScriptedClient([ScriptedResponse(206, headers, chunks=[PAYLOAD[CUT:]])])
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        with pytest.raises(GiteaDownloadSizeMismatch):
+            await _stream(downloader, tmp_path)
+    assert not (tmp_path / '0.part').exists()
+    assert not meta_path(tmp_path / '0.part').exists()
+
+
+async def test_weak_etag_is_not_used_for_if_range(httpserver, tmp_path):
+    partial = tmp_path / '0.part'
+    partial.write_bytes(PAYLOAD[:CUT])
+    write_resume_state(
+        partial,
+        ResumeState(key=resume_key_for_url(URL), size=len(PAYLOAD), etag='W/"v1"', lfs=False),
+    )
+    response = ScriptedResponse(
+        206,
+        {
+            'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}',
+            'ETag': 'W/"v1"',
+        },
+        chunks=[PAYLOAD[CUT:]],
+    )
+    stub = ScriptedClient([response])
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        await _stream(downloader, tmp_path)
+
+    assert 'If-Range' not in stub.requests[0][1]
+    assert (tmp_path / '0').read_bytes() == PAYLOAD
+
+
 @pytest.mark.parametrize(
     'headers',
     [
@@ -331,6 +371,7 @@ async def test_resume_rejects_content_length_other_than_remaining_bytes(httpserv
         {
             'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}',
             'Content-Length': str(len(PAYLOAD)),
+            'ETag': '"v1"',
         },
         chunks=[PAYLOAD[CUT:]],
     )
@@ -363,7 +404,7 @@ async def test_pointer_redownload_keeps_lfs_fragment(httpserver, tmp_path):
     pointer = ScriptedResponse(200, chunks=[b'version https://git-lfs.github.com/spec/v1\n'])
     rest = ScriptedResponse(
         206,
-        {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}'},
+        {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}', 'ETag': '"v1"'},
         chunks=[PAYLOAD[CUT:]],
     )
     stub = ScriptedClient([pointer, rest])
@@ -475,7 +516,7 @@ async def test_lfs_resume_across_presigned_url_rotation(httpserver, tmp_path):
     )
     rest = ScriptedResponse(
         206,
-        {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}'},
+        {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}', 'ETag': '"v1"'},
         chunks=[PAYLOAD[CUT:]],
     )
     stub = ScriptedClient([rest])

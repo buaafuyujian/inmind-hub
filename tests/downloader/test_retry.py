@@ -101,7 +101,7 @@ async def test_disconnect_retry_resumes_from_breakpoint(httpserver, tmp_path):
     )
     second = ScriptedResponse(
         206,
-        {'Content-Range': f'bytes {CUT}-{PAYLOAD_SIZE - 1}/{PAYLOAD_SIZE}'},
+        {'Content-Range': f'bytes {CUT}-{PAYLOAD_SIZE - 1}/{PAYLOAD_SIZE}', 'ETag': '"v1"'},
         chunks=[PAYLOAD[CUT:]],
     )
     stub = ScriptedClient([first, second])

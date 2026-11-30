@@ -201,7 +201,8 @@ async def _stream_once(
     request_headers = dict(headers)
     if state is not None:
         request_headers['Range'] = f'bytes={downloaded}-'
-        if state.etag:
+        if state.etag and not state.etag.startswith('W/'):
+            # If-Range 只接受强校验器；弱 ETag 不能证明两个响应属于同一内容版本。
             request_headers['If-Range'] = state.etag
 
     for hop in range(max_redirect_hops + 1):
@@ -223,6 +224,7 @@ async def _stream_once(
                     return
                 if state is not None and response.status_code == 206:
                     _check_content_range(response, downloaded, size, path)
+                    _check_response_etag(response, state.etag, path)
                     mode = 'ab'
                 else:
                     # 200：If-Range 失效（内容已变）或服务端忽略 Range，
@@ -337,6 +339,18 @@ def _check_content_range(response: httpx.Response, expected_start: int, size: in
     # 空文件本来就不应返回 206；start > end 同样在这里被明确拒绝。
     if start != expected_start or end != size - 1 or total != size or start > end:
         raise GiteaDownloadSizeMismatch('续传响应范围与本地碎片不一致', path=path)
+
+
+def _check_response_etag(response: httpx.Response, previous: str | None, path: str) -> None:
+    """强 ETag 存在时，206 必须明确返回同一个内容版本。
+
+    缺失响应 ETag 也视为不一致：此时无法证明服务端没有把其他版本的区间
+    拼到旧碎片后面。弱 ETag 不参与 If-Range，因此这里没有可比较的强校验器。
+    """
+    if previous is None or previous.startswith('W/'):
+        return
+    if response.headers.get('ETag') != previous:
+        raise GiteaDownloadSizeMismatch('续传响应内容版本与本地碎片不一致', path=path)
 
 
 def _check_response_headers(response: httpx.Response, expected_bytes: int, path: str) -> None:
