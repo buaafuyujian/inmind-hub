@@ -69,20 +69,32 @@ from .rules import MAX_REDIRECT_HOPS, REDIRECT_STATUSES, http_url, origin
 _CONTENT_RANGE_RE = re.compile(r'bytes (\d+)-(\d+)/(\d+)')
 
 
-def _git_blob_matches(path: Path, size: int, expected: str) -> bool:
-    """按 Git blob 格式校验完整内容；续传碎片也在替换正式文件前经过这里。"""
-    digest = hashlib.sha1() if len(expected) == 40 else hashlib.sha256()
+def _new_content_digest(size: int, oid: str | None, git_sha: str | None) -> hashlib._Hash | None:
+    """创建随接收字节更新的哈希器；raw 与 LFS 在一次传输中只使用一种。"""
+    if oid is not None:
+        return hashlib.sha256()
+    if git_sha is None:
+        return None
+    # Git blob 哈希包含类型和原始大小，必须在第一个内容 chunk 前写入头部。
+    digest = hashlib.sha1() if len(git_sha) == 40 else hashlib.sha256()
     digest.update(f'blob {size}\0'.encode('ascii'))
-    with path.open('rb') as stream:
-        while chunk := stream.read(1024 * 1024):
-            digest.update(chunk)
-    return digest.hexdigest() == expected
+    return digest
 
 
-async def _verify_git_blob(partial: Path, size: int, git_sha: str | None, path: str) -> None:
-    """Provider 未给哈希时保持原有契约；给定哈希时绝不信任仅凭大小完整的碎片。"""
-    if git_sha is not None and not await asyncio.to_thread(_git_blob_matches, partial, size, git_sha):
+def _verify_content_digest(
+    digest: hashlib._Hash | None,
+    oid: str | None,
+    git_sha: str | None,
+    path: str,
+) -> None:
+    """直接比较流式累计结果，避免完成后再次读取整个临时文件。"""
+    if digest is None:
+        return
+    actual = digest.hexdigest()
+    if git_sha is not None and actual != git_sha:
         raise GiteaDownloadHashMismatch(path=path)
+    if oid is not None and actual != oid:
+        raise GiteaLfsHashMismatch('Git LFS 文件 SHA-256 校验失败', path=path)
 
 
 async def stream_file_to_disk(
@@ -194,9 +206,9 @@ async def _stream_once(
     original_url = url
     resume_key = resume_key_for_url(original_url)
     state, downloaded = _prepare_resume(partial, resume_key, size, lfs, oid)
-    digest = hashlib.sha256() if oid else None
+    digest = _new_content_digest(size, oid, git_sha)
     if digest is not None and downloaded:
-        # 续传：把已有字节补喂给校验器，收尾时整体比对 oid
+        # 续传：把已有字节补喂给校验器，收尾时整体比对 Git blob SHA 或 LFS OID
         await asyncio.to_thread(_seed_digest, partial, digest, chunk_size)
     request_headers = dict(headers)
     if state is not None:
@@ -218,7 +230,7 @@ async def _stream_once(
                     continue
                 if state is not None and response.status_code == 416:
                     # Range 不可满足：本地碎片应已完整，只做校验 + 原子替换
-                    await _finalize_completed_partial(
+                    _finalize_completed_partial(
                         partial, destination, downloaded, size, digest, oid, path, git_sha=git_sha
                     )
                     return
@@ -232,8 +244,8 @@ async def _stream_once(
                     state = None
                     downloaded = 0
                     if digest is not None:
-                        # 全量重写必须同时丢弃旧碎片已预填的哈希状态。
-                        digest = hashlib.sha256()
+                        # 全量重写必须同时丢弃旧碎片已预填的 Git blob/LFS 哈希状态。
+                        digest = _new_content_digest(size, oid, git_sha)
                     request_headers = dict(headers)
                     _check_status(response, path, lfs)
                     # 尽早落 sidecar：即使随后立刻中断，下次也能从断点续传
@@ -266,9 +278,7 @@ async def _stream_once(
                             digest.update(chunk)
                 if downloaded != size:
                     raise GiteaDownloadSizeMismatch('下载文件大小不匹配', path=path)
-                await _verify_git_blob(partial, size, git_sha, path)
-                if digest is not None and digest.hexdigest() != oid:
-                    raise GiteaLfsHashMismatch('Git LFS 文件 SHA-256 校验失败', path=path)
+                _verify_content_digest(digest, oid, git_sha, path)
                 # 文件句柄先关闭再替换（兼容 Windows，删除占用文件时才可成功替换）
                 partial.replace(destination)
                 clear_resume_state(partial)
@@ -315,7 +325,7 @@ def _prepare_resume(
 
 
 def _seed_digest(partial: Path, digest: hashlib._Hash, chunk_size: int) -> None:
-    """续传时把已有碎片字节补喂给 SHA-256 校验器。"""
+    """续传时把已有碎片字节补喂给 Git blob 或 LFS 哈希器。"""
     with open(partial, 'rb') as existing:
         while True:
             chunk = existing.read(chunk_size)
@@ -373,7 +383,7 @@ def _check_response_headers(response: httpx.Response, expected_bytes: int, path:
         raise GiteaDownloadSizeMismatch('下载响应长度或编码与预期不一致', path=path)
 
 
-async def _finalize_completed_partial(
+def _finalize_completed_partial(
     partial: Path,
     destination: Path,
     downloaded: int,
@@ -387,9 +397,7 @@ async def _finalize_completed_partial(
     """416：本地碎片已完整，只做校验和原子替换，零字节下载。"""
     if downloaded != size:
         raise GiteaDownloadSizeMismatch('续传碎片大小与期望不符', path=path)
-    await _verify_git_blob(partial, size, git_sha, path)
-    if digest is not None and digest.hexdigest() != oid:
-        raise GiteaLfsHashMismatch('Git LFS 文件 SHA-256 校验失败', path=path)
+    _verify_content_digest(digest, oid, git_sha, path)
     partial.replace(destination)
     clear_resume_state(partial)
 

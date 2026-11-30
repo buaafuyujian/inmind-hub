@@ -171,6 +171,25 @@ async def test_lfs_resume_resets_digest_when_range_is_ignored(httpserver, tmp_pa
     assert not meta_path(partial).exists()
 
 
+async def test_raw_resume_resets_git_blob_digest_when_range_is_ignored(httpserver, tmp_path):
+    """raw 收到 200 全量响应时，也要丢弃旧碎片的 Git blob 哈希状态。"""
+    expected = git_blob_sha(PAYLOAD)
+    partial = tmp_path / '0.part'
+    partial.write_bytes(PAYLOAD[:CUT])
+    write_resume_state(
+        partial,
+        ResumeState(key=resume_key_for_url(URL), size=len(PAYLOAD), etag='"old"', lfs=False),
+    )
+    stub = ScriptedClient([ScriptedResponse(200, {'ETag': '"new"'}, chunks=[PAYLOAD])])
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        await _stream(downloader, tmp_path, git_sha=expected)
+
+    assert (tmp_path / '0').read_bytes() == PAYLOAD
+    assert not partial.exists()
+    assert not meta_path(partial).exists()
+
+
 async def test_lfs_resume_seeds_digest_in_worker(httpserver, tmp_path, monkeypatch):
     """续传哈希预填整体经工作线程执行，Range 请求和回调结果保持不变。"""
     oid = hashlib.sha256(PAYLOAD).hexdigest()
