@@ -55,6 +55,7 @@ from ..errors import (
     GiteaPermissionDenied,
 )
 from ..retry import RetryPolicy, parse_retry_after, with_retry
+from .hashes import new_git_blob_digest
 from .resume import (
     ResumeState,
     clear_resume_state,
@@ -75,10 +76,8 @@ def _new_content_digest(size: int, oid: str | None, git_sha: str | None) -> hash
         return hashlib.sha256()
     if git_sha is None:
         return None
-    # Git blob 哈希包含类型和原始大小，必须在第一个内容 chunk 前写入头部。
-    digest = hashlib.sha1() if len(git_sha) == 40 else hashlib.sha256()
-    digest.update(f'blob {size}\0'.encode('ascii'))
-    return digest
+    # Git blob 头部必须先于第一个内容 chunk 写入，具体规则与缓存校验共享。
+    return new_git_blob_digest(size, git_sha)
 
 
 def _verify_content_digest(

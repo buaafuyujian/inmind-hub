@@ -345,7 +345,9 @@ class Downloader:
         size = entry.size if type(entry.size) is int else _raise_not_file(path)
         destination = destination_for(self.directory, path)
         cached = self._manifest.get(path)
-        if cached is not None and await asyncio.to_thread(manifest_entry_matches, cached, destination):
+        if cached is not None and await asyncio.to_thread(
+            manifest_entry_matches, cached, destination, expected_git_sha=entry.git_sha
+        ):
             self.progress.file_start(self._repo, path, cached['size'])
             self.progress.file_skip(self._repo, path)
             self._hashes[path] = cached['sha256']

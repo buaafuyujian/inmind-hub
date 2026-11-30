@@ -72,6 +72,33 @@ async def test_locally_modified_file_is_downloaded_again(httpserver, tmp_path):
     assert len(requests) == 2
 
 
+async def test_tampered_file_and_manifest_do_not_skip_download(httpserver, tmp_path):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return Response(response=DATA)
+
+    httpserver.expect_request(RAW_RE).respond_with_handler(handler)
+    expected = git_blob_sha(DATA)
+    async with make_downloader(httpserver, tmp_path) as downloader:
+        result = (await downloader.download([entry('a.json', len(DATA), git_sha=expected)]))[0]
+
+    # 同时修改文件和 manifest 的 SHA-256；旧校验只看这两者时会错误跳过。
+    tampered = b'X' * len(DATA)
+    result.local.write_bytes(tampered)
+    path = manifest_path(tmp_path)
+    payload = json.loads(path.read_text(encoding='utf-8'))
+    payload['files']['a.json']['sha256'] = hashlib.sha256(tampered).hexdigest()
+    path.write_text(json.dumps(payload), encoding='utf-8')
+
+    async with make_downloader(httpserver, tmp_path) as downloader:
+        restored = (await downloader.download([entry('a.json', len(DATA), git_sha=expected)]))[0]
+
+    assert restored.local.read_bytes() == DATA
+    assert len(requests) == 2
+
+
 async def test_corrupt_manifest_falls_back_to_download(httpserver, tmp_path):
     httpserver.expect_request(RAW_RE).respond_with_data(DATA)
     manifest_path(tmp_path).parent.mkdir(parents=True)

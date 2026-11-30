@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TypedDict
 
 from ..paths import valid_commit, valid_relative_path
+from .hashes import new_git_blob_digest
 
 MANIFEST_RELATIVE_PATH = Path('.inmind_hub/manifest.json')
 # 2：普通文件开始支持 Git blob 校验，旧清单不能证明 raw 内容已验证。
@@ -56,13 +57,26 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def manifest_entry_matches(entry: ManifestEntry, destination: Path) -> bool:
-    """大小与内容哈希都匹配才允许跳过，防止复用被本地修改的文件。"""
+def manifest_entry_matches(
+    entry: ManifestEntry,
+    destination: Path,
+    *,
+    expected_git_sha: str | None = None,
+) -> bool:
+    """一次读盘同时核对 manifest 与 Provider 的内容身份，全部匹配才允许跳过。"""
     try:
-        return (
-            destination.is_file()
-            and destination.stat().st_size == entry['size']
-            and file_sha256(destination) == entry['sha256']
+        if not destination.is_file() or destination.stat().st_size != entry['size']:
+            return False
+        digest = hashlib.sha256()
+        git_digest = new_git_blob_digest(entry['size'], expected_git_sha) if expected_git_sha else None
+        with destination.open('rb') as stream:
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+                if git_digest is not None:
+                    git_digest.update(chunk)
+        # 即使文件和 manifest 被同时改写，也不能伪造 Provider 给出的 Git 身份。
+        return digest.hexdigest() == entry['sha256'] and (
+            git_digest is None or git_digest.hexdigest() == expected_git_sha
         )
     except OSError:
         return False
