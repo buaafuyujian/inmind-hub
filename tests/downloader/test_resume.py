@@ -150,6 +150,27 @@ async def test_lfs_resume_verifies_oid(httpserver, tmp_path):
         assert (tmp_path / '0').read_bytes() == PAYLOAD
 
 
+async def test_lfs_resume_resets_digest_when_range_is_ignored(httpserver, tmp_path):
+    """LFS 续传收到 200 全量响应时，旧碎片不得混入本次 SHA-256。"""
+    oid = hashlib.sha256(PAYLOAD).hexdigest()
+    partial = tmp_path / '0.part'
+    partial.write_bytes(PAYLOAD[:CUT])
+    write_resume_state(
+        partial,
+        ResumeState(key=resume_key_for_url(URL), size=len(PAYLOAD), etag='"old"', lfs=True, oid=oid),
+    )
+    stub = ScriptedClient([ScriptedResponse(200, {'ETag': '"new"'}, chunks=[PAYLOAD])])
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        await _stream(downloader, tmp_path, oid=oid, lfs=True)
+
+    assert (tmp_path / '0').read_bytes() == PAYLOAD
+    assert stub.requests[0][1]['Range'] == f'bytes={CUT}-'
+    assert stub.requests[0][1]['If-Range'] == '"old"'
+    assert not partial.exists()
+    assert not meta_path(partial).exists()
+
+
 async def test_lfs_resume_seeds_digest_in_worker(httpserver, tmp_path, monkeypatch):
     """续传哈希预填整体经工作线程执行，Range 请求和回调结果保持不变。"""
     oid = hashlib.sha256(PAYLOAD).hexdigest()

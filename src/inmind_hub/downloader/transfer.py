@@ -228,6 +228,9 @@ async def _stream_once(
                     # 截断全量重写；校验状态与非续传路径完全对齐
                     state = None
                     downloaded = 0
+                    if digest is not None:
+                        # 全量重写必须同时丢弃旧碎片已预填的哈希状态。
+                        digest = hashlib.sha256()
                     request_headers = dict(headers)
                     _check_status(response, path, lfs)
                     # 尽早落 sidecar：即使随后立刻中断，下次也能从断点续传
