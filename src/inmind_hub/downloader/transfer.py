@@ -38,9 +38,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import re
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
+from typing import IO
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -57,6 +60,7 @@ from ..errors import (
 from ..retry import RetryPolicy, parse_retry_after, with_retry
 from .hashes import new_git_blob_digest
 from .resume import (
+    EMPTY_PREFIX_SHA256,
     ResumeState,
     clear_resume_state,
     read_resume_state,
@@ -68,6 +72,7 @@ from .rules import MAX_REDIRECT_HOPS, REDIRECT_STATUSES, http_url, origin
 # 续传请求固定为 bytes=<start>-，因此 206 必须明确给出起止位置和总大小。
 # 三个数字都捕获下来逐项检查；fullmatch 负责拒绝尾随文本等非法格式。
 _CONTENT_RANGE_RE = re.compile(r'bytes (\d+)-(\d+)/(\d+)')
+_CHECKPOINT_BYTES = 8 * 1024 * 1024
 
 
 def _new_content_digest(size: int, oid: str | None, git_sha: str | None) -> hashlib._Hash | None:
@@ -206,9 +211,29 @@ async def _stream_once(
     resume_key = resume_key_for_url(original_url)
     state, downloaded = _prepare_resume(partial, resume_key, size, lfs, oid)
     digest = _new_content_digest(size, oid, git_sha)
-    if digest is not None and downloaded:
-        # 续传：把已有字节补喂给校验器，收尾时整体比对 Git blob SHA 或 LFS OID
-        await asyncio.to_thread(_seed_digest, partial, digest, chunk_size)
+    prefix_digest = hashlib.sha256()
+    if state is not None:
+        try:
+            # 同一次顺序读盘校验已确认前缀，并补算可选 Git blob/LFS 哈希。
+            await asyncio.to_thread(
+                _seed_digest,
+                partial,
+                digest,
+                chunk_size,
+                downloaded=downloaded,
+                prefix_digest=prefix_digest,
+                expected_prefix=state.prefix_sha256,
+            )
+        except ValueError:
+            # 前缀与检查点不符时不得续传；清理后按全量响应重建现场。
+            partial.unlink(missing_ok=True)
+            clear_resume_state(partial)
+            state = None
+            downloaded = 0
+            digest = _new_content_digest(size, oid, git_sha)
+            prefix_digest = hashlib.sha256()
+    since_checkpoint = 0
+    full_restart_attempted = False
     request_headers = dict(headers)
     if state is not None:
         request_headers['Range'] = f'bytes={downloaded}-'
@@ -231,11 +256,41 @@ async def _stream_once(
                         )
                         continue
                     if state is not None and response.status_code == 416:
-                        # Range 不可满足：本地碎片应已完整，只做校验 + 原子替换
+                        if downloaded == size:
+                            # 只有本地碎片已完整时才允许零字节校验收尾。
+                            _finalize_completed_partial(
+                                partial, destination, downloaded, size, digest, oid, path, git_sha=git_sha
+                            )
+                            return
+                        if lfs and not full_restart_attempted:
+                            # 某些网关会对合法 Range 返回 416，且其声明总大小不可信。
+                            # 不完整碎片不据此收尾，与 HTML 拒绝共用一次全量回退。
+                            full_restart_attempted = True
+                            request_headers = {
+                                key: value
+                                for key, value in request_headers.items()
+                                if key.lower() not in {'range', 'if-range'}
+                            }
+                            break
                         _finalize_completed_partial(
                             partial, destination, downloaded, size, digest, oid, path, git_sha=git_sha
                         )
-                        return
+                    if (
+                        lfs
+                        and state is not None
+                        and response.status_code == 200
+                        and _is_html_response(response)
+                        and not full_restart_attempted
+                    ):
+                        # 部分存储网关用 HTML 错误页拒绝 Range。仅在本次续传中回退一次，
+                        # 下一请求显式去掉 Range/If-Range；仍是 HTML 则由正常校验拒绝。
+                        full_restart_attempted = True
+                        request_headers = {
+                            key: value
+                            for key, value in request_headers.items()
+                            if key.lower() not in {'range', 'if-range'}
+                        }
+                        break
                     range_end = size
                     if state is not None and response.status_code == 206:
                         # 服务端可以缩短本次区间；end+1 是下一轮请求的排他边界。
@@ -250,37 +305,56 @@ async def _stream_once(
                         if digest is not None:
                             # 全量重写必须同时丢弃旧碎片已预填的 Git blob/LFS 哈希状态。
                             digest = _new_content_digest(size, oid, git_sha)
+                        prefix_digest = hashlib.sha256()
+                        since_checkpoint = 0
                         request_headers = dict(headers)
                         _check_status(response, path, lfs)
-                        # 尽早落 sidecar：即使随后立刻中断，下次也能从断点续传
-                        write_resume_state(
-                            partial,
-                            ResumeState(
-                                key=resume_key,
-                                size=size,
-                                etag=response.headers.get('ETag'),
-                                last_modified=response.headers.get('Last-Modified'),
-                                lfs=lfs,
-                                oid=oid,
-                            ),
+                        # 尽早落空检查点：即使随后立刻中断，下次也能安全恢复。
+                        state = ResumeState(
+                            key=resume_key,
+                            size=size,
+                            etag=response.headers.get('ETag'),
+                            last_modified=response.headers.get('Last-Modified'),
+                            lfs=lfs,
+                            oid=oid,
+                            downloaded_bytes=0,
+                            prefix_sha256=EMPTY_PREFIX_SHA256,
                         )
+                        write_resume_state(partial, state)
                         mode = 'wb'
                     # 响应元数据全部可信后才开始写碎片，避免无效长度或编码污染续传现场。
                     _check_response_headers(response, range_end - downloaded, path)
                     # open/close 仍由上下文管理器负责，避免工作线程 open 的取消窗口。
                     with open(partial, mode) as output:
-                        async for chunk in response.aiter_bytes(chunk_size):
-                            if not chunk:
-                                continue
-                            downloaded += len(chunk)
-                            # 正文不得超过当前声明区间；多出的字节不属于本区间，不能留给下一轮。
-                            if downloaded > range_end:
-                                raise GiteaDownloadSizeMismatch('下载文件大小不匹配', path=path)
-                            await asyncio.to_thread(output.write, chunk)
-                            if on_bytes is not None:
-                                on_bytes(len(chunk))
-                            if digest is not None:
-                                digest.update(chunk)
+                        try:
+                            async for chunk in response.aiter_bytes(chunk_size):
+                                if not chunk:
+                                    continue
+                                downloaded += len(chunk)
+                                # 正文不得超过当前声明区间；多出的字节不属于本区间，不能留给下一轮。
+                                if downloaded > range_end:
+                                    raise GiteaDownloadSizeMismatch('下载文件大小不匹配', path=path)
+                                await asyncio.to_thread(output.write, chunk)
+                                if on_bytes is not None:
+                                    on_bytes(len(chunk))
+                                if digest is not None:
+                                    digest.update(chunk)
+                                prefix_digest.update(chunk)
+                                since_checkpoint += len(chunk)
+                                if since_checkpoint >= _CHECKPOINT_BYTES:
+                                    assert state is not None
+                                    state = await asyncio.to_thread(
+                                        _save_checkpoint, partial, output, state, downloaded, prefix_digest
+                                    )
+                                    since_checkpoint = 0
+                        except httpx.HTTPError:
+                            # 可处理的网络异常只需收尾一次；强制终止则回退到最近周期检查点。
+                            if since_checkpoint:
+                                assert state is not None
+                                state = await asyncio.to_thread(
+                                    _save_checkpoint, partial, output, state, downloaded, prefix_digest
+                                )
+                            raise
                     if downloaded != range_end:
                         raise GiteaDownloadSizeMismatch('下载文件大小不匹配', path=path)
                     if downloaded == size:
@@ -294,6 +368,13 @@ async def _stream_once(
                     request_headers['Range'] = f'bytes={downloaded}-'
                     break
             except (GiteaDownloadSizeMismatch, GiteaDownloadHashMismatch, GiteaLfsHashMismatch):
+                if lfs and state is not None and response.status_code == 206 and not full_restart_attempted:
+                    # 不可信 206 在写盘前/收尾时均可放弃；不携带续传头全量核对一次。
+                    full_restart_attempted = True
+                    request_headers = {
+                        key: value for key, value in request_headers.items() if key.lower() not in {'range', 'if-range'}
+                    }
+                    break
                 # 内容损坏（大小/哈希/续传范围不符）：碎片不可信，删除后下次全量重下
                 partial.unlink(missing_ok=True)
                 clear_resume_state(partial)
@@ -322,27 +403,64 @@ def _prepare_resume(
     raw 按 (key, size) 匹配；正确性由收尾 SHA-256==oid 兜底。
     """
     state = read_resume_state(partial)
-    have = partial.stat().st_size if state is not None else 0
+    actual_size = partial.stat().st_size if state is not None else 0
+    downloaded = state.downloaded_bytes if state is not None else None
     garbage = (
         state is None  # 无 sidecar 的孤儿碎片
         or not state.compatible_with(key, size, lfs, oid)
-        or have > size  # 碎片比期望还大，只可能是残留
+        or downloaded is None  # 旧格式没有可证明的检查点
+        or state.prefix_sha256 is None
+        or not 0 <= downloaded <= size
+        or actual_size < downloaded
     )
     if garbage:
         partial.unlink(missing_ok=True)
         clear_resume_state(partial)
         return None, 0
-    return state, have
+    # 实际文件可能包含上次崩溃后多写的尾部，调用方校验前缀后再截断。
+    assert downloaded is not None
+    return state, downloaded
 
 
-def _seed_digest(partial: Path, digest: hashlib._Hash, chunk_size: int) -> None:
-    """续传时把已有碎片字节补喂给 Git blob 或 LFS 哈希器。"""
+def _seed_digest(
+    partial: Path,
+    digest: hashlib._Hash | None,
+    chunk_size: int,
+    *,
+    downloaded: int,
+    prefix_digest: hashlib._Hash,
+    expected_prefix: str | None,
+) -> None:
+    """一次读盘补算内容哈希、验证检查点前缀，并截断未确认尾部。"""
+    remaining = downloaded
     with open(partial, 'rb') as existing:
-        while True:
-            chunk = existing.read(chunk_size)
+        while remaining:
+            chunk = existing.read(min(chunk_size, remaining))
             if not chunk:
-                return
-            digest.update(chunk)
+                raise ValueError('检查点超过实际碎片内容')
+            if digest is not None:
+                digest.update(chunk)
+            prefix_digest.update(chunk)
+            remaining -= len(chunk)
+    if expected_prefix is None or prefix_digest.hexdigest() != expected_prefix:
+        raise ValueError('碎片前缀与检查点不匹配')
+    with open(partial, 'r+b') as existing:
+        existing.truncate(downloaded)
+
+
+def _save_checkpoint(
+    partial: Path,
+    output: IO[bytes],
+    state: ResumeState,
+    downloaded: int,
+    prefix_digest: hashlib._Hash,
+) -> ResumeState:
+    """先同步碎片，再原子发布对应检查点，保留上一份状态直到替换成功。"""
+    output.flush()
+    os.fsync(output.fileno())
+    checkpoint = replace(state, downloaded_bytes=downloaded, prefix_sha256=prefix_digest.hexdigest())
+    write_resume_state(partial, checkpoint)
+    return checkpoint
 
 
 def _check_content_range(response: httpx.Response, expected_start: int, size: int, path: str) -> int:
@@ -382,6 +500,11 @@ def _check_response_etag(response: httpx.Response, previous: str | None, path: s
         raise GiteaDownloadSizeMismatch('续传响应内容版本与本地碎片不一致', path=path)
 
 
+def _is_html_response(response: httpx.Response) -> bool:
+    media_type = response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
+    return 'text/html' in media_type
+
+
 def _check_response_headers(response: httpx.Response, expected_bytes: int, path: str) -> None:
     """校验最终数据响应是否仍表示未经转换的剩余文件字节。
 
@@ -389,6 +512,8 @@ def _check_response_headers(response: httpx.Response, expected_bytes: int, path:
     待接收字节数。httpx 会解码压缩内容，而非 identity 编码会让 Range 偏移、
     Git blob 哈希和 LFS OID 的字节语义失去依据，因此在写盘前直接拒绝。
     """
+    if _is_html_response(response):
+        raise GiteaDownloadSizeMismatch('下载响应是 HTML 而不是文件内容', path=path)
     encoding = response.headers.get('Content-Encoding')
     if encoding is not None and encoding.strip().lower() != 'identity':
         raise GiteaDownloadSizeMismatch('下载响应长度或编码与预期不一致', path=path)

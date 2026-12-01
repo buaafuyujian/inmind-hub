@@ -14,6 +14,8 @@
   旧 sidecar 无 oid 字段时读出 None，LFS 匹配失败自动走全量重下（安全回退）；
 - etag / last_modified 来自服务端响应头；If-Range 优先使用强 ETag，
   没有强 ETag 时回退 Last-Modified，两者都缺失时仅靠 size 做弱校验；
+- 新 sidecar 还记录 downloaded_bytes / prefix_sha256；恢复时校验前缀并截断
+  未确认尾部，旧格式没有这两个字段时安全回退为全量下载；
 - sidecar 与 .part 同生共死：成功收尾一起删除，损坏清理一起删除，
   只有"普通失败续传"状态下两者都保留。
 """
@@ -22,8 +24,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
+
+EMPTY_PREFIX_SHA256 = hashlib.sha256(b'').hexdigest()
+_SHA256_RE = re.compile(r'[0-9a-f]{64}')
 
 
 @dataclass(frozen=True)
@@ -38,6 +44,9 @@ class ResumeState:
     oid: str | None = None
     # 追加在末尾，保持既有位置参数调用兼容。
     last_modified: str | None = None
+    # 新检查点必须同时具有这两个字段；None 表示需要安全重下的旧格式。
+    downloaded_bytes: int | None = None
+    prefix_sha256: str | None = None
 
     def compatible_with(self, key: str, size: int, lfs: bool, oid: str | None = None) -> bool:
         """与当前任务是否同源同规格；不匹配即残留垃圾。
@@ -73,6 +82,8 @@ def read_resume_state(partial: Path) -> ResumeState | None:
         size = data['size']
         etag = data.get('etag')
         last_modified = data.get('last_modified')
+        downloaded_bytes = data.get('downloaded_bytes')
+        prefix_sha256 = data.get('prefix_sha256')
         lfs = data['lfs']
         # 旧 sidecar 无此字段：读出 None，LFS 匹配退回全量重下（安全回退）
         oid = data.get('oid')
@@ -85,9 +96,24 @@ def read_resume_state(partial: Path) -> ResumeState | None:
         return None
     if last_modified is not None and not isinstance(last_modified, str):
         return None
+    if downloaded_bytes is not None and type(downloaded_bytes) is not int:
+        return None
+    if prefix_sha256 is not None and (not isinstance(prefix_sha256, str) or not _SHA256_RE.fullmatch(prefix_sha256)):
+        return None
+    if (downloaded_bytes is None) != (prefix_sha256 is None):
+        return None
     if oid is not None and not isinstance(oid, str):
         return None
-    return ResumeState(key=key, size=size, etag=etag, last_modified=last_modified, lfs=lfs, oid=oid)
+    return ResumeState(
+        key=key,
+        size=size,
+        etag=etag,
+        last_modified=last_modified,
+        lfs=lfs,
+        oid=oid,
+        downloaded_bytes=downloaded_bytes,
+        prefix_sha256=prefix_sha256,
+    )
 
 
 def _meta_temporary_path(partial: Path) -> Path:
@@ -103,6 +129,8 @@ def write_resume_state(partial: Path, state: ResumeState) -> None:
         'size': state.size,
         'etag': state.etag,
         'last_modified': state.last_modified,
+        'downloaded_bytes': state.downloaded_bytes,
+        'prefix_sha256': state.prefix_sha256,
         'lfs': state.lfs,
         'oid': state.oid,
     }

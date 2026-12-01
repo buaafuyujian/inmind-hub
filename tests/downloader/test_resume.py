@@ -32,6 +32,19 @@ CUT = 7
 HEADERS = {'Authorization': f'token {TOKEN}'}
 
 
+def _checkpoint_state(*, key, size, etag, lfs, oid=None, last_modified=None, cut=CUT, content=PAYLOAD):
+    return ResumeState(
+        key=key,
+        size=size,
+        etag=etag,
+        last_modified=last_modified,
+        lfs=lfs,
+        oid=oid,
+        downloaded_bytes=cut,
+        prefix_sha256=hashlib.sha256(content[:cut]).hexdigest(),
+    )
+
+
 def _stage_partial(
     tmp_path,
     cut: int = CUT,
@@ -46,13 +59,14 @@ def _stage_partial(
     partial.write_bytes(PAYLOAD[:cut])
     write_resume_state(
         partial,
-        ResumeState(
+        _checkpoint_state(
             key=resume_key_for_url(URL),
             size=len(PAYLOAD),
             etag=etag,
             last_modified=last_modified,
             lfs=lfs,
             oid=oid,
+            cut=cut,
         ),
     )
 
@@ -180,7 +194,7 @@ async def test_lfs_resume_resets_digest_when_range_is_ignored(httpserver, tmp_pa
     partial.write_bytes(PAYLOAD[:CUT])
     write_resume_state(
         partial,
-        ResumeState(key=resume_key_for_url(URL), size=len(PAYLOAD), etag='"old"', lfs=True, oid=oid),
+        _checkpoint_state(key=resume_key_for_url(URL), size=len(PAYLOAD), etag='"old"', lfs=True, oid=oid),
     )
     stub = ScriptedClient([ScriptedResponse(200, {'ETag': '"new"'}, chunks=[PAYLOAD])])
     async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
@@ -201,7 +215,7 @@ async def test_raw_resume_resets_git_blob_digest_when_range_is_ignored(httpserve
     partial.write_bytes(PAYLOAD[:CUT])
     write_resume_state(
         partial,
-        ResumeState(key=resume_key_for_url(URL), size=len(PAYLOAD), etag='"old"', lfs=False),
+        _checkpoint_state(key=resume_key_for_url(URL), size=len(PAYLOAD), etag='"old"', lfs=False),
     )
     stub = ScriptedClient([ScriptedResponse(200, {'ETag': '"new"'}, chunks=[PAYLOAD])])
     async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
@@ -220,7 +234,7 @@ async def test_lfs_resume_seeds_digest_in_worker(httpserver, tmp_path, monkeypat
     partial.write_bytes(PAYLOAD[:CUT])
     write_resume_state(
         partial,
-        ResumeState(key=resume_key_for_url(URL), size=len(PAYLOAD), etag='"v1"', lfs=True, oid=oid),
+        _checkpoint_state(key=resume_key_for_url(URL), size=len(PAYLOAD), etag='"v1"', lfs=True, oid=oid),
     )
     response = ScriptedResponse(
         206,
@@ -245,7 +259,8 @@ async def test_lfs_resume_seeds_digest_in_worker(httpserver, tmp_path, monkeypat
     assert len(seed_calls) == 1
     assert seed_calls[0][0][0] == partial
     assert seed_calls[0][0][2] == 7
-    assert not seed_calls[0][1]
+    assert seed_calls[0][1]['downloaded'] == CUT
+    assert seed_calls[0][1]['expected_prefix'] == hashlib.sha256(PAYLOAD[:CUT]).hexdigest()
     assert (tmp_path / '0').read_bytes() == PAYLOAD
     assert seen == [len(PAYLOAD) - CUT]
     assert stub.requests[0][1]['Range'] == f'bytes={CUT}-'
@@ -264,31 +279,40 @@ async def test_range_not_satisfiable_finalizes(httpserver, tmp_path):
 
 
 async def test_raw_resume_rejects_changed_prefix(httpserver, tmp_path):
+    """前缀与检查点不符时不发 Range，安全回退到全量下载。"""
     _stage_partial(tmp_path)
     partial = tmp_path / '0.part'
     partial.write_bytes(b'X' * CUT)
-    stub = ScriptedClient(
-        [
-            ScriptedResponse(
-                206,
-                {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}', 'ETag': '"v1"'},
-                chunks=[PAYLOAD[CUT:]],
-            )
-        ]
-    )
+    stub = ScriptedClient([ScriptedResponse(200, {'ETag': '"v1"'}, chunks=[PAYLOAD])])
     async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
-        with pytest.raises(GiteaDownloadHashMismatch):
-            await _stream(downloader, tmp_path, git_sha=git_blob_sha(PAYLOAD))
+        await _stream(downloader, tmp_path, git_sha=git_blob_sha(PAYLOAD))
+
+    assert 'Range' not in stub.requests[0][1]
+    assert (tmp_path / '0').read_bytes() == PAYLOAD
     assert not partial.exists()
     assert not meta_path(partial).exists()
-    assert not (tmp_path / '0').exists()
 
 
 async def test_raw_completed_partial_hash_checked_before_416_promotion(httpserver, tmp_path):
     _stage_partial(tmp_path, cut=len(PAYLOAD))
     partial = tmp_path / '0.part'
-    partial.write_bytes(b'X' * len(PAYLOAD))
+    changed = b'X' * len(PAYLOAD)
+    partial.write_bytes(changed)
+    state = read_resume_state(partial)
+    assert state is not None
+    # 前缀检查点本身有效，最终仍必须服从 Provider 给出的 Git 内容身份。
+    write_resume_state(
+        partial,
+        _checkpoint_state(
+            key=state.key,
+            size=state.size,
+            etag=state.etag,
+            lfs=state.lfs,
+            cut=len(PAYLOAD),
+            content=changed,
+        ),
+    )
     stub = ScriptedClient([ScriptedResponse(416)])
     async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
         downloader._client = stub  # type: ignore[assignment]
@@ -364,7 +388,7 @@ async def test_weak_etag_is_not_used_for_if_range(httpserver, tmp_path):
     partial.write_bytes(PAYLOAD[:CUT])
     write_resume_state(
         partial,
-        ResumeState(key=resume_key_for_url(URL), size=len(PAYLOAD), etag='W/"v1"', lfs=False),
+        _checkpoint_state(key=resume_key_for_url(URL), size=len(PAYLOAD), etag='W/"v1"', lfs=False),
     )
     response = ScriptedResponse(
         206,
@@ -438,7 +462,7 @@ async def test_pointer_redownload_keeps_lfs_fragment(httpserver, tmp_path):
     oid = hashlib.sha256(PAYLOAD).hexdigest()
     write_resume_state(
         entity_partial,
-        ResumeState(key=resume_key_for_url(URL), size=len(PAYLOAD), etag='"v1"', lfs=True, oid=oid),
+        _checkpoint_state(key=resume_key_for_url(URL), size=len(PAYLOAD), etag='"v1"', lfs=True, oid=oid),
     )
     # 同时残留一份无 sidecar 的 pointer 垃圾碎片
     (tmp_path / '0.part').write_bytes(b'x' * 50)
@@ -553,7 +577,7 @@ async def test_lfs_resume_across_presigned_url_rotation(httpserver, tmp_path):
     entity_partial.write_bytes(PAYLOAD[:CUT])
     write_resume_state(
         entity_partial,
-        ResumeState(key=resume_key_for_url(old_url), size=len(PAYLOAD), etag='"v1"', lfs=True, oid=oid),
+        _checkpoint_state(key=resume_key_for_url(old_url), size=len(PAYLOAD), etag='"v1"', lfs=True, oid=oid),
     )
     rest = ScriptedResponse(
         206,
@@ -588,7 +612,7 @@ async def test_lfs_oid_mismatch_restarts_full(httpserver, tmp_path):
     partial.write_bytes(PAYLOAD[:CUT])
     write_resume_state(
         partial,
-        ResumeState(key=resume_key_for_url(URL), size=len(PAYLOAD), etag=None, lfs=True, oid=other_oid),
+        _checkpoint_state(key=resume_key_for_url(URL), size=len(PAYLOAD), etag=None, lfs=True, oid=other_oid),
     )
     stub = ScriptedClient([ScriptedResponse(200, {'ETag': '"v1"'}, chunks=[PAYLOAD])])
     async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
@@ -891,3 +915,77 @@ def test_resume_state_rejects_non_string_last_modified(tmp_path):
     )
 
     assert read_resume_state(partial) is None
+
+
+async def test_lfs_html_range_response_retries_full_once(httpserver, tmp_path):
+    oid = hashlib.sha256(PAYLOAD).hexdigest()
+    _stage_partial(tmp_path, lfs=True, oid=oid)
+    stub = ScriptedClient(
+        [
+            ScriptedResponse(200, {'Content-Type': 'text/html; charset=UTF-8'}, chunks=[b'<html>error</html>']),
+            ScriptedResponse(200, {'Content-Type': 'application/octet-stream'}, chunks=[PAYLOAD]),
+        ]
+    )
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        await _stream(downloader, tmp_path, lfs=True, oid=oid)
+
+    assert stub.requests[0][1]['Range'] == f'bytes={CUT}-'
+    assert 'Range' not in stub.requests[1][1]
+    assert 'If-Range' not in stub.requests[1][1]
+    assert (tmp_path / '0').read_bytes() == PAYLOAD
+
+
+async def test_lfs_html_response_after_full_fallback_is_rejected(httpserver, tmp_path):
+    oid = hashlib.sha256(PAYLOAD).hexdigest()
+    _stage_partial(tmp_path, lfs=True, oid=oid)
+    responses = [ScriptedResponse(200, {'Content-Type': 'text/html'}, chunks=[b'<html>error</html>']) for _ in range(2)]
+    stub = ScriptedClient(responses)
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        with pytest.raises(GiteaDownloadSizeMismatch):
+            await _stream(downloader, tmp_path, lfs=True, oid=oid)
+
+    assert len(stub.requests) == 2
+    assert 'Range' not in stub.requests[1][1]
+    assert not (tmp_path / '0').exists()
+    assert not (tmp_path / '0.part').exists()
+
+
+async def test_lfs_incomplete_416_retries_full_once(httpserver, tmp_path):
+    oid = hashlib.sha256(PAYLOAD).hexdigest()
+    _stage_partial(tmp_path, lfs=True, oid=oid)
+    stub = ScriptedClient(
+        [
+            ScriptedResponse(416, {'Content-Range': f'bytes */{CUT}'}),
+            ScriptedResponse(200, {'Content-Type': 'application/octet-stream'}, chunks=[PAYLOAD]),
+        ]
+    )
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        await _stream(downloader, tmp_path, lfs=True, oid=oid)
+
+    assert stub.requests[0][1]['Range'] == f'bytes={CUT}-'
+    assert 'Range' not in stub.requests[1][1]
+    assert (tmp_path / '0').read_bytes() == PAYLOAD
+
+
+async def test_lfs_invalid_206_retries_full_once(httpserver, tmp_path):
+    oid = hashlib.sha256(PAYLOAD).hexdigest()
+    _stage_partial(tmp_path, lfs=True, oid=oid)
+    stub = ScriptedClient(
+        [
+            ScriptedResponse(
+                206,
+                {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD) - 1}', 'ETag': '"v1"'},
+                chunks=[PAYLOAD[CUT:]],
+            ),
+            ScriptedResponse(200, {'Content-Type': 'application/octet-stream'}, chunks=[PAYLOAD]),
+        ]
+    )
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        await _stream(downloader, tmp_path, lfs=True, oid=oid)
+
+    assert 'Range' not in stub.requests[1][1]
+    assert (tmp_path / '0').read_bytes() == PAYLOAD

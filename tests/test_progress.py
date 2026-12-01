@@ -281,7 +281,9 @@ async def test_downloader_duplicate_oid_skips_second_file(httpserver, tmp_path):
         assert snap.bytes_total == len(DATA)
         assert snap.bytes_done == len(DATA)
         # y.bin 只经历了 pointer 探路（有 file_bytes），skip 后条目注销
-        assert 'y.bin' not in {f.path for f in snap.files}
+        # 并发 owner 取决于实际调度，不变量是只有一个路径产生实体进度。
+        assert len(snap.files) == 1
+        assert snap.files[0].path in {'x.bin', 'y.bin'}
         assert all(not (e.path == 'y.bin' and e.kind == 'file_bytes' and e.bytes_done > ptr_len) for e in events)
 
 

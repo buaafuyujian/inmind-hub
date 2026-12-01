@@ -60,6 +60,12 @@ file_download_url (Provider)
 - raw 与 LFS 实体都支持续传；sidecar 只保存 URL 的 SHA-256 指纹、oid、size、etag、last_modified 与类型，
   原始签名 URL 和查询凭证不落盘。旧 URL 格式 sidecar 自动失效并全量重下。
 - SHA-256 校验需完整字节流：对已存在部分先流式补算 hash，再追加新数据（顺序一遍读，内存恒定）。
+- 新 sidecar 记录 `downloaded_bytes` 与 `prefix_sha256`。恢复时在同一次顺序读盘中校验前缀并
+  补算 Git blob/LFS 哈希，再截断检查点后的未确认尾部；旧格式或前缀不匹配时安全全量重下。
+- 每累计 8 MiB 新字节保存一次检查点，先 flush+fsync 碎片，再原子替换 sidecar；可处理的网络异常
+  在抛出前额外保存一次，进程被强制终止时则回退到最近检查点。不对每个网络 chunk 执行 fsync。
+- LFS 续传若收到存储网关的 HTML 错误页、不可信 206 或不完整碎片的 416，可在当前尝试内去掉
+  Range/If-Range 并全量回退一次；任何正式下载路径都拒绝写入 HTML，后续响应仍异常则清理失败。
 
 ## 完成文件 manifest
 
