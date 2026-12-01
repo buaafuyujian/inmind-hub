@@ -22,10 +22,12 @@ from .base import (
     GitattributesPolicy,
     MergeRepoApi,
     RemoteTreeEntry,
+    RemoteTreeRepoApi,
     RepoApi,
     RepoSnapshot,
     TreeFile,
     require_merge_api,
+    require_remote_tree_api,
 )
 from .dulwich_git import DulwichCommitter
 
@@ -39,8 +41,10 @@ __all__ = [
     'GitattributesPolicy',
     'MergeRepoApi',
     'RemoteTreeEntry',
+    'RemoteTreeRepoApi',
     'RepoApi',
     'RepoSnapshot',
     'TreeFile',
     'require_merge_api',
+    'require_remote_tree_api',
 ]

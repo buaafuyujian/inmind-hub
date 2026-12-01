@@ -229,3 +229,11 @@ class TestFieldRegistrationInvariant:
         assert strings == {'base_url', 'token', 'lfs_user_agent', 'raw_user_agent', 'hosts'}, (
             '新增 string 字段请显式加入本断言集合（静默走 string 分支的护栏）'
         )
+
+
+def test_verify_remote_config_precedence_and_validation():
+    assert HubConfig().resolve(env={}).verify_remote is False
+    assert HubConfig().resolve(env={'INMIND_HUB_VERIFY_REMOTE': 'true'}).verify_remote is True
+    assert HubConfig(verify_remote=False).resolve(env={'INMIND_HUB_VERIFY_REMOTE': '1'}).verify_remote is False
+    with pytest.raises(ValueError, match='INMIND_HUB_VERIFY_REMOTE'):
+        HubConfig().resolve(env={'INMIND_HUB_VERIFY_REMOTE': 'invalid'})

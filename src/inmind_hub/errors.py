@@ -256,6 +256,14 @@ class GitCommitFailed(RepositoryError):
     message = 'Git 提交失败'
 
 
+class RemoteVerificationError(RepositoryError):
+    """候选提交已定位，但远端树与构树时的内容身份不一致。"""
+
+    retryable = False
+    code = 'INMIND_REMOTE_VERIFICATION_FAILED'
+    message = '远端提交内容核验失败'
+
+
 class PublishTimeout(RepositoryError):
     """传输请求超时且结果未知。错误码沿用语义，文案去除导出业务措辞。"""
 
@@ -263,8 +271,16 @@ class PublishTimeout(RepositoryError):
     code = 'INMIND_EXPORT_TIMEOUT'
     message = '请求超时，发布结果未知'
 
-    def __init__(self, *args, candidate_commit: str | None = None, **kwargs):
+    def __init__(
+        self,
+        *args,
+        candidate_commit: str | None = None,
+        expected_blobs: tuple[tuple[str, str], ...] = (),
+        **kwargs,
+    ):
         self.candidate_commit = candidate_commit
+        # 内部恢复元数据；to_dict 白名单故意不包含整棵树。
+        self.expected_blobs = expected_blobs
         super().__init__(*args, **kwargs)
 
     def to_dict(self) -> dict[str, object]:
@@ -281,8 +297,15 @@ class PublishResultUnknown(RepositoryError):
     code = 'INMIND_EXPORT_RESULT_UNKNOWN'
     message = '无法确认发布结果，请核对目标分支'
 
-    def __init__(self, *args, candidate_commit: str | None = None, **kwargs):
+    def __init__(
+        self,
+        *args,
+        candidate_commit: str | None = None,
+        expected_blobs: tuple[tuple[str, str], ...] = (),
+        **kwargs,
+    ):
         self.candidate_commit = candidate_commit
+        self.expected_blobs = expected_blobs
         super().__init__(*args, **kwargs)
 
     def to_dict(self) -> dict[str, object]:

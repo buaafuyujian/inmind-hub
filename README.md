@@ -104,6 +104,9 @@ LFS PUT 会同步统计实际交给 HTTP 传输层的字节数和 SHA-256，并�
 不一致时停止后续 verify 和 Git 提交；上传期间应保持本地文件不变。对象存储已经接收的孤立
 对象不由 SDK 回滚。
 
+需要更强的交付确认时可设置 `verify_remote=True`：SDK 会在正常推送或 candidate 恢复后核对目标
+HEAD，并比较构树时冻结的路径/blob SHA 与 candidate 的完整远端树。默认关闭，不重新下载 LFS 实体。
+
 ### 更简洁的 Client 与目录上传
 
 ```python
@@ -236,6 +239,7 @@ files = inmind_hub.download(config, repo, 'main', './dataset')
 | `INMIND_HUB_LFS_FOLLOW_REDIRECTS` | lfs_follow_redirects | `true`（仅影响 LFS 实体下载；上传 PUT 禁跳是安全不变量，不可配置） |
 | `INMIND_HUB_MAX_REDIRECT_HOPS` | max_redirect_hops | 5（上限 10） |
 | `INMIND_HUB_HTTP_LOG` | http_log | `false`（开启内建脱敏 HTTP 日志：请求/响应 filter + 传输异常中间件，DEBUG 级） |
+| `INMIND_HUB_VERIFY_REMOTE` | verify_remote | `false`（上传后核对 HEAD 与 candidate 完整远端树） |
 | `INMIND_HUB_HOSTS` | hosts | 无（格式：`域名=IP,...`） |
 
 布尔环境变量接受 `1/true/yes/on` 与 `0/false/no/off`（大小写不敏感），其余取值报错；空白值视为未设置。

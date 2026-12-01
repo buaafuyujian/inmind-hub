@@ -320,6 +320,21 @@ def _raise_if_ref_rejected(result: SendPackResult, ref: bytes) -> None:
         raise GiteaPushRejected
 
 
+def collect_blob_identities(store: Any, tree_id: bytes, *, prefix: str = '') -> tuple[tuple[str, str], ...]:
+    """读取刚构造的树，冻结完整叶子路径及 blob SHA，供推送后核验。"""
+    tree = store[tree_id]
+    if not isinstance(tree, Tree):
+        raise InmindGitCommitFailed('Git 提交失败：提交根对象不是 tree')
+    identities: list[tuple[str, str]] = []
+    for name, mode, child in tree.iteritems():
+        path = f'{prefix}{name.decode("utf-8")}'
+        if mode == 0o040000:
+            identities.extend(collect_blob_identities(store, child, prefix=f'{path}/'))
+        else:
+            identities.append((path, child.decode()))
+    return tuple(sorted(identities))
+
+
 class DulwichCommitter:
     """基于 dulwich 的无 git 二进制提交器（同步）。
 
@@ -377,12 +392,13 @@ class DulwichCommitter:
             base_content=base_attributes,
         )
         ref = f'refs/heads/{request.branch}'
-        commit_id = self._build_and_push(request, snapshot, files, ref, base_entries=base_entries)
+        commit_id, expected_blobs = self._build_and_push(request, snapshot, files, ref, base_entries=base_entries)
         return CommitOutcome(
             # dulwich 1.x 的对象 id 是 40 字节 ASCII hex（bytes），decode 为 40 位字符串
             commit_sha=commit_id.decode(),
             base_commit=snapshot.target_head if snapshot.target_exists else None,
             created=not snapshot.target_exists,
+            expected_blobs=expected_blobs,
         )
 
     # ---- 内部步骤：构造与推送 ----
@@ -395,8 +411,8 @@ class DulwichCommitter:
         ref: str,
         *,
         base_entries: Sequence[RemoteTreeEntry] = (),
-    ) -> bytes:
-        """本地临时仓库构造对象树并推送；返回新提交 SHA（bytes）。
+    ) -> tuple[bytes, tuple[tuple[str, str], ...]]:
+        """本地临时仓库构造对象树并推送；返回新提交 SHA 与冻结的 blob 身份。
 
         临时仓库用后即弃（push 只发对象，不留下本地克隆），但对象必须
         在推送完成后再关闭句柄 —— pack 生成器要回读磁盘上的对象。
@@ -414,9 +430,18 @@ class DulwichCommitter:
             try:
                 tree_id = build_tree(repo.object_store, files, base_entries=base_entries)
                 commit_id = build_commit(repo.object_store, tree_id, parents, request.message, author)
+                expected_blobs = collect_blob_identities(repo.object_store, tree_id)
                 objects = collect_local_objects(repo.object_store, commit_id)
-                self._push(request.repo, ref, commit_id, objects, repo.object_store, snapshot)
-                return commit_id
+                self._push(
+                    request.repo,
+                    ref,
+                    commit_id,
+                    objects,
+                    repo.object_store,
+                    snapshot,
+                    expected_blobs=expected_blobs,
+                )
+                return commit_id, expected_blobs
             finally:
                 # Windows：pack 句柄不释放会拦住临时目录清理（spike 结论 5）
                 repo.close()
@@ -429,6 +454,7 @@ class DulwichCommitter:
         objects: list[bytes],
         store: Any,
         snapshot: RepoSnapshot,
+        expected_blobs: tuple[tuple[str, str], ...] = (),
     ) -> None:
         """底层 send_pack 推送（绕过 porcelain.push，spike A2c）。
 
@@ -473,12 +499,14 @@ class DulwichCommitter:
             raise GiteaAuthenticationError from None
         except (TimeoutError, urllib3.exceptions.TimeoutError):
             # 超时与结果未知同属一类语义，但错误码沿用品义区分（S5）
-            raise InmindExportTimeout(candidate_commit=commit_id.decode()) from None
+            raise InmindExportTimeout(candidate_commit=commit_id.decode(), expected_blobs=expected_blobs) from None
         except (urllib3.exceptions.HTTPError, OSError):
             # 连接中断类异常：push 可能已被服务端接收但应答丢失，
             # 结果未知，调用方凭 candidate_commit 核对（错误码契约），
             # 绝不允许在这一层盲目重试。
-            raise InmindExportResultUnknown(candidate_commit=commit_id.decode()) from None
+            raise InmindExportResultUnknown(
+                candidate_commit=commit_id.decode(), expected_blobs=expected_blobs
+            ) from None
         _raise_if_ref_rejected(result, ref_b)
 
     # ---- 默认传输工厂 ----

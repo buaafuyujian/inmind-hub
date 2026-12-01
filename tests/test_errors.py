@@ -14,6 +14,7 @@ from inmind_hub.errors import (
     InmindExportResultUnknown,
     InmindHubError,
     InmindHubRetryExhausted,
+    RemoteVerificationError,
 )
 
 
@@ -50,6 +51,7 @@ class TestCodeUniqueness:
             (GiteaDownloadHashMismatch, 'GITEA_DOWNLOAD_HASH_MISMATCH', 502),
             (GiteaLfsHashMismatch, 'GITEA_LFS_HASH_MISMATCH', 502),
             (InmindHubRetryExhausted, 'INMIND_HUB_RETRY_EXHAUSTED', 502),
+            (RemoteVerificationError, 'INMIND_REMOTE_VERIFICATION_FAILED', 502),
         ],
     )
     def test_expected_codes_present(self, cls, expected_code, expected_status):
@@ -113,8 +115,10 @@ class TestSerializationLeaksNothing:
         }
 
     def test_result_unknown_carries_candidate_commit(self):
-        err = InmindExportResultUnknown(candidate_commit='deadbeef')
+        err = InmindExportResultUnknown(candidate_commit='deadbeef', expected_blobs=(('secret.txt', 'a' * 40),))
         assert err.to_dict()['candidate_commit'] == 'deadbeef'
+        assert 'expected_blobs' not in err.to_dict()
+        assert 'secret.txt' not in repr(err.to_dict())
         assert 'deadbeef' not in str(err)  # str 保持固定文案，commit 仅经 to_dict 暴露
 
 

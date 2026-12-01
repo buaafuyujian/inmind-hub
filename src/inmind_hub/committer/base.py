@@ -109,6 +109,8 @@ class CommitOutcome:
     commit_sha: str
     base_commit: str | None
     created: bool
+    # 构树时冻结的 (路径, blob SHA)；仅用于可选远端核验，不影响现有调用方。
+    expected_blobs: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -133,23 +135,38 @@ class RepoApi(Protocol):
         ...
 
 
-class MergeRepoApi(RepoApi, Protocol):
-    """merge 专用只读能力；replace 不要求自定义后端实现这两个方法。"""
+class RemoteTreeRepoApi(RepoApi, Protocol):
+    """可选远端核验所需的完整只读树能力。"""
 
     def remote_tree(self, repo: str, commit: str) -> tuple[RemoteTreeEntry, ...]:
         """返回固定提交的完整叶子清单；截断或非法响应必须显式失败。"""
         ...
+
+
+class MergeRepoApi(RemoteTreeRepoApi, Protocol):
+    """merge 专用只读能力；replace 不要求自定义后端实现 remote_file。"""
 
     def remote_file(self, repo: str, commit: str, path: str) -> bytes | None:
         """读取少量需要合并内容的远端文件；不存在时返回 None。"""
         ...
 
 
+def require_remote_tree_api(api: RepoApi) -> RemoteTreeRepoApi:
+    """把远端核验能力检查收口到一处，不引入 merge 的 remote_file 要求。"""
+    if not callable(getattr(api, 'remote_tree', None)):
+        raise ValueError('当前后端不支持远端核验所需的 remote_tree')
+    return cast(RemoteTreeRepoApi, api)
+
+
 def require_merge_api(api: RepoApi) -> MergeRepoApi:
     """把 merge 能力检查收口到一处；replace 永远不调用本函数。"""
-    has_tree = callable(getattr(api, 'remote_tree', None))
+    try:
+        require_remote_tree_api(api)
+    except ValueError:
+        # merge 的公开错误契约保持不变，不能泄露为核验功能文案。
+        raise ValueError('当前后端不支持 merge 所需的 remote_tree / remote_file') from None
     has_file = callable(getattr(api, 'remote_file', None))
-    if not has_tree or not has_file:
+    if not has_file:
         raise ValueError('当前后端不支持 merge 所需的 remote_tree / remote_file')
     return cast(MergeRepoApi, api)
 

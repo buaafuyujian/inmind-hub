@@ -673,3 +673,21 @@ def test_programming_error_is_not_mislabeled_as_unknown_result():
 
     with pytest.raises(ValueError, match='local implementation bug'):
         committer.commit(_request())
+
+
+def test_commit_freezes_blob_identities_before_returning():
+    outcome = _committer(_snapshot_new(), FakeTransport(result=_ok_result())).commit(_request())
+    identities = dict(outcome.expected_blobs)
+
+    assert identities['data/labels.json'] == Blob.from_string(b'{"ok": true}\n').id.decode()
+    assert '.gitattributes' in identities
+
+
+@pytest.mark.parametrize('error', [ConnectionError('reset by peer'), TimeoutError()])
+def test_result_unknown_carries_frozen_blob_identities(error):
+    with pytest.raises((InmindExportResultUnknown, InmindExportTimeout)) as info:
+        _committer(_snapshot_new(), FakeTransport(error=error)).commit(_request())
+
+    identities = dict(info.value.expected_blobs)
+    assert identities['data/labels.json'] == Blob.from_string(b'{"ok": true}\n').id.decode()
+    assert 'expected_blobs' not in info.value.to_dict()

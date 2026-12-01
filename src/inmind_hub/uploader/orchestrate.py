@@ -47,10 +47,17 @@ from ..committer.base import (
     GitattributesPolicy,
     TreeFile,
     require_merge_api,
+    require_remote_tree_api,
 )
 from ..committer.dulwich_git import DulwichCommitter
 from ..config import DEFAULT_LFS_THRESHOLD, HubConfig
-from ..errors import InmindExportResultUnknown, InmindExportTimeout, InmindHubError
+from ..errors import (
+    GiteaBaseBranchChanged,
+    InmindExportResultUnknown,
+    InmindExportTimeout,
+    InmindHubError,
+    RemoteVerificationError,
+)
 from ..gitattributes import is_lfs_path, literal_lfs_pattern, matches_pattern
 from ..lfs import build_pointer
 from ..paths import valid_relative_path
@@ -120,6 +127,11 @@ async def _upload_files_impl(
         else DulwichCommitter(config, api=backend, transport_factory=backend.git_transport)
     )
     _require_committer_mode(active_committer, mode)
+    if config.verify_remote:
+        # 核验能力必须在任何 LFS 写入或 Git 推送之前确定。
+        if not isinstance(active_committer, DulwichCommitter):
+            raise ValueError('当前 Committer 不支持 verify_remote 远端核验')
+        require_remote_tree_api(backend)
     if mode == 'merge' and isinstance(active_committer, DulwichCommitter):
         # 只有内置 merge 需要 Gitea 风格只读接口；自定义提交器自行声明其能力。
         require_merge_api(backend)
@@ -156,6 +168,8 @@ async def _upload_files_impl(
     )
     active_probe = probe if probe is not None else backend
     outcome = await _commit_with_recovery(active_committer, request, active_probe)
+    if config.verify_remote:
+        await _verify_remote_commit(backend, active_probe, request, outcome)
     return UploadOutcome(
         commit_sha=outcome.commit_sha,
         base_commit=outcome.base_commit,
@@ -249,6 +263,28 @@ def _build_tree_file(item: UploadArtifact, *, defer_non_lfs: bool = False) -> Tr
 # ---------------------------------------------------------------------------
 
 
+async def _verify_remote_commit(
+    backend: HubBackend,
+    probe: CommitProbe,
+    request: CommitRequest,
+    outcome: CommitOutcome,
+) -> None:
+    """核对 candidate HEAD 及构树时冻结的完整远端叶子树。"""
+    landed = await probe.head_equals(request.repo, request.branch, outcome.commit_sha)
+    if landed is None:
+        raise InmindExportResultUnknown(
+            candidate_commit=outcome.commit_sha,
+            expected_blobs=outcome.expected_blobs,
+        )
+    if landed is False:
+        raise GiteaBaseBranchChanged
+    remote = require_remote_tree_api(backend)
+    entries = await asyncio.to_thread(remote.remote_tree, request.repo, outcome.commit_sha)
+    actual = tuple(sorted((entry.path, entry.sha) for entry in entries))
+    if actual != outcome.expected_blobs:
+        raise RemoteVerificationError
+
+
 async def _commit_with_recovery(
     committer: Committer,
     request: CommitRequest,
@@ -273,7 +309,12 @@ async def _commit_with_recovery(
             if landed is True:
                 # 应答丢失但提交已落地：以服务端为准直接成功。
                 parent = await probe.commit_parent(request.repo, candidate)
-                return CommitOutcome(commit_sha=candidate, base_commit=parent, created=False)
+                return CommitOutcome(
+                    commit_sha=candidate,
+                    base_commit=parent,
+                    created=False,
+                    expected_blobs=getattr(exc, 'expected_blobs', ()),
+                )
             if landed is None:
                 raise
             # 只有有效且不同的 HEAD 才能确定未落地；探测失败不能盲目重试。

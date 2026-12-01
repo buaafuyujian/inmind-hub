@@ -103,12 +103,13 @@ _DEFAULTS: dict[str, object] = {
     'max_redirect_hops': 5,
     # 内建脱敏 HTTP 日志 filter（filters.py）：默认关闭，开启后走 logging DEBUG 级
     'http_log': False,
+    'verify_remote': False,
     'hosts': {},
 }
 
 _INT_FIELDS = {'max_workers', 'max_retries', 'chunk_size', 'lfs_batch_size', 'lfs_threshold', 'max_redirect_hops'}
 _FLOAT_FIELDS = {'connect_timeout', 'read_timeout', 'download_lock_timeout', 'backoff_base', 'backoff_cap'}
-_BOOL_FIELDS = {'lfs_follow_redirects', 'http_log'}
+_BOOL_FIELDS = {'lfs_follow_redirects', 'http_log', 'verify_remote'}
 
 # 凭证字段也有环境变量默认值（D7 修订）：显式参数 > env > None，空白 env 视为未设置
 _ENV_VARS: dict[str, str] = {
@@ -129,6 +130,7 @@ _ENV_VARS: dict[str, str] = {
     'lfs_follow_redirects': 'INMIND_HUB_LFS_FOLLOW_REDIRECTS',
     'max_redirect_hops': 'INMIND_HUB_MAX_REDIRECT_HOPS',
     'http_log': 'INMIND_HUB_HTTP_LOG',
+    'verify_remote': 'INMIND_HUB_VERIFY_REMOTE',
     'hosts': 'INMIND_HUB_HOSTS',
 }
 
@@ -180,6 +182,7 @@ class HubConfig:
     lfs_follow_redirects: bool | None = None  # C18：None=默认跟随
     max_redirect_hops: int | None = None  # C18：None=默认 5 跳
     http_log: bool | None = None  # 内建脱敏 HTTP 日志 filter，None=默认关闭
+    verify_remote: bool | None = None  # 上传后核对 HEAD 与 candidate 远端树，None=默认关闭
     hosts: Mapping[str, str] | None = None  # 域名 -> 内网 IP；命中后不查询、不回退系统 DNS
 
     lfs_patterns: tuple[str, ...] | None = None

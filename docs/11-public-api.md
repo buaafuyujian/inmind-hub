@@ -86,6 +86,7 @@ resolved = config.resolve()
 | `lfs_follow_redirects` | `bool \| None` | `True` | `INMIND_HUB_LFS_FOLLOW_REDIRECTS` | 是否允许 LFS 实体下载按安全规则跟随重定向；上传 PUT 始终禁止跟随 |
 | `max_redirect_hops` | `int \| None` | `5` | `INMIND_HUB_MAX_REDIRECT_HOPS` | LFS 下载最多跟随的重定向跳数，范围 `1` 到 `10` |
 | `http_log` | `bool \| None` | `False` | `INMIND_HUB_HTTP_LOG` | 是否启用 DEBUG 级脱敏 HTTP 日志；不会记录 token 或敏感请求头 |
+| `verify_remote` | `bool \| None` | `False` | `INMIND_HUB_VERIFY_REMOTE` | 上传后核对 HEAD 与 candidate 完整远端树；不重新下载 LFS 实体 |
 | `lfs_patterns` | `tuple[str, ...] \| None` | `None` | 无 | 追加的 Git LFS 路径模式；`None` 只用内置模板，提供元组时追加在内置模板之后 |
 
 布尔环境变量接受 `1/true/yes/on` 和 `0/false/no/off`，不区分大小写。空白环境变量视为未设置。
@@ -826,6 +827,7 @@ handle.forget()
 | `LfsUploadError` | LFS 实体上传失败，包括扫描后实际 PUT 内容与 OID 不一致 |
 | `InmindHubRetryExhausted` | 自动重试预算耗尽 |
 | `PublishResultUnknown` | 上传提交结果无法确认，可能已经成功；携带 `candidate_commit` 供核对 |
+| `RemoteVerificationError` | candidate 远端树与构树时冻结的路径/blob SHA 不一致 |
 | `InmindExportResultUnknown` | `PublishResultUnknown` 的兼容别名 |
 
 ```python
@@ -887,7 +889,7 @@ await backend.aclose()
 | `lfs_auth_headers()` | 返回 LFS Batch 认证请求头 |
 | `git_transport(repo)` | 创建 Git smart HTTP 传输及仓库路径 |
 | `snapshot(repo, branch)` | 同步读取上传前的仓库和分支快照 |
-| `remote_tree(repo, commit)` | 仅内置 Dulwich merge 需要：读取 base tree；replace 不要求 |
+| `remote_tree(repo, commit)` | 内置 Dulwich merge 读取 base tree；开启 verify_remote 时读取 candidate 完整树 |
 | `remote_file(repo, commit, path)` | 仅内置 Dulwich merge 需要：读取必要的远端文本；replace 不要求 |
 | `head_equals(repo, branch, sha)` | 核对分支 HEAD 是否等于指定提交 |
 | `commit_parent(repo, sha)` | 查询指定提交的父提交 |
@@ -907,6 +909,11 @@ await backend.aclose()
 两种模式。自定义 Committer 未实现该方法或返回非 `True` 时按仅支持 replace 处理；请求 merge 会在
 LFS 上传前失败，避免旧实现静默删除未选择的远端文件。自定义 merge 提交器不强制实现 Gitea 的
 `MergeRepoApi`，其所需后端能力由实现者自行定义。
+
+### 13.5 verify_remote 的能力边界
+
+`RemoteTreeRepoApi` 只声明完整 `remote_tree(repo, commit)`，与 merge 所需的 `remote_file` 解耦。当前可选
+远端核验仅支持内置 DulwichCommitter；自定义 Committer 开启该配置会在任何 LFS 上传或 Git 推送前失败。
 
 ## 14. 同步与异步选择
 

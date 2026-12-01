@@ -60,6 +60,16 @@
 - 提交器：push/HTTP 提交结果不确定（含超时）时返回 `candidate_commit` 并先核对；已落地直接返回，有效且不同的 HEAD 才可重试，探测失败保持结果未知并停止。
 - 目标分支发生并发变化时抛 `BranchChanged`，默认不自动重试，避免整树覆盖他人修改。
 
+## 可选远端核验
+
+- `verify_remote=False` 为默认，不增加远端请求；`INMIND_HUB_VERIFY_REMOTE` 使用统一布尔解析。
+- 开启后，正常推送和 candidate 恢复都会先核对目标 HEAD，再读取 candidate 的完整远端树。
+- Dulwich 在构树后、推送前冻结路径/blob SHA；结果未知异常在内部携带同一元数据，恢复后不重读本地
+  源文件，异常 `to_dict()` 不输出该树。远端缺失、额外路径或 SHA 不符均抛 `RemoteVerificationError`。
+- HEAD 无法确认时保持 `PublishResultUnknown`，HEAD 已变化时抛 `BranchChanged`；暂不自动接受 descendant。
+- 当前仅内置 DulwichCommitter 和具备完整 `remote_tree` 的后端支持；能力缺失在 LFS 上传及推送前失败。
+  核验不重新下载 LFS 实体。
+
 ## 服务端去重（协议原生支持）
 
 Batch 响应中对象无 `upload` action 即服务端已有该 oid，跳过 PUT。现有 Label Studio 代码已实现该判断，M2 补契约测试锁定，并把跳过数写入结果统计。
