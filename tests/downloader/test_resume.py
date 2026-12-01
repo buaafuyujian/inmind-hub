@@ -32,13 +32,28 @@ CUT = 7
 HEADERS = {'Authorization': f'token {TOKEN}'}
 
 
-def _stage_partial(tmp_path, cut: int = CUT) -> None:
+def _stage_partial(
+    tmp_path,
+    cut: int = CUT,
+    *,
+    etag='"v1"',
+    last_modified=None,
+    lfs=False,
+    oid=None,
+) -> None:
     """预置一份"上次下到一半"的现场：.part 已有 cut 字节 + 合法 sidecar。"""
     partial = tmp_path / '0.part'
     partial.write_bytes(PAYLOAD[:cut])
     write_resume_state(
         partial,
-        ResumeState(key=resume_key_for_url(URL), size=len(PAYLOAD), etag='"v1"', lfs=False),
+        ResumeState(
+            key=resume_key_for_url(URL),
+            size=len(PAYLOAD),
+            etag=etag,
+            last_modified=last_modified,
+            lfs=lfs,
+            oid=oid,
+        ),
     )
 
 
@@ -301,7 +316,6 @@ async def test_range_not_satisfiable_incomplete_partial_is_corrupt(httpserver, t
     'content_range',
     [
         f'bytes 3-{len(PAYLOAD) - 1}/{len(PAYLOAD)}',  # 起点不是本地碎片大小
-        f'bytes {CUT}-{len(PAYLOAD) - 2}/{len(PAYLOAD)}',  # 未覆盖到文件末尾
         f'bytes {CUT}-{len(PAYLOAD)}/{len(PAYLOAD)}',  # 结束位置越过文件末尾
         f'bytes {len(PAYLOAD)}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}',  # start > end
         f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD) - 1}',  # 声明总大小错误
@@ -638,7 +652,13 @@ def test_legacy_sidecar_with_raw_url_is_not_trusted(tmp_path):
 def test_resume_state_atomic_write_roundtrip(tmp_path):
     partial = tmp_path / '0.part'
     partial.write_bytes(PAYLOAD[:CUT])
-    expected = ResumeState(key=resume_key_for_url(URL), size=len(PAYLOAD), etag='"v1"', lfs=False)
+    expected = ResumeState(
+        key=resume_key_for_url(URL),
+        size=len(PAYLOAD),
+        etag='"v1"',
+        last_modified='Wed, 01 Apr 2026 00:00:00 GMT',
+        lfs=False,
+    )
 
     write_resume_state(partial, expected)
 
@@ -684,3 +704,190 @@ def test_resume_state_write_failure_preserves_previous_meta(tmp_path, monkeypatc
     # 新 JSON 未写完就不能替换旧文件，上次断点仍可安全恢复。
     assert meta_path(partial).read_bytes() == original_bytes
     assert read_resume_state(partial) == previous
+
+
+async def test_short_ranges_continue_in_order_without_progress_duplication(httpserver, tmp_path):
+    """普通文件与 LFS 都能把多个合法短区间顺序拼成完整内容。"""
+    for lfs in (False, True):
+        root = tmp_path / ('lfs' if lfs else 'raw')
+        root.mkdir()
+        oid = hashlib.sha256(PAYLOAD).hexdigest() if lfs else None
+        _stage_partial(root, lfs=lfs, oid=oid)
+        ranges = [(CUT, 8), (9, 11), (12, len(PAYLOAD) - 1)]
+        responses = []
+        for start, end in ranges:
+            body = PAYLOAD[start : end + 1]
+            responses.append(
+                ScriptedResponse(
+                    206,
+                    {
+                        'Content-Range': f'bytes {start}-{end}/{len(PAYLOAD)}',
+                        'Content-Length': str(len(body)),
+                        'ETag': '"v1"',
+                    },
+                    chunks=[body],
+                )
+            )
+        stub = ScriptedClient(responses)
+        seen: list[int] = []
+        async with make_downloader(httpserver, root, max_retries=0) as downloader:
+            downloader._client = stub  # type: ignore[assignment]
+            await _stream(downloader, root, on_bytes=seen.append, lfs=lfs, oid=oid)
+
+        assert (root / '0').read_bytes() == PAYLOAD
+        assert [headers['Range'] for _, headers in stub.requests] == ['bytes=7-', 'bytes=9-', 'bytes=12-']
+        assert [headers['If-Range'] for _, headers in stub.requests] == ['"v1"'] * 3
+        assert seen == [2, 3, 4]
+        assert not (root / '0.part').exists()
+        assert not meta_path(root / '0.part').exists()
+
+
+@pytest.mark.parametrize('chunks', [[PAYLOAD[CUT : CUT + 1]], [PAYLOAD[CUT : CUT + 3]]])
+async def test_short_range_rejects_body_outside_declared_interval(httpserver, tmp_path, chunks):
+    """声明两字节的区间，正文不足或超出都不能进入下一轮或正式文件。"""
+    _stage_partial(tmp_path)
+    stub = ScriptedClient(
+        [
+            ScriptedResponse(
+                206,
+                {'Content-Range': f'bytes {CUT}-{CUT + 1}/{len(PAYLOAD)}', 'ETag': '"v1"'},
+                chunks=chunks,
+            )
+        ]
+    )
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        with pytest.raises(GiteaDownloadSizeMismatch):
+            await _stream(downloader, tmp_path)
+
+    assert not (tmp_path / '0.part').exists()
+    assert not meta_path(tmp_path / '0.part').exists()
+    assert not (tmp_path / '0').exists()
+
+
+async def test_short_range_content_length_describes_interval(httpserver, tmp_path):
+    """短区间的 Content-Length 是区间长度，不是全部剩余字节。"""
+    _stage_partial(tmp_path)
+    stub = ScriptedClient(
+        [
+            ScriptedResponse(
+                206,
+                {
+                    'Content-Range': f'bytes {CUT}-{CUT + 1}/{len(PAYLOAD)}',
+                    'Content-Length': str(len(PAYLOAD) - CUT),
+                    'ETag': '"v1"',
+                },
+                chunks=[PAYLOAD[CUT : CUT + 2]],
+            )
+        ]
+    )
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        with pytest.raises(GiteaDownloadSizeMismatch):
+            await _stream(downloader, tmp_path)
+
+    assert not (tmp_path / '0').exists()
+
+
+async def test_last_modified_is_saved_and_used_when_strong_etag_is_absent(httpserver, tmp_path):
+    modified = 'Wed, 01 Apr 2026 00:00:00 GMT'
+    first = ScriptedResponse(
+        200,
+        {'Last-Modified': modified},
+        chunks=[PAYLOAD[:CUT]],
+        error=httpx.RemoteProtocolError('connection lost'),
+    )
+    second = ScriptedResponse(
+        206,
+        {
+            'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}',
+            'Last-Modified': modified,
+        },
+        chunks=[PAYLOAD[CUT:]],
+    )
+    stub = ScriptedClient([first, second])
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        with pytest.raises(InmindHubRetryExhausted):
+            await _stream(downloader, tmp_path)
+        state = read_resume_state(tmp_path / '0.part')
+        assert state is not None and state.last_modified == modified
+        await _stream(downloader, tmp_path)
+
+    assert stub.requests[1][1]['If-Range'] == modified
+    assert (tmp_path / '0').read_bytes() == PAYLOAD
+
+
+@pytest.mark.parametrize('etag', [None, 'W/"v1"'])
+async def test_last_modified_is_fallback_for_missing_or_weak_etag(httpserver, tmp_path, etag):
+    modified = 'Wed, 01 Apr 2026 00:00:00 GMT'
+    _stage_partial(tmp_path, etag=etag, last_modified=modified)
+    stub = ScriptedClient(
+        [
+            ScriptedResponse(
+                206,
+                {
+                    'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}',
+                    'ETag': etag,
+                    'Last-Modified': modified,
+                },
+                chunks=[PAYLOAD[CUT:]],
+            )
+        ]
+    )
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        await _stream(downloader, tmp_path)
+
+    assert stub.requests[0][1]['If-Range'] == modified
+    assert (tmp_path / '0').read_bytes() == PAYLOAD
+
+
+@pytest.mark.parametrize('response_modified', [None, 'Thu, 02 Apr 2026 00:00:00 GMT'])
+async def test_last_modified_change_or_omission_rejects_resume(httpserver, tmp_path, response_modified):
+    modified = 'Wed, 01 Apr 2026 00:00:00 GMT'
+    _stage_partial(tmp_path, etag=None, last_modified=modified)
+    headers = {'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}'}
+    if response_modified is not None:
+        headers['Last-Modified'] = response_modified
+    stub = ScriptedClient([ScriptedResponse(206, headers, chunks=[PAYLOAD[CUT:]])])
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        with pytest.raises(GiteaDownloadSizeMismatch):
+            await _stream(downloader, tmp_path)
+
+    assert not (tmp_path / '0.part').exists()
+    assert not meta_path(tmp_path / '0.part').exists()
+
+
+async def test_strong_etag_takes_precedence_over_last_modified(httpserver, tmp_path):
+    _stage_partial(tmp_path, etag='"v1"', last_modified='Wed, 01 Apr 2026 00:00:00 GMT')
+    stub = ScriptedClient(
+        [
+            ScriptedResponse(
+                206,
+                {
+                    'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}',
+                    'ETag': '"v1"',
+                },
+                chunks=[PAYLOAD[CUT:]],
+            )
+        ]
+    )
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        await _stream(downloader, tmp_path)
+
+    assert stub.requests[0][1]['If-Range'] == '"v1"'
+    assert (tmp_path / '0').read_bytes() == PAYLOAD
+
+
+def test_resume_state_rejects_non_string_last_modified(tmp_path):
+    partial = tmp_path / '0.part'
+    partial.write_bytes(PAYLOAD[:CUT])
+    meta_path(partial).write_text(
+        '{"key":"abc","size":16,"etag":null,"last_modified":123,"lfs":false,"oid":null}',
+        encoding='utf-8',
+    )
+
+    assert read_resume_state(partial) is None

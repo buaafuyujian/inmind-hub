@@ -198,7 +198,7 @@ async def _stream_once(
     follow_lfs_redirects: bool = True,
     max_redirect_hops: int = MAX_REDIRECT_HOPS,
 ) -> None:
-    """单次传输尝试（不带重试）；参数与重试语义见 stream_file_to_disk。"""
+    """单次传输尝试（不带重试）；短 206 区间在一次尝试内顺序续完。"""
     # 追加而非替换后缀：a.bin 与 a.txt 的碎片不能都退化成 a.part。
     partial = destination.with_name(destination.name + part_suffix)
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -215,86 +215,98 @@ async def _stream_once(
         if state.etag and not state.etag.startswith('W/'):
             # If-Range 只接受强校验器；弱 ETag 不能证明两个响应属于同一内容版本。
             request_headers['If-Range'] = state.etag
+        elif state.last_modified:
+            request_headers['If-Range'] = state.last_modified
 
-    for hop in range(max_redirect_hops + 1):
-        try:
-            async with client.stream('GET', url, headers=request_headers) as response:
-                if lfs and response.status_code in REDIRECT_STATUSES:
-                    # C18：配置禁跳时重定向是确定性结果，不烧重试预算。
-                    if not follow_lfs_redirects:
-                        raise GiteaLfsDownloadError('Git LFS 重定向已被配置禁用', path=path, retryable=False)
-                    url, request_headers = _next_hop(
-                        response, hop, url, path, lfs_user_agent, request_headers, max_redirect_hops
-                    )
-                    continue
-                if state is not None and response.status_code == 416:
-                    # Range 不可满足：本地碎片应已完整，只做校验 + 原子替换
-                    _finalize_completed_partial(
-                        partial, destination, downloaded, size, digest, oid, path, git_sha=git_sha
-                    )
-                    return
-                if state is not None and response.status_code == 206:
-                    _check_content_range(response, downloaded, size, path)
-                    _check_response_etag(response, state.etag, path)
-                    mode = 'ab'
-                else:
-                    # 200：If-Range 失效（内容已变）或服务端忽略 Range，
-                    # 截断全量重写；校验状态与非续传路径完全对齐
-                    state = None
-                    downloaded = 0
-                    if digest is not None:
-                        # 全量重写必须同时丢弃旧碎片已预填的 Git blob/LFS 哈希状态。
-                        digest = _new_content_digest(size, oid, git_sha)
-                    request_headers = dict(headers)
-                    _check_status(response, path, lfs)
-                    # 尽早落 sidecar：即使随后立刻中断，下次也能从断点续传
-                    write_resume_state(
-                        partial,
-                        ResumeState(
-                            key=resume_key,
-                            size=size,
-                            etag=response.headers.get('ETag'),
-                            lfs=lfs,
-                            oid=oid,
-                        ),
-                    )
-                    mode = 'wb'
-                # 响应元数据全部可信后才开始写碎片，避免无效长度或编码污染续传现场。
-                _check_response_headers(response, size - downloaded, path)
-                # open/close 仍由上下文管理器负责，避免工作线程 open 的取消窗口。
-                with open(partial, mode) as output:
-                    async for chunk in response.aiter_bytes(chunk_size):
-                        if not chunk:
-                            continue
-                        downloaded += len(chunk)
-                        # 上游返回超出声明大小时立即停止；写盘内容仍可信（校验不通过会删）
-                        if downloaded > size:
-                            raise GiteaDownloadSizeMismatch('下载文件大小不匹配', path=path)
-                        await asyncio.to_thread(output.write, chunk)
-                        if on_bytes is not None:
-                            on_bytes(len(chunk))
+    while True:
+        for hop in range(max_redirect_hops + 1):
+            try:
+                async with client.stream('GET', url, headers=request_headers) as response:
+                    if lfs and response.status_code in REDIRECT_STATUSES:
+                        # C18：配置禁跳时重定向是确定性结果，不烧重试预算。
+                        if not follow_lfs_redirects:
+                            raise GiteaLfsDownloadError('Git LFS 重定向已被配置禁用', path=path, retryable=False)
+                        url, request_headers = _next_hop(
+                            response, hop, url, path, lfs_user_agent, request_headers, max_redirect_hops
+                        )
+                        continue
+                    if state is not None and response.status_code == 416:
+                        # Range 不可满足：本地碎片应已完整，只做校验 + 原子替换
+                        _finalize_completed_partial(
+                            partial, destination, downloaded, size, digest, oid, path, git_sha=git_sha
+                        )
+                        return
+                    range_end = size
+                    if state is not None and response.status_code == 206:
+                        # 服务端可以缩短本次区间；end+1 是下一轮请求的排他边界。
+                        range_end = _check_content_range(response, downloaded, size, path) + 1
+                        _check_response_validators(response, state, path)
+                        mode = 'ab'
+                    else:
+                        # 200：If-Range 失效（内容已变）或服务端忽略 Range，
+                        # 截断全量重写；校验状态与非续传路径完全对齐
+                        state = None
+                        downloaded = 0
                         if digest is not None:
-                            digest.update(chunk)
-                if downloaded != size:
-                    raise GiteaDownloadSizeMismatch('下载文件大小不匹配', path=path)
-                _verify_content_digest(digest, oid, git_sha, path)
-                # 文件句柄先关闭再替换（兼容 Windows，删除占用文件时才可成功替换）
-                partial.replace(destination)
+                            # 全量重写必须同时丢弃旧碎片已预填的 Git blob/LFS 哈希状态。
+                            digest = _new_content_digest(size, oid, git_sha)
+                        request_headers = dict(headers)
+                        _check_status(response, path, lfs)
+                        # 尽早落 sidecar：即使随后立刻中断，下次也能从断点续传
+                        write_resume_state(
+                            partial,
+                            ResumeState(
+                                key=resume_key,
+                                size=size,
+                                etag=response.headers.get('ETag'),
+                                last_modified=response.headers.get('Last-Modified'),
+                                lfs=lfs,
+                                oid=oid,
+                            ),
+                        )
+                        mode = 'wb'
+                    # 响应元数据全部可信后才开始写碎片，避免无效长度或编码污染续传现场。
+                    _check_response_headers(response, range_end - downloaded, path)
+                    # open/close 仍由上下文管理器负责，避免工作线程 open 的取消窗口。
+                    with open(partial, mode) as output:
+                        async for chunk in response.aiter_bytes(chunk_size):
+                            if not chunk:
+                                continue
+                            downloaded += len(chunk)
+                            # 正文不得超过当前声明区间；多出的字节不属于本区间，不能留给下一轮。
+                            if downloaded > range_end:
+                                raise GiteaDownloadSizeMismatch('下载文件大小不匹配', path=path)
+                            await asyncio.to_thread(output.write, chunk)
+                            if on_bytes is not None:
+                                on_bytes(len(chunk))
+                            if digest is not None:
+                                digest.update(chunk)
+                    if downloaded != range_end:
+                        raise GiteaDownloadSizeMismatch('下载文件大小不匹配', path=path)
+                    if downloaded == size:
+                        _verify_content_digest(digest, oid, git_sha, path)
+                        # 文件句柄先关闭再替换（兼容 Windows，删除占用文件时才可成功替换）
+                        partial.replace(destination)
+                        clear_resume_state(partial)
+                        return
+                    # 当前短区间已完整写盘；保留原校验器，从排他边界继续请求。
+                    request_headers = dict(request_headers)
+                    request_headers['Range'] = f'bytes={downloaded}-'
+                    break
+            except (GiteaDownloadSizeMismatch, GiteaDownloadHashMismatch, GiteaLfsHashMismatch):
+                # 内容损坏（大小/哈希/续传范围不符）：碎片不可信，删除后下次全量重下
+                partial.unlink(missing_ok=True)
                 clear_resume_state(partial)
-                return
-        except (GiteaDownloadSizeMismatch, GiteaDownloadHashMismatch, GiteaLfsHashMismatch):
-            # 内容损坏（大小/哈希/续传范围不符）：碎片不可信，删除后下次全量重下
-            partial.unlink(missing_ok=True)
-            clear_resume_state(partial)
-            raise
-        except httpx.HTTPError:
-            # 原始异常不携带签名 URL 与凭据头，统一映射（也不携带原始异常链）
-            raise GiteaDownloadError('文件下载连接失败或超时', path=path) from None
-        finally:
-            # 存储侧 Cookie 也可能随文件响应传播
-            client.cookies.clear()
-    # 防御性兜底：未通过完整校验并落盘时，绝不能把本次下载当作成功。
-    raise GiteaLfsDownloadError('Git LFS 重定向链无效', path=path, retryable=False)
+                raise
+            except httpx.HTTPError:
+                # 原始异常不携带签名 URL 与凭据头，统一映射（也不携带原始异常链）
+                raise GiteaDownloadError('文件下载连接失败或超时', path=path) from None
+            finally:
+                # 存储侧 Cookie 也可能随文件响应传播
+                client.cookies.clear()
+        else:
+            # 防御性兜底：未通过完整校验并落盘时，绝不能把本次下载当作成功。
+            raise GiteaLfsDownloadError('Git LFS 重定向链无效', path=path, retryable=False)
 
 
 def _prepare_resume(
@@ -333,12 +345,11 @@ def _seed_digest(partial: Path, digest: hashlib._Hash, chunk_size: int) -> None:
             digest.update(chunk)
 
 
-def _check_content_range(response: httpx.Response, expected_start: int, size: int, path: str) -> None:
-    """校验 206 是否精确对应当前 ``bytes=<start>-`` 续传请求。
+def _check_content_range(response: httpx.Response, expected_start: int, size: int, path: str) -> int:
+    """校验 206 与当前偏移一致，返回包含在响应中的最后一个字节下标。
 
-    当前实现一次请求全部剩余字节，所以结束位置必须是 ``size - 1``。
-    服务端自行缩短区间需要多轮 Range 请求，现有写入逻辑尚不支持，不能
-    把它误当成完整剩余响应。总大小不同或 start > end 也都属于不可信响应。
+    服务端可以合法缩短结束位置，调用方随后从 end+1 继续请求；总大小不同、
+    start>end 或区间越过文件末尾仍属于不可信响应。
     """
     match = _CONTENT_RANGE_RE.fullmatch(response.headers.get('Content-Range', ''))
     if match is None:
@@ -346,8 +357,17 @@ def _check_content_range(response: httpx.Response, expected_start: int, size: in
 
     start, end, total = (int(value) for value in match.groups())
     # 空文件本来就不应返回 206；start > end 同样在这里被明确拒绝。
-    if start != expected_start or end != size - 1 or total != size or start > end:
+    if start != expected_start or total != size or start > end or end >= size:
         raise GiteaDownloadSizeMismatch('续传响应范围与本地碎片不一致', path=path)
+    return end
+
+
+def _check_response_validators(response: httpx.Response, state: ResumeState, path: str) -> None:
+    """206 必须与续传初始校验器一致；强 ETag 优先于 Last-Modified。"""
+    _check_response_etag(response, state.etag, path)
+    if (not state.etag or state.etag.startswith('W/')) and state.last_modified is not None:
+        if response.headers.get('Last-Modified') != state.last_modified:
+            raise GiteaDownloadSizeMismatch('续传响应内容版本与本地碎片不一致', path=path)
 
 
 def _check_response_etag(response: httpx.Response, previous: str | None, path: str) -> None:

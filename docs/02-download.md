@@ -50,13 +50,14 @@ file_download_url (Provider)
 ## M1 新增：断点续传
 
 - `.part` 已存在且大小 < 声明 size：请求加 `Range: bytes=<已有>-`。206 必须完整匹配
-  `bytes <start>-<end>/<total>`，起点等于碎片大小、终点等于 size-1、总大小等于 size。
-- 旧碎片保存了强 ETag 时，206 必须返回相同 ETag，缺失或变化都拒绝拼接；弱 ETag 不用于
-  `If-Range`，原本没有 ETag 的服务保持兼容。
+  `bytes <start>-<end>/<total>`，起点等于碎片大小、总大小等于 size，且 start<=end<size。
+  服务端可以缩短区间；当前区间完整写盘后从 end+1 顺序请求下一段，直到完整文件通过哈希校验。
+- 旧碎片保存了强 ETag 时，206 必须返回相同 ETag，缺失或变化都拒绝拼接；没有强 ETag 时可用
+  Last-Modified 作为 If-Range，并要求后续 206 返回相同值。弱 ETag 不单独用作强校验器。
 - 服务端以 200 返回完整内容时截断重写，并重置 LFS SHA-256 计算器；416 只允许已完成碎片
   通过大小、Git blob/LFS 哈希校验后收尾。
 - `.part` 大小 > 声明 size 或任一响应头、内容校验失败：删除碎片和 sidecar，下次从头重下。
-- raw 与 LFS 实体都支持续传；sidecar 只保存 URL 的 SHA-256 指纹、oid、size、etag 与类型，
+- raw 与 LFS 实体都支持续传；sidecar 只保存 URL 的 SHA-256 指纹、oid、size、etag、last_modified 与类型，
   原始签名 URL 和查询凭证不落盘。旧 URL 格式 sidecar 自动失效并全量重下。
 - SHA-256 校验需完整字节流：对已存在部分先流式补算 hash，再追加新数据（顺序一遍读，内存恒定）。
 

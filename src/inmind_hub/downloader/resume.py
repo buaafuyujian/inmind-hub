@@ -12,8 +12,8 @@
   非 LFS raw 按 (key, size) 匹配；key 是完整 URL 的 SHA-256 指纹，既保持
   原来的同源判断，又不把签名 URL、userinfo 或查询参数写到磁盘；
   旧 sidecar 无 oid 字段时读出 None，LFS 匹配失败自动走全量重下（安全回退）；
-- etag 来自服务端响应头；服务端不支持 ETag 时为 None，此时调用方跳过
-  If-Range，仅靠 size 做弱校验；
+- etag / last_modified 来自服务端响应头；If-Range 优先使用强 ETag，
+  没有强 ETag 时回退 Last-Modified，两者都缺失时仅靠 size 做弱校验；
 - sidecar 与 .part 同生共死：成功收尾一起删除，损坏清理一起删除，
   只有"普通失败续传"状态下两者都保留。
 """
@@ -36,6 +36,8 @@ class ResumeState:
     lfs: bool
     # LFS 内容寻址键（pointer 的 sha256）；raw 下载为 None。
     oid: str | None = None
+    # 追加在末尾，保持既有位置参数调用兼容。
+    last_modified: str | None = None
 
     def compatible_with(self, key: str, size: int, lfs: bool, oid: str | None = None) -> bool:
         """与当前任务是否同源同规格；不匹配即残留垃圾。
@@ -70,6 +72,7 @@ def read_resume_state(partial: Path) -> ResumeState | None:
         key = data['key']
         size = data['size']
         etag = data.get('etag')
+        last_modified = data.get('last_modified')
         lfs = data['lfs']
         # 旧 sidecar 无此字段：读出 None，LFS 匹配退回全量重下（安全回退）
         oid = data.get('oid')
@@ -80,9 +83,11 @@ def read_resume_state(partial: Path) -> ResumeState | None:
         return None
     if etag is not None and not isinstance(etag, str):
         return None
+    if last_modified is not None and not isinstance(last_modified, str):
+        return None
     if oid is not None and not isinstance(oid, str):
         return None
-    return ResumeState(key=key, size=size, etag=etag, lfs=lfs, oid=oid)
+    return ResumeState(key=key, size=size, etag=etag, last_modified=last_modified, lfs=lfs, oid=oid)
 
 
 def _meta_temporary_path(partial: Path) -> Path:
@@ -97,6 +102,7 @@ def write_resume_state(partial: Path, state: ResumeState) -> None:
         'key': state.key,
         'size': state.size,
         'etag': state.etag,
+        'last_modified': state.last_modified,
         'lfs': state.lfs,
         'oid': state.oid,
     }
