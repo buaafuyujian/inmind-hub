@@ -176,7 +176,10 @@ async def test_download_failures_remove_partial(httpserver, tmp_path):
             with pytest.raises(GiteaDownloadSizeMismatch) as error:
                 await downloader.download([entry('a.json', len(DATA))])
             assert TOKEN not in str(error.value)
-            assert list(tmp_path.iterdir()) == []
+            # 目录锁文件可持久存在；传输碎片和正式产物仍必须清理干净。
+            assert [path.name for path in tmp_path.iterdir()] == ['.inmind_hub']
+            assert list(tmp_path.glob('**/*.part*')) == []
+            assert not (tmp_path / 'a.json').exists()
 
 
 async def test_connection_error_mid_stream(httpserver, tmp_path):
@@ -245,9 +248,13 @@ async def test_401_403_mapping(httpserver, tmp_path):
 async def test_mixed_lfs_and_repeated_oid_downloaded_once(httpserver, tmp_path):
     ptr = pointer_bytes(DATA)
     href = httpserver.url_for('/lfs-object')
-    httpserver.expect_oneshot_request(RAW_RE).respond_with_response(Response(response=DATA))
-    httpserver.expect_oneshot_request(RAW_RE).respond_with_response(Response(response=ptr))
-    httpserver.expect_oneshot_request(RAW_RE).respond_with_response(Response(response=ptr))
+
+    def raw_handler(request: Request) -> Response:
+        # 并发请求不保证到达顺序，按路径返回对应内容。
+        content = DATA if request.path.endswith('/normal.json') else ptr
+        return Response(response=content)
+
+    httpserver.expect_request(RAW_RE).respond_with_handler(raw_handler)
     seen_batch: dict[str, object] = {}
 
     def batch_handler(request: Request) -> Response:

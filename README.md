@@ -78,6 +78,9 @@ for f in files:
 重新下载。当前 manifest 版本为 2，旧版清单不能证明普通文件已经过 Git blob 校验，因此升级后
 会重新校验或下载一次。该目录名为 SDK 保留路径，不会保存 URL 或凭证。
 
+同一目录的完整本地下载事务通过 `.inmind_hub/download.lock` 跨进程互斥，覆盖碎片、正式文件和
+manifest；不同目录仍可并行。`download_lock_timeout` 只限制等待锁的时间，不限制已开始的下载时长。
+
 Gitea Provider 会提供文件的 Git blob SHA，普通文件在替换正式文件前按 Git 格式校验内容；
 自定义 Provider 未提供 `git_sha` 时保留原有大小校验行为。
 
@@ -221,6 +224,7 @@ files = inmind_hub.download(config, repo, 'main', './dataset')
 | `INMIND_HUB_MAX_WORKERS` | max_workers | 4 |
 | `INMIND_HUB_CONNECT_TIMEOUT` | connect_timeout | 10 |
 | `INMIND_HUB_READ_TIMEOUT` | read_timeout | 60 |
+| `INMIND_HUB_DOWNLOAD_LOCK_TIMEOUT` | download_lock_timeout | 60（仅等待同目录下载锁） |
 | `INMIND_HUB_MAX_RETRIES` | max_retries | 5 |
 | `INMIND_HUB_BACKOFF_BASE` | backoff_base | 0.5 |
 | `INMIND_HUB_BACKOFF_CAP` | backoff_cap | 8 |

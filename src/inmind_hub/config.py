@@ -83,11 +83,13 @@ DEFAULT_LFS_THRESHOLD = 10 * 1024 * 1024  # 10 MiB，D9 沿用
 DEFAULT_CHUNK_SIZE = 262144  # 流式读写块大小（256 KiB）
 DEFAULT_MAX_WORKERS = 4  # 文件级并发度
 DEFAULT_LFS_BATCH_SIZE = 50  # LFS Batch 协议单批对象数
+DEFAULT_DOWNLOAD_LOCK_TIMEOUT = 60.0  # 等待同目录下载锁的默认秒数
 
 _DEFAULTS: dict[str, object] = {
     'max_workers': DEFAULT_MAX_WORKERS,
     'connect_timeout': 10.0,
     'read_timeout': 60.0,
+    'download_lock_timeout': DEFAULT_DOWNLOAD_LOCK_TIMEOUT,
     'max_retries': 5,
     'backoff_base': 0.5,
     'backoff_cap': 8.0,
@@ -105,7 +107,7 @@ _DEFAULTS: dict[str, object] = {
 }
 
 _INT_FIELDS = {'max_workers', 'max_retries', 'chunk_size', 'lfs_batch_size', 'lfs_threshold', 'max_redirect_hops'}
-_FLOAT_FIELDS = {'connect_timeout', 'read_timeout', 'backoff_base', 'backoff_cap'}
+_FLOAT_FIELDS = {'connect_timeout', 'read_timeout', 'download_lock_timeout', 'backoff_base', 'backoff_cap'}
 _BOOL_FIELDS = {'lfs_follow_redirects', 'http_log'}
 
 # 凭证字段也有环境变量默认值（D7 修订）：显式参数 > env > None，空白 env 视为未设置
@@ -115,6 +117,7 @@ _ENV_VARS: dict[str, str] = {
     'max_workers': 'INMIND_HUB_MAX_WORKERS',
     'connect_timeout': 'INMIND_HUB_CONNECT_TIMEOUT',
     'read_timeout': 'INMIND_HUB_READ_TIMEOUT',
+    'download_lock_timeout': 'INMIND_HUB_DOWNLOAD_LOCK_TIMEOUT',
     'max_retries': 'INMIND_HUB_MAX_RETRIES',
     'backoff_base': 'INMIND_HUB_BACKOFF_BASE',
     'backoff_cap': 'INMIND_HUB_BACKOFF_CAP',
@@ -133,6 +136,7 @@ _MIN_VALUES = {
     'max_workers': 1,
     'connect_timeout': 0.001,
     'read_timeout': 0.001,
+    'download_lock_timeout': 0.001,
     'max_retries': 0,
     'backoff_base': 0.0,
     'backoff_cap': 0.001,
@@ -164,6 +168,7 @@ class HubConfig:
     max_workers: int | None = None
     connect_timeout: float | None = None
     read_timeout: float | None = None
+    download_lock_timeout: float | None = None  # 只限制等待同目录锁的时间，不限制下载时长
     max_retries: int | None = None
     backoff_base: float | None = None
     backoff_cap: float | None = None

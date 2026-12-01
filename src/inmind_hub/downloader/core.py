@@ -41,7 +41,13 @@ from urllib.parse import quote
 
 import httpx
 
-from ..config import DEFAULT_CHUNK_SIZE, DEFAULT_LFS_USER_AGENT, DEFAULT_MAX_WORKERS, HubConfig
+from ..config import (
+    DEFAULT_CHUNK_SIZE,
+    DEFAULT_DOWNLOAD_LOCK_TIMEOUT,
+    DEFAULT_LFS_USER_AGENT,
+    DEFAULT_MAX_WORKERS,
+    HubConfig,
+)
 from ..errors import GiteaDownloadError, GiteaLfsInvalidPointer, GiteaLfsInvalidResponse
 from ..http import create_async_client
 from ..lfs import LfsPointer, read_pointer
@@ -51,6 +57,7 @@ from ..progress import TransferHandle
 from ..providers.base import FileEntry, RepoBackend, TransportProvider
 from ..retry import RetryPolicy
 from .batch import LfsBatchRequester
+from .directory_lock import directory_lock
 from .local_paths import destination_for, plan_destinations
 from .manifest import (
     MANIFEST_RELATIVE_PATH,
@@ -123,6 +130,9 @@ class Downloader:
         self._follow_lfs_redirects = True if config.lfs_follow_redirects is None else config.lfs_follow_redirects
         self._max_redirect_hops = config.max_redirect_hops or MAX_REDIRECT_HOPS
         self._max_workers = max(1, config.max_workers or DEFAULT_MAX_WORKERS)
+        self._download_lock_timeout = (
+            DEFAULT_DOWNLOAD_LOCK_TIMEOUT if config.download_lock_timeout is None else config.download_lock_timeout
+        )
         # 重试策略快照（None 字段回落 retry 模块默认）；上传器 C15 复用同一策略
         self._retry = RetryPolicy.from_config(config)
         # progress=None 时创建私有句柄（默认隔离，多下载器并发互不干扰）；
@@ -244,18 +254,23 @@ class Downloader:
         await asyncio.to_thread(write_manifest, self.directory, self._commit, records)
 
     async def download(self, files: Iterable[FileEntry]) -> list[DownloadedFile]:
-        """完整下载所有文件后才返回；返回值不包含服务地址、Token 或 LFS 授权头。
+        """完整下载所有文件后才返回；同一目标目录的本地事务跨进程互斥。
 
         固定数量的 worker 并发领取文件，失败 fail-fast：抛序号最小的
         失败（带 path），未开始的文件不再下载。
         """
-        entries = await self._prepare_entries(files)
-        if not entries:
-            return []
-        # 池大小取 min(max_workers, 文件数)：小批次不空转客户端，池即限流器。
-        # max_workers=1 时池与任务调度是纯开销，直接走串行路径
-        if self._max_workers == 1:
-            return await self.download_serial(entries)
+        async with directory_lock(self.directory, self._download_lock_timeout):
+            entries = await self._prepare_entries(files)
+            if not entries:
+                return []
+            # 池大小取 min(max_workers, 文件数)：小批次不空转客户端，池即限流器。
+            # max_workers=1 时池与任务调度是纯开销，直接走已加锁的串行路径。
+            if self._max_workers == 1:
+                return await self._download_serial(entries)
+            return await self._download_concurrent(entries)
+
+    async def _download_concurrent(self, entries: list[FileEntry]) -> list[DownloadedFile]:
+        """在目录锁内执行并发下载；调用方负责完成条目准备。"""
         worker_count = min(self._max_workers, len(entries))
         pool = ClientPool(self._config, worker_count)
         registry = OidRegistry()
@@ -305,14 +320,13 @@ class Downloader:
             await pool.aclose()
 
     async def download_serial(self, files: Iterable[FileEntry]) -> list[DownloadedFile]:
-        """串行下载：逐文件 await，与并发版共用同一套落盘/pointer/LFS 逻辑。
+        """串行下载；直接调用时与并发入口共用同一目录锁。"""
+        async with directory_lock(self.directory, self._download_lock_timeout):
+            entries = await self._prepare_entries(files)
+            return await self._download_serial(entries)
 
-        保留独立串行实现（而非并发池退化）的原因：
-        - 调试与限速场景需要确定性的逐文件行为；
-        - 失败语义天然与并发 fail-fast 一致（取最小序号的失败）；
-        - max_workers=1 时 download() 会自动路由到这里。
-        """
-        entries = await self._prepare_entries(files)
+    async def _download_serial(self, entries: list[FileEntry]) -> list[DownloadedFile]:
+        """在目录锁内逐文件 await，输入必须由 _prepare_entries() 准备。"""
         if not entries:
             return []
         registry = OidRegistry()

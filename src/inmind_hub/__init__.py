@@ -15,6 +15,7 @@ from .downloader import DownloadedFile
 from .errors import (
     BranchNotFound,
     DownloadError,
+    DownloadLockTimeout,
     InmindExportResultUnknown,
     InmindHubError,
     InmindHubRetryExhausted,
@@ -40,6 +41,7 @@ __all__ = [
     'DownloadRequest',
     'DownloadedFile',
     'DownloadError',
+    'DownloadLockTimeout',
     'GitattributesPolicy',
     'GiteaBackend',
     'HubBackend',

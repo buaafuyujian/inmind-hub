@@ -35,6 +35,9 @@ file_download_url (Provider)
 - 每个 worker 从客户端池独立检出 httpx.AsyncClient，保持"凭证隔离以客户端为单位"的现有约束。
 - LFS oid 去重注册表加 asyncio.Lock：同 oid 只下载一次，其余等待完成后复制（Windows 兼容优先复制）。
 - 任一文件失败即 fail-fast：取消其余 worker 并等待收尾；多个文件同时失败时抛最小文件序号的异常。
+- `download()` 与直接调用的 `download_serial()` 均通过 `.inmind_hub/download.lock` 串行化同一目录的
+  本地事务，范围从 manifest 读取到最终写回；不同目录互不影响。等待超时由 `download_lock_timeout`
+  （默认 60 秒）控制，持锁后的下载时长不受该值限制。
 
 ## 进度上报（D10）
 
@@ -75,7 +78,8 @@ file_download_url (Provider)
 
 沿用现有：`GITEA_DOWNLOAD_ERROR` / `GITEA_DOWNLOAD_SIZE_MISMATCH` / `GITEA_LFS_INVALID_POINTER` / `GITEA_LFS_INVALID_RESPONSE` / `GITEA_LFS_OBJECT_ERROR` / `GITEA_LFS_HASH_MISMATCH` / `GITEA_LFS_DOWNLOAD_ERROR` / `GITEA_AUTHENTICATION` / `GITEA_PERMISSION_DENIED`。
 
-新增：`GITEA_DOWNLOAD_HASH_MISMATCH`（普通文件 Git blob 内容校验失败，不自动重试），以及
+新增：`GITEA_DOWNLOAD_HASH_MISMATCH`（普通文件 Git blob 内容校验失败，不自动重试）、
+`INMIND_DOWNLOAD_LOCK_TIMEOUT`（等待同目录下载锁超时，HTTP 语义为 503），以及
 `INMIND_HUB_RETRY_EXHAUSTED`（重试耗尽，包装原始错误码并保留 path）。
 
 ## 验收标准（M1）

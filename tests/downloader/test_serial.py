@@ -49,16 +49,24 @@ async def test_download_routes_to_serial_when_single_worker(threaded_server, tmp
 
     async with make_concurrent_downloader(threaded_server, tmp_path, max_workers=1) as downloader:
         calls = []
-        original = downloader.download_serial
+        original = downloader._download_serial
+        original_prepare = downloader._prepare_entries
+        prepare_calls = []
 
         async def spy(files):
             calls.append(True)
             return await original(files)
 
-        downloader.download_serial = spy
+        async def prepare_spy(files):
+            prepare_calls.append(True)
+            return await original_prepare(files)
+
+        downloader._download_serial = spy
+        downloader._prepare_entries = prepare_spy
         results = await downloader.download(files)
 
     assert calls == [True]
+    assert prepare_calls == [True]
     assert len(results) == 5
     # 串行路径确实没有并发
     assert meter.max_seen == 1

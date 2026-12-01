@@ -145,6 +145,14 @@ class DownloadError(RepositoryError):
     message = '文件下载连接失败或超时'
 
 
+class DownloadLockTimeout(RepositoryError):
+    """等待同目录下载锁超时；是否重试由调用方决定。"""
+
+    status_code = 503
+    code = 'INMIND_DOWNLOAD_LOCK_TIMEOUT'
+    message = '等待下载目录锁超时，请稍后重试'
+
+
 class DownloadSizeMismatch(RepositoryError):
     retryable = False  # 内容损坏是永久性错误，重试只会再失败
 

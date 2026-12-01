@@ -19,6 +19,7 @@ class TestResolvePrecedence:
         assert cfg.max_workers == 4
         assert cfg.connect_timeout == 10.0
         assert cfg.read_timeout == 60.0
+        assert cfg.download_lock_timeout == 60.0
         assert cfg.max_retries == 5
         assert cfg.backoff_base == 0.5
         assert cfg.backoff_cap == 8.0
@@ -38,6 +39,7 @@ class TestResolvePrecedence:
             'INMIND_HUB_LFS_USER_AGENT': 'custom-agent/1.0',
             'INMIND_HUB_RAW_USER_AGENT': 'git/9.9.9 (custom)',
             'INMIND_HUB_LFS_BATCH_SIZE': '20',
+            'INMIND_HUB_DOWNLOAD_LOCK_TIMEOUT': '12.5',
         }
         cfg = HubConfig().resolve(env=env)
         assert cfg.max_workers == 8
@@ -45,6 +47,16 @@ class TestResolvePrecedence:
         assert cfg.lfs_user_agent == 'custom-agent/1.0'
         assert cfg.raw_user_agent == 'git/9.9.9 (custom)'
         assert cfg.lfs_batch_size == 20
+        assert cfg.download_lock_timeout == 12.5
+
+    def test_download_lock_timeout_explicit_beats_env(self):
+        cfg = HubConfig(download_lock_timeout=3.0).resolve(env={'INMIND_HUB_DOWNLOAD_LOCK_TIMEOUT': '9'})
+        assert cfg.download_lock_timeout == 3.0
+
+    @pytest.mark.parametrize('value', [True, '10'])
+    def test_download_lock_timeout_rejects_non_numeric_values(self, value):
+        with pytest.raises(ValueError, match='download_lock_timeout'):
+            HubConfig(download_lock_timeout=value).resolve(env={})
 
     def test_explicit_beats_env(self):
         env = {'INMIND_HUB_MAX_WORKERS': '8'}
@@ -107,7 +119,9 @@ class TestResolvePrecedence:
         with pytest.raises(ValueError, match='max_workers'):
             HubConfig(max_workers=0).resolve(env={})
 
-    @pytest.mark.parametrize('field', ['connect_timeout', 'read_timeout', 'backoff_base', 'backoff_cap'])
+    @pytest.mark.parametrize(
+        'field', ['connect_timeout', 'read_timeout', 'download_lock_timeout', 'backoff_base', 'backoff_cap']
+    )
     @pytest.mark.parametrize('value', [float('nan'), float('inf'), float('-inf')])
     def test_validation_rejects_non_finite_floats(self, field, value):
         with pytest.raises(ValueError, match='有限数值'):
@@ -129,6 +143,8 @@ class TestResolvePrecedence:
             ('max_workers', 0),
             ('connect_timeout', 0),
             ('read_timeout', -1),
+            ('download_lock_timeout', 0),
+            ('download_lock_timeout', -1),
             ('chunk_size', 0),
             ('lfs_batch_size', 0),
             ('lfs_threshold', -1),
