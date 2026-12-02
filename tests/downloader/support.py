@@ -84,6 +84,7 @@ def make_downloader(
     max_redirect_hops=None,
     raw_user_agent=None,
     download_lock_timeout=None,
+    cache_dir=None,
 ):
     cfg = HubConfig(
         base_url=httpserver.url_for('/'),
@@ -96,6 +97,7 @@ def make_downloader(
         max_redirect_hops=max_redirect_hops,
         raw_user_agent=raw_user_agent,
         download_lock_timeout=download_lock_timeout,
+        cache_dir=cache_dir,
     ).resolve(env={})
     provider = GiteaProvider(cfg)
     return Downloader(cfg, provider, 'owner/repo', COMMIT, tmp_path, progress=progress)
@@ -112,6 +114,7 @@ def make_concurrent_downloader(
     backoff_base=None,
     backoff_cap=None,
     download_lock_timeout=None,
+    cache_dir=None,
 ):
     cfg = HubConfig(
         base_url=server.url_for('/'),
@@ -121,6 +124,7 @@ def make_concurrent_downloader(
         backoff_base=backoff_base,
         backoff_cap=backoff_cap,
         download_lock_timeout=download_lock_timeout,
+        cache_dir=cache_dir,
     ).resolve(env={})
     provider = GiteaProvider(cfg)
     return Downloader(cfg, provider, 'owner/repo', COMMIT, tmp_path, progress=progress)

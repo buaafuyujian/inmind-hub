@@ -12,6 +12,7 @@ import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, fields, replace
+from pathlib import Path
 
 from .gitattributes import is_lfs_path as is_lfs_path
 from .gitattributes import literal_lfs_pattern as literal_lfs_pattern
@@ -104,6 +105,7 @@ _DEFAULTS: dict[str, object] = {
     # 内建脱敏 HTTP 日志 filter（filters.py）：默认关闭，开启后走 logging DEBUG 级
     'http_log': False,
     'verify_remote': False,
+    'cache_dir': None,
     'hosts': {},
 }
 
@@ -131,6 +133,7 @@ _ENV_VARS: dict[str, str] = {
     'max_redirect_hops': 'INMIND_HUB_MAX_REDIRECT_HOPS',
     'http_log': 'INMIND_HUB_HTTP_LOG',
     'verify_remote': 'INMIND_HUB_VERIFY_REMOTE',
+    'cache_dir': 'INMIND_HUB_CACHE_DIR',
     'hosts': 'INMIND_HUB_HOSTS',
 }
 
@@ -183,6 +186,7 @@ class HubConfig:
     max_redirect_hops: int | None = None  # C18：None=默认 5 跳
     http_log: bool | None = None  # 内建脱敏 HTTP 日志 filter，None=默认关闭
     verify_remote: bool | None = None  # 上传后核对 HEAD 与 candidate 远端树，None=默认关闭
+    cache_dir: str | Path | None = None  # 可选 LFS 共享缓存目录，None=禁用
     hosts: Mapping[str, str] | None = None  # 域名 -> 内网 IP；命中后不查询、不回退系统 DNS
 
     lfs_patterns: tuple[str, ...] | None = None

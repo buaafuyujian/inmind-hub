@@ -87,6 +87,7 @@ resolved = config.resolve()
 | `max_redirect_hops` | `int \| None` | `5` | `INMIND_HUB_MAX_REDIRECT_HOPS` | LFS 下载最多跟随的重定向跳数，范围 `1` 到 `10` |
 | `http_log` | `bool \| None` | `False` | `INMIND_HUB_HTTP_LOG` | 是否启用 DEBUG 级脱敏 HTTP 日志；不会记录 token 或敏感请求头 |
 | `verify_remote` | `bool \| None` | `False` | `INMIND_HUB_VERIFY_REMOTE` | 上传后核对 HEAD 与 candidate 完整远端树；不重新下载 LFS 实体 |
+| `cache_dir` | `str \| Path \| None` | `None` | `INMIND_HUB_CACHE_DIR` | 可选 LFS 内容寻址共享缓存目录；None=禁用，不自动清理 |
 | `lfs_patterns` | `tuple[str, ...] \| None` | `None` | 无 | 追加的 Git LFS 路径模式；`None` 只用内置模板，提供元组时追加在内置模板之后 |
 
 布尔环境变量接受 `1/true/yes/on` 和 `0/false/no/off`，不区分大小写。空白环境变量视为未设置。

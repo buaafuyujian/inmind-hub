@@ -226,7 +226,7 @@ class TestFieldRegistrationInvariant:
         assert config_mod._INT_FIELDS.isdisjoint(config_mod._BOOL_FIELDS)
         assert config_mod._FLOAT_FIELDS.isdisjoint(config_mod._BOOL_FIELDS)
         strings = set(config_mod._ENV_VARS) - typed
-        assert strings == {'base_url', 'token', 'lfs_user_agent', 'raw_user_agent', 'hosts'}, (
+        assert strings == {'base_url', 'token', 'lfs_user_agent', 'raw_user_agent', 'hosts', 'cache_dir'}, (
             '新增 string 字段请显式加入本断言集合（静默走 string 分支的护栏）'
         )
 
@@ -237,3 +237,9 @@ def test_verify_remote_config_precedence_and_validation():
     assert HubConfig(verify_remote=False).resolve(env={'INMIND_HUB_VERIFY_REMOTE': '1'}).verify_remote is False
     with pytest.raises(ValueError, match='INMIND_HUB_VERIFY_REMOTE'):
         HubConfig().resolve(env={'INMIND_HUB_VERIFY_REMOTE': 'invalid'})
+
+
+def test_cache_dir_defaults_and_environment(tmp_path):
+    assert HubConfig().resolve(env={}).cache_dir is None
+    assert HubConfig().resolve(env={'INMIND_HUB_CACHE_DIR': 'cache/objects'}).cache_dir == 'cache/objects'
+    assert HubConfig(cache_dir=tmp_path).resolve(env={'INMIND_HUB_CACHE_DIR': 'other'}).cache_dir == tmp_path

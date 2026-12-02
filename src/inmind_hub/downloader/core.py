@@ -57,6 +57,7 @@ from ..progress import TransferHandle
 from ..providers.base import FileEntry, RepoBackend, TransportProvider
 from ..retry import RetryPolicy
 from .batch import LfsBatchRequester
+from .cache import LfsCache
 from .directory_lock import directory_lock
 from .local_paths import destination_for, plan_destinations
 from .manifest import (
@@ -135,6 +136,7 @@ class Downloader:
         )
         # 重试策略快照（None 字段回落 retry 模块默认）；上传器 C15 复用同一策略
         self._retry = RetryPolicy.from_config(config)
+        self._cache = LfsCache(Path(config.cache_dir), self._download_lock_timeout) if config.cache_dir else None
         # progress=None 时创建私有句柄（默认隔离，多下载器并发互不干扰）；
         # 显式传入同一句柄则是调用方主动要求的聚合视图。
         self.progress = progress if progress is not None else TransferHandle()
@@ -427,20 +429,42 @@ class Downloader:
             # Batch 申请也属于 owner 职责：这一步失败/取消时同样必须释放登记，
             # 否则同 oid 的 waiter 会永远等不到结果。
             href, action_headers = await self._lfs_action(pointer, path, client=client)
-            await self._stream(
-                href,
-                destination,
-                path,
-                pointer['size'],
-                headers=action_headers,
-                oid=oid,
-                lfs=True,
-                on_bytes=lambda count: self.progress.file_bytes(self._repo, path, count),
-                client=client,
-                # 实体碎片用 .lfs.part：续传重下 pointer 时不会把已保留的
-                # 实体碎片当"残留垃圾"清掉（与 raw 阶段的 .part 并存互不干扰）
-                part_suffix='.lfs.part',
-            )
+
+            async def download_entity(target: Path) -> None:
+                await self._stream(
+                    href,
+                    target,
+                    path,
+                    pointer['size'],
+                    headers=action_headers,
+                    oid=oid,
+                    lfs=True,
+                    on_bytes=lambda count: self.progress.file_bytes(self._repo, path, count),
+                    client=client,
+                    # 实体碎片与 raw pointer 使用不同后缀，支持各自独立续传。
+                    part_suffix='.lfs.part',
+                )
+
+            if self._cache is None:
+                await download_entity(destination)
+            else:
+                async with self._cache.lock(oid):
+                    cached = await asyncio.to_thread(self._cache.valid_object, oid, pointer['size'])
+                    cache_hit = cached is not None
+                    if cached is None:
+                        cached = self._cache.object_path(oid)
+                        await download_entity(cached)
+                    # 即使缓存读取后源文件被外部修改，复制后的 OID 复核也会拒绝污染目标。
+                    await asyncio.to_thread(
+                        self._cache.copy_verified,
+                        cached,
+                        destination,
+                        size=pointer['size'],
+                        oid=oid,
+                        path=path,
+                    )
+                    if cache_hit:
+                        self.progress.file_skip(self._repo, path)
         except BaseException as exc:
             # 失败不缓存：注销登记让后续 entry 重试，并唤醒已在等待的 waiter。
             await registry.release(oid)

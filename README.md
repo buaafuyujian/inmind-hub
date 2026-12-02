@@ -81,6 +81,9 @@ for f in files:
 同一目录的完整本地下载事务通过 `.inmind_hub/download.lock` 跨进程互斥，覆盖碎片、正式文件和
 manifest；不同目录仍可并行。`download_lock_timeout` 只限制等待锁的时间，不限制已开始的下载时长。
 
+需要跨目录、跨进程复用 LFS 大文件时，可设置 `cache_dir`。SDK 按 OID 校验并复用缓存实体，缓存
+未命中只下载一次，复制到目标后再次校验；默认不启用，不自动清理缓存，也不使用硬链接。
+
 Gitea Provider 会提供文件的 Git blob SHA，普通文件在替换正式文件前按 Git 格式校验内容；
 自定义 Provider 未提供 `git_sha` 时保留原有大小校验行为。
 
@@ -240,6 +243,7 @@ files = inmind_hub.download(config, repo, 'main', './dataset')
 | `INMIND_HUB_MAX_REDIRECT_HOPS` | max_redirect_hops | 5（上限 10） |
 | `INMIND_HUB_HTTP_LOG` | http_log | `false`（开启内建脱敏 HTTP 日志：请求/响应 filter + 传输异常中间件，DEBUG 级） |
 | `INMIND_HUB_VERIFY_REMOTE` | verify_remote | `false`（上传后核对 HEAD 与 candidate 完整远端树） |
+| `INMIND_HUB_CACHE_DIR` | cache_dir | 无（可选 LFS 共享缓存目录，None=禁用） |
 | `INMIND_HUB_HOSTS` | hosts | 无（格式：`域名=IP,...`） |
 
 布尔环境变量接受 `1/true/yes/on` 与 `0/false/no/off`（大小写不敏感），其余取值报错；空白值视为未设置。
