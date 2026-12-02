@@ -50,7 +50,7 @@ from ..committer.base import (
     require_remote_tree_api,
 )
 from ..committer.dulwich_git import DulwichCommitter
-from ..config import DEFAULT_LFS_THRESHOLD, HubConfig
+from ..config import DEFAULT_LFS_THRESHOLD, DEFAULT_MAX_WORKERS, HubConfig
 from ..errors import (
     GiteaBaseBranchChanged,
     InmindExportResultUnknown,
@@ -96,6 +96,57 @@ def _require_committer_mode(committer: Committer, mode: CommitMode) -> None:
         raise ValueError('当前 Committer 未声明支持 merge，已停止上传')
 
 
+async def _scan_artifacts(
+    pairs: list[tuple[str, Path]],
+    patterns: tuple[str, ...],
+    threshold: int,
+    max_workers: int,
+) -> list[UploadArtifact]:
+    """按输入顺序返回扫描结果；并行 worker 失败时抛最小序号异常。"""
+    if not pairs:
+        return []
+    if max_workers == 1 or len(pairs) == 1:
+        return [await asyncio.to_thread(_scan_one, path, local, patterns, threshold) for path, local in pairs]
+
+    results: list[UploadArtifact | None] = [None] * len(pairs)
+    failures: dict[int, BaseException] = {}
+    next_index = 0
+
+    async def worker() -> None:
+        nonlocal next_index
+        while next_index < len(pairs):
+            index = next_index
+            next_index += 1
+            path, local = pairs[index]
+            try:
+                results[index] = await asyncio.to_thread(_scan_one, path, local, patterns, threshold)
+            except asyncio.CancelledError:
+                raise
+            except BaseException as exc:
+                failures[index] = exc
+                raise
+
+    tasks = [asyncio.ensure_future(worker()) for _ in range(min(max_workers, len(pairs)))]
+    try:
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+        except BaseException:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if failures:
+            raise failures[min(failures)]
+        return [result for result in results if result is not None]
+    finally:
+        # 无论成功、失败或取消，都等待 worker 协程退出，避免泄漏在途任务。
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def _upload_files_impl(
     config: HubConfig,
     repo: str,
@@ -138,8 +189,8 @@ async def _upload_files_impl(
     pairs = _normalize_files(files)
     patterns = config.effective_lfs_patterns
     threshold = config.lfs_threshold if config.lfs_threshold is not None else DEFAULT_LFS_THRESHOLD
-    # 扫描在事件循环外执行（本地磁盘 IO），大文件不占事件循环线程。
-    artifacts = [await asyncio.to_thread(_scan_one, path, local, patterns, threshold) for path, local in pairs]
+    # 扫描在事件循环外执行（本地磁盘 IO），worker 数与传输并发共享同一上限。
+    artifacts = await _scan_artifacts(pairs, patterns, threshold, max(1, config.max_workers or DEFAULT_MAX_WORKERS))
     # 阈值兜底：未命中任何 pattern 却因大小被判 LFS 的文件，必须有对应的
     # .gitattributes 声明行，否则 pointer 进树而声明缺失，git clone 会拉到
     # pointer 文本本身（AUTO 策略下由提交器追加渲染这些字面模式）。

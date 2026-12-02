@@ -11,7 +11,7 @@
 - **同步与异步双 API**：异步为核心实现（httpx AsyncClient + asyncio），同步为薄外观（自动检测运行中事件循环并给出明确错误）。
 - **标准协议传输**：git smart HTTP（dulwich 纯 Python 实现提交）+ Git LFS Batch basic transfer，无私有传输协议。
 - **零系统二进制依赖**：不依赖 git / git-lfs 可执行文件，pip 安装即用。
-- **传输性能**：文件级并发、指数退避重试、Range 断点续传（下载）、LFS 服务端去重（上传）。
+- **传输性能**：有界并行扫描、文件级并发、指数退避重试、Range 断点续传（下载）、LFS 服务端去重（上传）。
 - **安全约束内建**：禁跳/逐跳重定向验证、跨源不携带凭证、SHA-256 强制校验、凭证不落盘。
 - **多后端边界**：`HubBackend` 组合仓库元数据、LFS 端点、Git 传输和提交核对能力；目前仅内置 `GiteaBackend`，传输层不依赖 Gitea REST 路径。
 
