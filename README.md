@@ -285,6 +285,7 @@ HTTP/HTTPS 分别沿用默认 80/443 或 URL 显式端口。命中映射后不�
 | [docs/dev/commit-plan.md](docs/dev/commit-plan.md) | 提交计划（C01-C20），当前进度以该文档为准 |
 | [docs/10-release-checks.md](docs/10-release-checks.md) | CI、覆盖率、构建安装检查与手动 e2e 发布门禁 |
 | [docs/11-public-api.md](docs/11-public-api.md) | 公开 API、全部参数、返回值、配置、进度与异常参考 |
+| [docs/12-roadmap.md](docs/12-roadmap.md) | 当前实现边界、后续分阶段方案、收益代价与验收标准 |
 
 版本变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
