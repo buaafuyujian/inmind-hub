@@ -34,6 +34,8 @@
 - 下载 manifest 升级为版本 3：分别核对 LFS 实体的 SHA-256/OID 与仓库 pointer 的 Git
   blob 身份，修复 Gitea 提供 pointer blob SHA 时已完成的 LFS 文件无法命中清单、重复
   下载整个实体的问题；旧版本清单安全失效并重新校验。
+- 同目录同 commit 的 manifest 改为累积更新：部分 `paths` 下载只更新本次成功路径，
+  保留其他路径记录，避免再次完整下载时重复传输未选择文件。
 
 ### 工程化
 

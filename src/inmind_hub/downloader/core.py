@@ -248,7 +248,11 @@ class Downloader:
     async def _save_manifest(self, results: Iterable[DownloadedFile]) -> None:
         if not self._skip_existing:
             return
-        records = {result.path: self._records[result.path] for result in results if result.path in self._records}
+        # 清单是该 commit 的累积核验记录：部分下载只更新本次成功路径，保留其他路径。
+        records = dict(self._manifest)
+        for result in results:
+            if result.path in self._records:
+                records[result.path] = self._records[result.path]
         await asyncio.to_thread(write_manifest, self.directory, self._commit, records)
 
     async def download(self, files: Iterable[FileEntry]) -> list[DownloadedFile]:

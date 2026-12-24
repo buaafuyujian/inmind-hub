@@ -48,6 +48,33 @@ def register_lfs(httpserver, pointer=PTR):
     return counts
 
 
+def register_mixed_files(httpserver, ordinary_path):
+    lfs_path = 'weights/model.bin'
+    counts = {'raw_ordinary': 0, 'raw_pointer': 0, 'batch': 0, 'object': 0}
+
+    def raw_handler(request):
+        if request.path.endswith('/' + ordinary_path):
+            counts['raw_ordinary'] += 1
+            return Response(response=DATA, content_type='application/octet-stream')
+        if request.path.endswith('/' + lfs_path):
+            counts['raw_pointer'] += 1
+            return Response(response=PTR, content_type='application/octet-stream')
+        return Response(status=404)
+
+    def batch_handler(request):
+        counts['batch'] += 1
+        return json_response(batch_dict(PAYLOAD, href=httpserver.url_for('/objects/data')))
+
+    def object_handler(request):
+        counts['object'] += 1
+        return Response(response=PAYLOAD, content_type='application/octet-stream')
+
+    httpserver.expect_request(RAW_RE).respond_with_handler(raw_handler)
+    httpserver.expect_request(BATCH_URI, method='POST').respond_with_handler(batch_handler)
+    httpserver.expect_request('/objects/data').respond_with_handler(object_handler)
+    return counts
+
+
 async def test_completed_file_is_skipped_after_hash_verification(httpserver, tmp_path):
     requests = []
 
@@ -147,6 +174,70 @@ async def test_tampered_lfs_file_and_manifest_cannot_forge_provider_git_identity
 
     assert restored[0].local.read_bytes() == PAYLOAD
     assert counts == {'raw': 2, 'batch': 2, 'object': 2}
+
+
+@pytest.mark.parametrize('selected_path', ['notes/a.json', 'weights/model.bin'])
+async def test_partial_download_preserves_other_manifest_records(httpserver, tmp_path, selected_path):
+    ordinary_path = 'notes/a.json'
+    lfs_path = 'weights/model.bin'
+    counts = register_mixed_files(httpserver, ordinary_path)
+    entries = [
+        entry(ordinary_path, len(DATA), git_sha=git_blob_sha(DATA)),
+        entry(lfs_path, len(PTR), git_sha=git_blob_sha(PTR)),
+    ]
+
+    async with make_downloader(httpserver, tmp_path) as downloader:
+        first = await downloader.download(entries)
+    assert [result.path for result in first] == [ordinary_path, lfs_path]
+    before = json.loads(manifest_path(tmp_path).read_text(encoding='utf-8'))
+    assert set(before['files']) == {ordinary_path, lfs_path}
+    assert counts == {'raw_ordinary': 1, 'raw_pointer': 1, 'batch': 1, 'object': 1}
+
+    selected = entries[0] if selected_path == ordinary_path else entries[1]
+    async with make_downloader(httpserver, tmp_path) as downloader:
+        partial = await downloader.download([selected])
+    assert [result.path for result in partial] == [selected_path]
+    after_partial = json.loads(manifest_path(tmp_path).read_text(encoding='utf-8'))
+    assert after_partial == before
+    assert counts == {'raw_ordinary': 1, 'raw_pointer': 1, 'batch': 1, 'object': 1}
+
+    async with make_downloader(httpserver, tmp_path) as downloader:
+        reused = await downloader.download(entries)
+    assert [result.path for result in reused] == [ordinary_path, lfs_path]
+    assert counts == {'raw_ordinary': 1, 'raw_pointer': 1, 'batch': 1, 'object': 1}
+    assert json.loads(manifest_path(tmp_path).read_text(encoding='utf-8')) == before
+    assert (tmp_path / ordinary_path).read_bytes() == DATA
+    assert (tmp_path / lfs_path).read_bytes() == PAYLOAD
+
+
+async def test_preserved_manifest_record_is_still_revalidated_on_next_use(httpserver, tmp_path):
+    ordinary_path = 'notes/a.json'
+    lfs_path = 'weights/model.bin'
+    counts = register_mixed_files(httpserver, ordinary_path)
+    entries = [
+        entry(ordinary_path, len(DATA), git_sha=git_blob_sha(DATA)),
+        entry(lfs_path, len(PTR), git_sha=git_blob_sha(PTR)),
+    ]
+    async with make_downloader(httpserver, tmp_path) as downloader:
+        await downloader.download(entries)
+
+    tampered = b'Z' * len(DATA)
+    (tmp_path / ordinary_path).write_bytes(tampered)
+    path = manifest_path(tmp_path)
+    payload = json.loads(path.read_text(encoding='utf-8'))
+    payload['files'][ordinary_path]['sha256'] = hashlib.sha256(tampered).hexdigest()
+    path.write_text(json.dumps(payload), encoding='utf-8')
+
+    async with make_downloader(httpserver, tmp_path) as downloader:
+        await downloader.download([entries[1]])
+    after_partial = json.loads(path.read_text(encoding='utf-8'))
+    assert after_partial['files'][ordinary_path]['sha256'] == hashlib.sha256(tampered).hexdigest()
+
+    async with make_downloader(httpserver, tmp_path) as downloader:
+        restored = await downloader.download(entries)
+    assert [result.path for result in restored] == [ordinary_path, lfs_path]
+    assert (tmp_path / ordinary_path).read_bytes() == DATA
+    assert counts == {'raw_ordinary': 2, 'raw_pointer': 1, 'batch': 1, 'object': 1}
 
 
 async def test_locally_modified_file_is_downloaded_again(httpserver, tmp_path):

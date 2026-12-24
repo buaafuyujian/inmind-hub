@@ -77,6 +77,9 @@ file_download_url (Provider)
   Provider 给出的 Git blob 身份（若提供）；LFS 文件用清单 pointer 原文计算 Git blob 身份
   对照当前 Provider，另核对本地实体大小和 SHA-256 等于 pointer OID。全部匹配才跳过；
   本地修改、清单损坏、pointer 声明与 Git 身份不符或 commit 变化都会安全回退为重新下载。
+- 清单是该目录、该 commit 的累积核验记录，不是最后一次调用的结果集。只下载部分 `paths`
+  时只更新本次成功路径，保留其他路径已有记录；保留项下次使用前仍完整复核本地内容与
+  Provider 身份。本次调用失败时不写回清单。
 - 版本 1 清单早于普通文件 Git blob 校验；版本 2 的清单尚未保存 LFS pointer 身份，
   不能证明物化实体与仓库树项对应，因此两种旧清单均不会继续复用。升级后首次运行会重新
   校验或下载一次，再写出当前版本。

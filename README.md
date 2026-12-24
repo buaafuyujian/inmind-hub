@@ -77,8 +77,9 @@ for f in files:
 还记录已核验 pointer 原文，用于分别核对实体大小/OID 与 Provider 给出的 Git blob SHA。
 重复下载会先校验本地文件并跳过未变化的产物；本地内容被修改、manifest 损坏或 commit
 变化时会自动重新下载。当前 manifest 版本为 3；版本 1/2 的旧清单缺少当前身份证明，
-升级后会重新校验或下载一次。该目录名为 SDK 保留路径，不会保存下载服务地址、签名
-URL/查询参数或凭证；LFS 的 `pointer` 字段只保存已核验的 pointer 协议原文。
+升级后会重新校验或下载一次。清单按目标目录和 commit 累积；只下载部分 `paths` 时只更新
+本次成功路径，不删除其他路径已有的有效记录。该目录名为 SDK 保留路径，不会保存下载服务
+地址、签名 URL/查询参数或凭证；LFS 的 `pointer` 字段只保存已核验的 pointer 协议原文。
 
 同一目录的完整本地下载事务通过 `.inmind_hub/download.lock` 跨进程互斥，覆盖碎片、正式文件和
 manifest；不同目录仍可并行。`download_lock_timeout` 只限制等待锁的时间，不限制已开始的下载时长。
