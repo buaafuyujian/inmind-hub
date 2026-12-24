@@ -73,10 +73,12 @@ files = inmind_hub.download(
 for f in files:
     print(f.path, f.local)
 
-下载目录中的 `.inmind_hub/manifest.json` 记录 commit、文件大小和 SHA-256。重复下载会先
-校验本地文件并跳过未变化的产物；本地内容被修改、manifest 损坏或 commit 变化时会自动
-重新下载。当前 manifest 版本为 2，旧版清单不能证明普通文件已经过 Git blob 校验，因此升级后
-会重新校验或下载一次。该目录名为 SDK 保留路径，不会保存 URL 或凭证。
+下载目录中的 `.inmind_hub/manifest.json` 记录 commit、文件大小和内容 SHA-256；LFS 文件
+还记录已核验 pointer 原文，用于分别核对实体大小/OID 与 Provider 给出的 Git blob SHA。
+重复下载会先校验本地文件并跳过未变化的产物；本地内容被修改、manifest 损坏或 commit
+变化时会自动重新下载。当前 manifest 版本为 3；版本 1/2 的旧清单缺少当前身份证明，
+升级后会重新校验或下载一次。该目录名为 SDK 保留路径，不会保存下载服务地址、签名
+URL/查询参数或凭证；LFS 的 `pointer` 字段只保存已核验的 pointer 协议原文。
 
 同一目录的完整本地下载事务通过 `.inmind_hub/download.lock` 跨进程互斥，覆盖碎片、正式文件和
 manifest；不同目录仍可并行。`download_lock_timeout` 只限制等待锁的时间，不限制已开始的下载时长。

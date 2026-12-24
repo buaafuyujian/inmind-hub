@@ -61,14 +61,24 @@ def parse_pointer(head: bytes, *, path: str | None = None) -> LfsPointer | None:
     return {'oid': match[1].decode('ascii'), 'size': int(match[2])}
 
 
+async def read_pointer_document(
+    file_path: str | Path, *, path: str | None = None
+) -> tuple[LfsPointer | None, bytes | None]:
+    """一次有界读取同时返回解析结果和已核验的 pointer 原文。"""
+
+    def _read() -> tuple[LfsPointer | None, bytes | None]:
+        with open(file_path, 'rb') as stream:
+            head = stream.read(_READ_LIMIT)
+        pointer = parse_pointer(head, path=path)
+        return (pointer, head) if pointer is not None else (None, None)
+
+    return await asyncio.to_thread(_read)
+
+
 async def read_pointer(file_path: str | Path, *, path: str | None = None) -> LfsPointer | None:
     """有界读取本地文件头部并解析；不把大媒体文件载入内存。"""
-
-    def _read() -> bytes:
-        with open(file_path, 'rb') as stream:
-            return stream.read(_READ_LIMIT)
-
-    return parse_pointer(await asyncio.to_thread(_read), path=path)
+    pointer, _ = await read_pointer_document(file_path, path=path)
+    return pointer
 
 
 def build_pointer(sha256: str, size: int) -> bytes:

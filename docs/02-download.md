@@ -69,10 +69,17 @@ file_download_url (Provider)
 
 ## 完成文件 manifest
 
-- `.inmind_hub/manifest.json` 当前版本为 2，记录固定 commit、文件大小和内容 SHA-256。
-- 同目录、同 commit 的后续下载逐个复核本地文件，匹配时跳过；本地修改、清单损坏或 commit
-  变化会安全回退为重新下载。
-- 版本 1 清单早于普通文件 Git blob 校验，不能证明 raw 内容已经验证，因此不会继续复用。
+- `.inmind_hub/manifest.json` 当前版本为 3，记录固定 commit、本地产物大小和内容 SHA-256。
+  LFS 文件额外记录 `lfs=true` 与已通过 raw Git blob 校验的 pointer 原文；pointer 中的
+  OID/大小必须与本地实体记录一致。除 pointer 的固定协议版本标识外，下载服务地址、
+  签名 URL、查询参数和凭证不写入清单。
+- 同目录、同 commit 的后续下载逐个复核本地文件：普通文件同时核对大小、SHA-256 及
+  Provider 给出的 Git blob 身份（若提供）；LFS 文件用清单 pointer 原文计算 Git blob 身份
+  对照当前 Provider，另核对本地实体大小和 SHA-256 等于 pointer OID。全部匹配才跳过；
+  本地修改、清单损坏、pointer 声明与 Git 身份不符或 commit 变化都会安全回退为重新下载。
+- 版本 1 清单早于普通文件 Git blob 校验；版本 2 的清单尚未保存 LFS pointer 身份，
+  不能证明物化实体与仓库树项对应，因此两种旧清单均不会继续复用。升级后首次运行会重新
+  校验或下载一次，再写出当前版本。
 
 ## 可选 LFS 共享缓存
 

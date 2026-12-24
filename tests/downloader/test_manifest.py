@@ -5,10 +5,47 @@ from __future__ import annotations
 import hashlib
 import json
 
+import pytest
 from werkzeug import Response
 
 from inmind_hub.downloader.manifest import manifest_path
-from tests.downloader.support import COMMIT, DATA, RAW_RE, entry, git_blob_sha, make_downloader
+from tests.downloader.support import (
+    BATCH_URI,
+    COMMIT,
+    DATA,
+    PAYLOAD,
+    RAW_RE,
+    batch_dict,
+    entry,
+    git_blob_sha,
+    json_response,
+    make_downloader,
+    pointer_bytes,
+)
+
+OID = hashlib.sha256(PAYLOAD).hexdigest()
+PTR = pointer_bytes(PAYLOAD)
+
+
+def register_lfs(httpserver, pointer=PTR):
+    counts = {'raw': 0, 'batch': 0, 'object': 0}
+
+    def raw_handler(request):
+        counts['raw'] += 1
+        return Response(response=pointer, content_type='application/octet-stream')
+
+    def batch_handler(request):
+        counts['batch'] += 1
+        return json_response(batch_dict(PAYLOAD, href=httpserver.url_for('/objects/data')))
+
+    def object_handler(request):
+        counts['object'] += 1
+        return Response(response=PAYLOAD, content_type='application/octet-stream')
+
+    httpserver.expect_request(RAW_RE).respond_with_handler(raw_handler)
+    httpserver.expect_request(BATCH_URI, method='POST').respond_with_handler(batch_handler)
+    httpserver.expect_request('/objects/data').respond_with_handler(object_handler)
+    return counts
 
 
 async def test_completed_file_is_skipped_after_hash_verification(httpserver, tmp_path):
@@ -27,13 +64,16 @@ async def test_completed_file_is_skipped_after_hash_verification(httpserver, tmp
     assert first == second
     assert len(requests) == 1
     payload = json.loads(manifest_path(tmp_path).read_text(encoding='utf-8'))
-    assert payload['version'] == 2
+    assert payload['version'] == 3
     assert payload['commit'] == COMMIT
     assert payload['files']['a.json']['size'] == len(DATA)
     assert len(payload['files']['a.json']['sha256']) == 64
+    assert payload['files']['a.json']['lfs'] is False
+    assert payload['files']['a.json']['pointer'] is None
 
 
-async def test_legacy_manifest_is_not_reused(httpserver, tmp_path):
+@pytest.mark.parametrize('version', [1, 2])
+async def test_legacy_manifest_is_not_reused(httpserver, tmp_path, version):
     destination = tmp_path / 'a.json'
     destination.write_bytes(DATA)
     path = manifest_path(tmp_path)
@@ -41,17 +81,72 @@ async def test_legacy_manifest_is_not_reused(httpserver, tmp_path):
     path.write_text(
         json.dumps(
             {
-                'version': 1,
+                'version': version,
                 'commit': COMMIT,
                 'files': {'a.json': {'size': len(DATA), 'sha256': hashlib.sha256(DATA).hexdigest()}},
             }
         ),
         encoding='utf-8',
     )
-    httpserver.expect_oneshot_request(RAW_RE).respond_with_data(DATA)
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return Response(response=DATA)
+
+    httpserver.expect_request(RAW_RE).respond_with_handler(handler)
     async with make_downloader(httpserver, tmp_path) as downloader:
         result = await downloader.download([entry('a.json', len(DATA), git_sha=git_blob_sha(DATA))])
     assert result[0].local.read_bytes() == DATA
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize(
+    'pointer',
+    [PTR, PTR.replace(b'\n', b'\r\n'), PTR.rstrip(b'\n')],
+    ids=['lf', 'crlf', 'no-final-newline'],
+)
+async def test_lfs_manifest_hit_uses_pointer_identity_and_skips_all_transport(httpserver, tmp_path, pointer):
+    counts = register_lfs(httpserver, pointer)
+    pointer_git_sha = git_blob_sha(pointer)
+
+    for _ in range(2):
+        async with make_downloader(httpserver, tmp_path) as downloader:
+            result = await downloader.download([entry('a.bin', len(pointer), git_sha=pointer_git_sha)])
+        assert result[0].size == len(PAYLOAD)
+        assert (tmp_path / 'a.bin').read_bytes() == PAYLOAD
+
+    assert counts == {'raw': 1, 'batch': 1, 'object': 1}
+    payload = json.loads(manifest_path(tmp_path).read_text(encoding='utf-8'))
+    record = payload['files']['a.bin']
+    assert payload['version'] == 3
+    assert record == {'size': len(PAYLOAD), 'sha256': OID, 'lfs': True, 'pointer': pointer.decode('ascii')}
+
+
+async def test_tampered_lfs_file_and_manifest_cannot_forge_provider_git_identity(httpserver, tmp_path):
+    counts = register_lfs(httpserver)
+    pointer_git_sha = git_blob_sha(PTR)
+    async with make_downloader(httpserver, tmp_path) as downloader:
+        result = await downloader.download([entry('a.bin', len(PTR), git_sha=pointer_git_sha)])
+
+    malicious = b'X' * len(PAYLOAD)
+    result[0].local.write_bytes(malicious)
+    path = manifest_path(tmp_path)
+    payload = json.loads(path.read_text(encoding='utf-8'))
+    payload['files']['a.bin'].update(
+        {
+            'size': len(malicious),
+            'sha256': hashlib.sha256(malicious).hexdigest(),
+            'pointer': pointer_bytes(malicious).decode('ascii'),
+        }
+    )
+    path.write_text(json.dumps(payload), encoding='utf-8')
+
+    async with make_downloader(httpserver, tmp_path) as downloader:
+        restored = await downloader.download([entry('a.bin', len(PTR), git_sha=pointer_git_sha)])
+
+    assert restored[0].local.read_bytes() == PAYLOAD
+    assert counts == {'raw': 2, 'batch': 2, 'object': 2}
 
 
 async def test_locally_modified_file_is_downloaded_again(httpserver, tmp_path):

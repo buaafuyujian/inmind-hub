@@ -29,6 +29,12 @@
 - **配置**：`HubConfig` 显式参数 > `INMIND_HUB_*` 环境变量 > 默认值；
   LFS pattern 模板为 HF ∪ ModelScope 并集，支持阈值兜底字面声明。
 
+### 修复
+
+- 下载 manifest 升级为版本 3：分别核对 LFS 实体的 SHA-256/OID 与仓库 pointer 的 Git
+  blob 身份，修复 Gitea 提供 pointer blob SHA 时已完成的 LFS 文件无法命中清单、重复
+  下载整个实体的问题；旧版本清单安全失效并重新校验。
+
 ### 工程化
 
 - CI：GitHub Actions 流水线（ruff check + mypy + pytest 矩阵：ubuntu/windows × py3.10/3.12，

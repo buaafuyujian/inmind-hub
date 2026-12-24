@@ -170,9 +170,12 @@ files = await inmind_hub.download_async(
 ```
 
 下载成功后会在目标目录写入 `.inmind_hub/manifest.json`。同一 commit 的后续下载会逐个
-校验已有文件的大小和 SHA-256，匹配时跳过网络传输；校验失败会正常重下。`.inmind_hub/`
-是元数据保留目录，manifest 损坏时忽略并重建。当前清单版本为 2，版本 1 不会因本地文件仍在
-而继续复用，升级后需要重新校验或下载一次。
+校验已有文件，匹配时跳过网络传输；校验失败会正常重下。当前清单版本为 3：普通文件核对
+大小、SHA-256 与 Git blob 身份；LFS 文件分别核对本地实体大小/SHA-256（等于 OID）和
+pointer 原文相对当前 Provider Git blob SHA 的身份。清单不保存下载服务地址、签名 URL/
+查询参数或凭证，只保存 LFS pointer 协议原文作为身份证明。`.inmind_hub/` 是元数据保留
+目录，manifest 损坏时忽略并重建。版本 1/2 不会因本地文件仍在而继续复用，升级后需要
+重新校验或下载一次。
 
 Gitea Provider 会提供 Git blob SHA，普通文件在落盘前按 Git blob 格式校验 SHA-1/SHA-256。
 续传使用完整 Content-Range 校验；Content-Length 若存在必须等于本次剩余字节数，内容编码必须

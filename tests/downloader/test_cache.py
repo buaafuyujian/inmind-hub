@@ -26,6 +26,7 @@ from tests.downloader.support import (
     ConcurrencyMeter,
     batch_dict,
     entry,
+    git_blob_sha,
     json_response,
     make_concurrent_downloader,
     make_downloader,
@@ -95,8 +96,9 @@ async def test_manifest_hit_does_not_read_cache_again(httpserver, tmp_path):
     register(httpserver, meter)
     downloader = make_downloader(httpserver, tmp_path / 'target', cache_dir=tmp_path / 'cache')
     async with downloader:
-        await downloader.download([entry('a.bin', len(PTR))])
-        await downloader.download([entry('a.bin', len(PTR))])
+        selected = entry('a.bin', len(PTR), git_sha=git_blob_sha(PTR))
+        await downloader.download([selected])
+        await downloader.download([selected])
     assert meter.total == 1
 
 

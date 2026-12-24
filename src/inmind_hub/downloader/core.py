@@ -50,7 +50,7 @@ from ..config import (
 )
 from ..errors import GiteaDownloadError, GiteaLfsInvalidPointer, GiteaLfsInvalidResponse
 from ..http import create_async_client
-from ..lfs import LfsPointer, read_pointer
+from ..lfs import LfsPointer, read_pointer_document
 from ..paths import valid_commit, valid_relative_path
 from ..pool import ClientPool
 from ..progress import TransferHandle
@@ -142,7 +142,7 @@ class Downloader:
         self.progress = progress if progress is not None else TransferHandle()
         self._skip_existing = skip_existing
         self._manifest: dict[str, ManifestEntry] = {}
-        self._hashes: dict[str, str] = {}
+        self._records: dict[str, ManifestEntry] = {}
         self._client = create_async_client(config)
         transport = provider if isinstance(provider, TransportProvider) else None
         self._batch = LfsBatchRequester(
@@ -242,17 +242,13 @@ class Downloader:
         self._manifest = (
             await asyncio.to_thread(load_manifest, self.directory, self._commit) if self._skip_existing else {}
         )
-        self._hashes = {}
+        self._records = {}
         return entries
 
     async def _save_manifest(self, results: Iterable[DownloadedFile]) -> None:
         if not self._skip_existing:
             return
-        records: dict[str, ManifestEntry] = {
-            result.path: {'size': result.size, 'sha256': self._hashes[result.path]}
-            for result in results
-            if result.path in self._hashes
-        }
+        records = {result.path: self._records[result.path] for result in results if result.path in self._records}
         await asyncio.to_thread(write_manifest, self.directory, self._commit, records)
 
     async def download(self, files: Iterable[FileEntry]) -> list[DownloadedFile]:
@@ -366,7 +362,7 @@ class Downloader:
         ):
             self.progress.file_start(self._repo, path, cached['size'])
             self.progress.file_skip(self._repo, path)
-            self._hashes[path] = cached['sha256']
+            self._records[path] = cached
             return DownloadedFile(path=path, local=destination, size=cached['size'])
         self.progress.file_start(self._repo, path, size)
         try:
@@ -381,11 +377,20 @@ class Downloader:
                 on_bytes=lambda count: self.progress.file_bytes(self._repo, path, count),
                 client=client,
             )
-            pointer = await read_pointer(destination, path=path)
+            pointer, pointer_document = await read_pointer_document(destination, path=path)
+            pointer_text: str | None = None
             if pointer:
+                assert pointer_document is not None
+                pointer_text = pointer_document.decode('ascii')
                 destination = await self._materialize_lfs(pointer, destination, registry, path, client)
             local_size = destination.stat().st_size
-            self._hashes[path] = await asyncio.to_thread(file_sha256, destination)
+            digest = await asyncio.to_thread(file_sha256, destination)
+            self._records[path] = {
+                'size': local_size,
+                'sha256': digest,
+                'lfs': pointer is not None,
+                'pointer': pointer_text,
+            }
         except Exception:
             # 观测与传输解耦：进度条坏了不该影响下载结果，反之亦然。
             self.progress.file_failed(self._repo, path)
