@@ -22,6 +22,9 @@ def main() -> int:
     except inmind_hub.InmindHubRetryExhausted as exc:
         print('自动重试后仍失败:', json.dumps(exc.to_dict(), ensure_ascii=False), file=sys.stderr)
         return 1
+    except inmind_hub.DownloadLockTimeout as exc:
+        print('等待同目录下载锁超时:', json.dumps(exc.to_dict(), ensure_ascii=False), file=sys.stderr)
+        return 1
     except inmind_hub.RepositoryError as exc:
         print('仓库访问或传输失败:', json.dumps(exc.to_dict(), ensure_ascii=False), file=sys.stderr)
         return 1

@@ -2,8 +2,8 @@
 
 这些脚本连接真实仓库，不包含模拟服务或硬编码凭证。运行前请先安装 SDK，并设置环境变量。
 
-> **上传警告**：`upload` / `upload_async` 默认使用 replace，清单之外的旧文件会被删除。
-> 需要保留未选择的旧文件时显式使用 `mode='merge'`。请先使用测试仓库和专用分支验证。
+> **上传警告**：所有上传入口默认使用 replace，清单之外的旧文件会被删除。
+> 需要保留未选择的旧文件时显式使用 `mode='merge'`（见进阶示例）。请先使用测试仓库和专用分支验证。
 
 ## 安装
 
@@ -78,3 +78,20 @@ python example/error_handling.py
 ```
 
 同步 `download` / `upload` 不能在已经运行的事件循环中调用；Web 服务或 notebook 中请使用 `download_async` / `upload_async`。
+
+## 进阶示例
+
+可选能力各用一个独立脚本演示，位于 `example/advanced/`，沿用上面的环境变量和上传前设置：
+
+```bash
+# merge 上传：覆盖同名、新增文件，并保留未选择的远端旧文件
+python example/advanced/upload_merge.py
+
+# 上传后开启 verify_remote=True，核对目标 HEAD 与完整远端文件树
+python example/advanced/upload_with_verification.py
+
+# 下载时显式传入 cache_dir，复用已校验的 LFS 共享缓存
+python example/advanced/download_with_cache.py
+```
+
+这些可选能力默认关闭；只有对应脚本显式开启。`verify_remote` 仅支持内置提交器与支持 `remote_tree` 的后端，核验失败抛出 `RemoteVerificationError`。`download_with_cache.py` 默认使用 `./cache/inmind-hub-lfs`，可用 `INMIND_HUB_CACHE_DIR` 覆盖，缓存不会自动清理。同目录下载锁等待超时（`DownloadLockTimeout`）的捕获见 `error_handling.py`。
