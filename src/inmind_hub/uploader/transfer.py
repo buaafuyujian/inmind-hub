@@ -29,6 +29,7 @@ from pathlib import Path
 
 import httpx
 
+from .._http_rules import is_html_media_type
 from ..errors import (
     LfsUploadError,
     LfsVerifyError,
@@ -90,7 +91,7 @@ async def put_entity(
             content=_file_chunks(local_path, chunk_size, track_bytes, digest=digest),
         )
         # S4：成功码白名单 + text/html 拒绝（错误页可能伪装 200）。
-        if response.status_code not in _PUT_OK or _looks_like_html(response):
+        if response.status_code not in _PUT_OK or is_html_media_type(response.headers.get('Content-Type', '')):
             # 携带真实状态码：4xx/3xx 不烧重试预算立即上抛（C15 重试分类依据）。
             error = LfsUploadError('Git LFS 实体上传失败', path=path, status_code=response.status_code)
             retry_after = parse_retry_after(response.headers.get('Retry-After'))
@@ -131,7 +132,7 @@ async def verify_object(
     response: httpx.Response | None = None
     try:
         response = await client.post(url, headers=headers, json={'oid': oid, 'size': size})
-        if response.status_code != 200 or _looks_like_html(response):
+        if response.status_code != 200 or is_html_media_type(response.headers.get('Content-Type', '')):
             # 携带真实状态码：4xx/3xx 不烧重试预算立即上抛（C15 重试分类依据）。
             error = LfsVerifyError('Git LFS 实体验证失败', path=path, status_code=response.status_code)
             retry_after = parse_retry_after(response.headers.get('Retry-After'))
@@ -165,9 +166,3 @@ async def _file_chunks(
             if on_bytes is not None:
                 on_bytes(len(chunk))
             yield chunk
-
-
-def _looks_like_html(response: httpx.Response) -> bool:
-    """S4：text/html 一律视为错误页，不看状态码。"""
-    media_type = response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
-    return 'text/html' in media_type

@@ -6,6 +6,7 @@ from urllib.parse import quote
 
 import httpx
 
+from .._http_rules import is_html_media_type
 from ..committer.base import RemoteTreeEntry, RepoSnapshot
 from ..config import HubConfig
 from ..errors import (
@@ -127,8 +128,7 @@ class GiteaCommitBackend:
         if response.status_code == 404:
             return None
         _raise_for_status(response)
-        media_type = response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
-        if 'text/html' in media_type:
+        if is_html_media_type(response.headers.get('Content-Type', '')):
             # 网关或登录页的 200 HTML 不能被当作 .gitattributes 写入提交。
             raise InvalidProviderResponse('远端文本响应格式无效')
         if len(response.content) > 1024 * 1024:

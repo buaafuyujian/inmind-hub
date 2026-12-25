@@ -12,9 +12,9 @@
 
 from __future__ import annotations
 
-import re
-from urllib.parse import urlsplit
-
+from .._http_rules import HEADER_NAME_RE as HEADER_NAME_RE
+from .._http_rules import is_safe_http_url, normalized_action_headers
+from .._http_rules import origin as origin
 from ..errors import LfsInvalidResponse
 
 # LFS 实体下载允许跟随的重定向状态码（与官方 git-lfs basic transfer 一致）。
@@ -22,18 +22,8 @@ REDIRECT_STATUSES = (301, 302, 303, 307, 308)
 # 重定向链最多允许的总跳数；第 5 跳仍返回 3xx 即视为无限循环/恶意链。
 MAX_REDIRECT_HOPS = 5
 
-# HTTP 请求头名规则（RFC 9110 token）；action.header 的键必须整体匹配，
-# 否则构造请求时可能产生歧义或被中间件改写。
-HEADER_NAME_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
-
 # action 头不允许覆盖逐跳连接语义，也不能借 SDK 向外转发 Cookie。
 FORBIDDEN_ACTION_HEADERS = frozenset({'host', 'cookie', 'proxy-authorization', 'connection', 'transfer-encoding'})
-
-
-def origin(url: str) -> tuple[str, str | None, int]:
-    """返回 (scheme, hostname, port)；端口缺省值按 scheme 补齐，供同源比较。"""
-    parsed = urlsplit(url)
-    return parsed.scheme, parsed.hostname, parsed.port or (443 if parsed.scheme == 'https' else 80)
 
 
 def http_url(value: object, path: str) -> str:
@@ -43,24 +33,7 @@ def http_url(value: object, path: str) -> str:
     无内嵌用户名密码的 HTTP(S)：内嵌凭证会诱导 httpx 生成 Authorization
     头，把用户看不到的凭据发往第三方主机。
     """
-    if not isinstance(value, str):
-        raise LfsInvalidResponse('Git LFS 下载地址无效', path=path)
-    try:
-        parsed = urlsplit(value)
-        valid = (
-            not any(ord(char) <= 32 or ord(char) == 127 for char in value)
-            and '\\' not in value
-            and parsed.scheme in ('http', 'https')
-            and parsed.hostname
-            and not parsed.username
-            and not parsed.password
-            and not parsed.fragment
-        )
-        # 提前拒绝非法端口，避免请求异常携带原始签名 URL。
-        _ = parsed.port
-    except (ValueError, TypeError):
-        valid = False
-    if not valid:
+    if not is_safe_http_url(value):
         raise LfsInvalidResponse('Git LFS 下载地址无效', path=path)
     return value
 
@@ -72,17 +45,7 @@ def action_headers(raw_headers: object, path: str) -> dict[str, str]:
     - FORBIDDEN_ACTION_HEADERS 中的语义级头一律拒绝（SDK 自己管理连接与 Cookie）；
     - HTTP 头大小写不敏感，以 lowercase 存储，避免与默认头重复发送。
     """
-    if not isinstance(raw_headers, dict):
+    out = normalized_action_headers(raw_headers, FORBIDDEN_ACTION_HEADERS)
+    if out is None:
         raise LfsInvalidResponse('Git LFS 下载请求头无效', path=path)
-    out: dict[str, str] = {}
-    for key, value in raw_headers.items():
-        if (
-            not isinstance(key, str)
-            or HEADER_NAME_RE.fullmatch(key) is None
-            or not isinstance(value, str)
-            or any(ord(char) < 32 or ord(char) == 127 for char in value)
-            or key.lower() in FORBIDDEN_ACTION_HEADERS
-        ):
-            raise LfsInvalidResponse('Git LFS 下载请求头无效', path=path)
-        out[key.lower()] = value
     return out

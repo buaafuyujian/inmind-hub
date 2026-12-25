@@ -48,6 +48,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from .._http_rules import is_html_media_type
 from ..errors import (
     DownloadError,
     DownloadHashMismatch,
@@ -279,7 +280,7 @@ async def _stream_once(
                         lfs
                         and state is not None
                         and response.status_code == 200
-                        and _is_html_response(response)
+                        and is_html_media_type(response.headers.get('Content-Type', ''))
                         and not full_restart_attempted
                     ):
                         # 部分存储网关用 HTML 错误页拒绝 Range。仅在本次续传中回退一次，
@@ -500,11 +501,6 @@ def _check_response_etag(response: httpx.Response, previous: str | None, path: s
         raise DownloadSizeMismatch('续传响应内容版本与本地碎片不一致', path=path)
 
 
-def _is_html_response(response: httpx.Response) -> bool:
-    media_type = response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
-    return 'text/html' in media_type
-
-
 def _check_response_headers(response: httpx.Response, expected_bytes: int, path: str) -> None:
     """校验最终数据响应是否仍表示未经转换的剩余文件字节。
 
@@ -512,7 +508,7 @@ def _check_response_headers(response: httpx.Response, expected_bytes: int, path:
     待接收字节数。httpx 会解码压缩内容，而非 identity 编码会让 Range 偏移、
     Git blob 哈希和 LFS OID 的字节语义失去依据，因此在写盘前直接拒绝。
     """
-    if _is_html_response(response):
+    if is_html_media_type(response.headers.get('Content-Type', '')):
         raise DownloadSizeMismatch('下载响应是 HTML 而不是文件内容', path=path)
     encoding = response.headers.get('Content-Encoding')
     if encoding is not None and encoding.strip().lower() != 'identity':

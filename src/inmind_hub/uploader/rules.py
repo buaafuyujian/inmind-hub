@@ -15,17 +15,13 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from typing import NoReturn
-from urllib.parse import urlsplit
 
+from .._http_rules import HEADER_NAME_RE as HEADER_NAME_RE
+from .._http_rules import is_safe_http_url, normalized_action_headers, origin
 from ..errors import LfsUploadError, LfsVerifyError
 from ..paths import valid_branch_name as valid_branch_name
-
-# HTTP 请求头名规则（RFC 9110 token）；action.header 的键必须整体匹配，
-# 否则构造请求时可能产生歧义或被中间件改写。
-HEADER_NAME_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 
 # S3：action 头不允许覆盖逐跳连接语义，也不能让服务端伪造 body 长度或换 UA。
 FORBIDDEN_ACTION_HEADERS = frozenset({'host', 'content-length', 'transfer-encoding', 'connection'})
@@ -37,17 +33,6 @@ class ActionPlan:
 
     url: str
     headers: dict[str, str]
-
-
-# ---------------------------------------------------------------------------
-# 同源判断
-# ---------------------------------------------------------------------------
-
-
-def origin(url: str) -> tuple[str, str | None, int]:
-    """返回 (scheme, hostname, port)；端口缺省值按 scheme 补齐，供同源比较。"""
-    parsed = urlsplit(url)
-    return parsed.scheme, parsed.hostname, parsed.port or (443 if parsed.scheme == 'https' else 80)
 
 
 # ---------------------------------------------------------------------------
@@ -67,24 +52,7 @@ def upload_url(value: object, path: str, *, verify: bool) -> str:
     只允许无内嵌凭证的 HTTP(S)：href 里若带 user:pass@，httpx 会据此生成
     Authorization 头，把用户看不到的凭据发往该主机（无论同源还是跨源）。
     """
-    if not isinstance(value, str):
-        _raise_direction('Git LFS 上传地址无效', path, verify=verify)
-    try:
-        parsed = urlsplit(value)
-        valid = (
-            not any(ord(char) <= 32 or ord(char) == 127 for char in value)
-            and '\\' not in value
-            and parsed.scheme in ('http', 'https')
-            and parsed.hostname
-            and not parsed.username
-            and not parsed.password
-            and not parsed.fragment
-        )
-        # 提前拒绝非法端口，避免请求异常携带原始签名 URL。
-        _ = parsed.port
-    except (ValueError, TypeError):
-        valid = False
-    if not valid:
+    if not is_safe_http_url(value):
         _raise_direction('Git LFS 上传地址无效', path, verify=verify)
     return value
 
@@ -98,19 +66,9 @@ def action_headers(raw: object, path: str, *, verify: bool) -> dict[str, str]:
     - FORBIDDEN_ACTION_HEADERS 中的语义级头一律拒绝（SDK 自己管理连接与
       实体长度，服务端伪造 content-length 会截断或撑爆实体）。
     """
-    if not isinstance(raw, dict):
+    out = normalized_action_headers(raw, FORBIDDEN_ACTION_HEADERS)
+    if out is None:
         _raise_direction('Git LFS 上传请求头无效', path, verify=verify)
-    out: dict[str, str] = {}
-    for key, value in raw.items():
-        if (
-            not isinstance(key, str)
-            or HEADER_NAME_RE.fullmatch(key) is None
-            or not isinstance(value, str)
-            or any(ord(char) < 32 or ord(char) == 127 for char in value)
-            or key.lower() in FORBIDDEN_ACTION_HEADERS
-        ):
-            _raise_direction('Git LFS 上传请求头无效', path, verify=verify)
-        out[key.lower()] = value
     out.pop('user-agent', None)  # S3：无论服务端给什么 UA 都丢弃
     return out
 

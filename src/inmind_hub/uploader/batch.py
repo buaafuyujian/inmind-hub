@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, cast
 
 import httpx
 
+from .._http_rules import media_type
 from ..errors import LfsUploadError, PublishTimeout
 from ..http import raise_for_unexpected_status
 from ..lfs import LfsActionMap
@@ -90,7 +91,7 @@ class LfsBatchRequester:
             # S4：非 200 与非 JSON 媒体类型分别处理，保留真实 HTTP 状态码。
             if response.status_code != 200:
                 raise_for_unexpected_status(response, LfsUploadError, message='Git LFS 对象申请失败')
-            if _media_type(response) not in _BATCH_JSON_TYPES:
+            if media_type(response.headers.get('Content-Type', '')) not in _BATCH_JSON_TYPES:
                 raise LfsUploadError('Git LFS 对象申请失败', retryable=False)
             try:
                 payload = response.json()
@@ -155,7 +156,3 @@ def _parse_batch(payload: object, expected: dict[str, UploadArtifact]) -> list[t
     if seen != set(expected):
         raise LfsUploadError('Git LFS 对象申请不完整')
     return actions
-
-
-def _media_type(response: httpx.Response) -> str:
-    return response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
