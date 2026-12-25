@@ -43,7 +43,13 @@
   e2e 默认不跑）。
 - 打包：PEP 561 `py.typed` 标记、PEP 639 SPDX license 表达式。
 - 测试：tests/ 按 src 结构分子目录（downloader/uploader/committer/providers），
-  共享设施收口于各子包 support 模块。
+  共享设施收口于各子包 support、根 `conftest.py`/`concurrency.py` 与 `e2e/support.py`。
+- 传输与编排职责整理（行为等价，无公开 API 变更）：上传本地扫描下沉到包内私有 `uploader/scanning.py`；
+  下载两种落地策略共用缺失文件流水线，元数据目录名与保留路径谓词统一来源；重试默认值由
+  `config.py` 私有常量统一提供；库内异常引用改用规范中立名（旧名兼容别名保留）；HTTP 方向规则
+  复用私有 `_http_rules.py` 的语法/安全原语。
+- 适配与测试支撑整理：Gitea 适配器与上传支撑层的认证、探测、失败装饰重复收口为私有 helper；
+  测试共享临时 HTTP 服务工厂、并发计量器与 e2e REST/清理辅助，不改变断言或清理语义。
 ### 变更
 
 - 全量下载（`paths=None`）改为强制精确镜像：先下载并校验缺失内容到内部暂存，再通过

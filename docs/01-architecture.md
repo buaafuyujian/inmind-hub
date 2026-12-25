@@ -33,6 +33,8 @@
 `HubBackend` 再组合 `RepoApi` 和 `CommitProbe`，形成上传/下载完整后端契约。目前仅内置 `GiteaBackend`，其内部组合
 `GiteaProvider` 与 `GiteaCommitBackend`；通用传输层不依赖 Gitea REST 路径。内置 Dulwich merge 另通过
 `MergeRepoApi` 获取 base tree 和必要的远端文本，replace 不引入这部分读取。
+HTTP 方向规则仍由 `downloader/rules.py` 与 `uploader/rules.py` 各自持有策略与业务异常；同源判断、
+无凭据 URL/请求头语法与媒体类型解析等私有原语集中在 `_http_rules.py`，不构成公开导出。
 
 ## 同步与异步（D4 修订）
 
@@ -57,6 +59,7 @@ inmind_hub/
 │   ├── errors.py               # 异常与错误码体系
 │   ├── retry.py                # 异步指数退避
 │   ├── http.py                 # httpx Client 工厂：trust_env=False、UA、超时
+│   ├── _http_rules.py          # 私有 HTTP 语法/安全原语：同源、URL/请求头校验、媒体类型
 │   ├── git_transport.py        # Dulwich 传输工厂：认证、连接/读取超时
 │   ├── filters.py              # 观察型 HTTP 过滤链与内建脱敏日志
 │   ├── middlewares.py          # 改写型 HTTP transport 中间件与异常脱敏日志
@@ -73,9 +76,9 @@ inmind_hub/
 │   │   ├── __init__.py         # 下载器公开导出
 │   │   ├── artifacts.py        # 不可变传输请求、核验产物与下载结果模型
 │   │   ├── core.py             # Downloader：只负责下载、核验、并发与 LFS 去重
-│   │   ├── policy.py           # DownloadSyncPolicy 接口与增量/强制全量实现
+│   │   ├── policy.py           # DownloadSyncPolicy 接口、共享缺失文件流水线与增量/强制全量实现
 │   │   ├── publication.py      # 全量暂存目录事务、幂等发布与恢复，不接触网络
-│   │   ├── manifest.py         # 版本 3 清单：本地实体身份与 pointer Git 身份
+│   │   ├── manifest.py         # 版本 3 清单与元数据目录名/保留路径谓词
 │   │   ├── transfer.py         # raw/LFS 单文件传输、重定向与原子落盘
 │   │   ├── batch.py            # 下载方向 LFS Batch 协议
 │   │   ├── registry.py         # LFS oid 并发去重
@@ -84,7 +87,8 @@ inmind_hub/
 │   │   └── pool.py             # 包级 ClientPool 的兼容 re-export
 │   ├── uploader/
 │   │   ├── __init__.py         # 上传器公开导出
-│   │   ├── orchestrate.py      # 本地扫描、LFS、提交与结果核对的完整编排
+│   │   ├── orchestrate.py      # 发布级编排（LFS、建树、提交、恢复与远端核验），扫描委托 scanning
+│   │   ├── scanning.py         # 包内私有本地扫描：清单规整、LFS 判定/哈希、有界并发与阈值字面模式
 │   │   ├── core.py             # LFS 实体去重、分批与并发上传
 │   │   ├── transfer.py         # 单对象 PUT 与 verify
 │   │   ├── batch.py            # 上传方向 LFS Batch 协议
@@ -100,7 +104,8 @@ inmind_hub/
 │       ├── gitea_commit.py     # Gitea 仓库快照与提交结果核对后端
 │       └── gitlab.py           # GitLab 占位实现，方法抛 NotImplementedError
 └── tests/
-    ├── conftest.py             # 公共测试夹具
+    ├── concurrency.py          # 测试共享并发计量器
+    ├── conftest.py             # 公共测试夹具（含临时 HTTP 服务工厂）
     ├── test_config.py          # 配置与默认值
     ├── test_gitattributes.py   # gitattributes 匹配与字面模式
     ├── test_errors.py          # 异常与错误码
@@ -135,6 +140,7 @@ inmind_hub/
     │   ├── test_gitea_commit.py # Gitea 上传提交后端契约
     │   └── test_gitlab.py      # GitLab 占位行为
     └── e2e/
+        ├── support.py            # 真实环境 e2e REST/清理辅助
         ├── test_committer_e2e.py # 真实 Gitea 提交联调
         ├── test_download_e2e.py  # 真实 Gitea 强制全量/增量/LFS 下载联调
         └── test_upload_e2e.py    # 真实 Gitea 上传联调

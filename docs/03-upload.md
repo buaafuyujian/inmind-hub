@@ -35,6 +35,7 @@
 
 - 扫描复用 `max_workers` 上限，单 worker 保留原串行路径；结果按下标保序。
 - 多个文件同时失败时抛最小输入序号异常，取消时等待 worker 协程收尾。
+- 扫描实现位于包内私有 `uploader/scanning.py`，发布级流程仍由 `orchestrate.upload_files` 编排；该模块不属于公开导出。
 
 ## 上传内容一致性
 
