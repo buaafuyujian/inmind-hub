@@ -436,6 +436,29 @@ async def test_list_files_recursive_truncated_requests_fallback(httpserver):
         assert await provider.list_files_recursive(REPO, SHA) is None
 
 
+async def test_list_files_recursive_accepts_gitea_empty_tree_null(httpserver):
+    httpserver.expect_request(f'{API}/git/trees/{SHA}', query_string={'recursive': 'true'}).respond_with_json(
+        {'sha': SHA, 'tree': None, 'truncated': False, 'total_count': 0, 'page': 1}
+    )
+    async with GiteaProvider(make_config(httpserver, max_retries=0)) as provider:
+        assert await provider.list_files_recursive(REPO, SHA) == []
+
+
+@pytest.mark.parametrize(
+    'payload',
+    [
+        {'sha': SHA, 'tree': None, 'truncated': False},
+        {'sha': SHA, 'tree': None, 'truncated': False, 'total_count': 1},
+        {'sha': SHA, 'tree': None, 'truncated': False, 'total_count': False},
+    ],
+)
+async def test_list_files_recursive_rejects_unproven_null_tree(httpserver, payload):
+    httpserver.expect_request(f'{API}/git/trees/{SHA}', query_string={'recursive': 'true'}).respond_with_json(payload)
+    async with GiteaProvider(make_config(httpserver)) as provider:
+        with pytest.raises(GiteaInvalidResponse):
+            await provider.list_files_recursive(REPO, SHA)
+
+
 async def test_metadata_transient_500_is_retried(httpserver):
     attempts = 0
 

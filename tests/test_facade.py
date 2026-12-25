@@ -99,6 +99,7 @@ async def test_async_download_via_package_facade(httpserver, tmp_path):
 
 def test_download_selected_paths(httpserver, tmp_path):
     expect_branch(httpserver)
+    (tmp_path / 'keep-user-file.txt').write_bytes(b'keep')
     httpserver.expect_request(f'{API}/contents/dir', query_string={'ref': COMMIT}).respond_with_json(
         [
             {'name': 'a.json', 'path': 'dir/a.json', 'type': 'file', 'size': len(PAYLOAD), 'sha': BLOB_SHA},
@@ -113,6 +114,28 @@ def test_download_selected_paths(httpserver, tmp_path):
 
     assert [item.path for item in results] == ['dir/a.json']
     assert not (tmp_path / 'dir/b.json').exists()
+    assert (tmp_path / 'keep-user-file.txt').read_bytes() == b'keep'
+
+
+def test_full_download_is_exact_remote_mirror(httpserver, tmp_path):
+    expect_branch(httpserver)
+    files = [entry('dir/current.json', len(PAYLOAD))]
+    expect_tree(httpserver, files)
+    httpserver.expect_request(RAW_RE).respond_with_data(PAYLOAD)
+    (tmp_path / 'dir').mkdir()
+    (tmp_path / 'dir' / 'old.json').write_bytes(b'stale')
+    (tmp_path / 'untracked.txt').write_bytes(b'user file')
+
+    results = inmind_hub.download(make_config(httpserver), 'owner/repo', 'main', tmp_path)
+
+    assert [item.path for item in results] == ['dir/current.json']
+    assert (tmp_path / 'dir' / 'current.json').read_bytes() == PAYLOAD
+    assert not (tmp_path / 'dir' / 'old.json').exists()
+    assert not (tmp_path / 'untracked.txt').exists()
+    assert sorted(path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob('*') if path.is_file()) == [
+        '.inmind_hub/manifest.json',
+        'dir/current.json',
+    ]
 
 
 def test_sync_upload_via_package_facade(httpserver, tmp_path):

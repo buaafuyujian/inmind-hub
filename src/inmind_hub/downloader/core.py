@@ -1,13 +1,7 @@
-"""下载编排：目录树落位、pointer 识别、LFS 实体替换、并发调度、结果汇总。
+"""下载传输与核验：按策略给出的明确目标下载，返回已验证产物与身份记录。
 
-Downloader 不直接处理网络细节，它只做五件事：
-
-1. 按仓库相对路径生成本地目标文件（``directory/<path>``）；
-2. 先按 REST raw 地址下载（可能是普通文件，也可能只是 LFS pointer）；
-3. 读到 pointer 时改用 LFS Batch 下载真实实体；同一 oid 只下载一次，
-   重复出现的 pointer 从首个产物复制到各自路径（并发去重表 registry）；
-4. 以 ``config.max_workers`` 个协程并发推进各文件（client 工作池限流）；
-5. 汇总为 DownloadedFile 列表返回。
+Downloader 只负责传输、校验、并发和进度，不决定哪些路径可复用、是否清理
+其他文件或 manifest 如何提交；这些由 ``policy`` 与 ``publication`` 分层处理。
 
 为什么要"先下 raw 再识别 pointer"：Gitea 的 raw 端点对 LFS 文件返回的是
 pointer 文本而不是实体，pointer 只有 100+ 字节，这一跳成本很低；而是否
@@ -22,20 +16,16 @@ pointer 文本而不是实体，pointer 只有 100+ 字节，这一跳成本很�
 - 同一 oid 的并发 pointer：owner 下载、waiter 复用（见 registry 模块）。
 - download() 自身被取消时同样取消全部任务并等待收尾，不泄漏协程。
 
-安全/可移植约定（对应 Label Studio 契约）：
-
-- 仓库路径经 local_paths 校验后拼接，拒绝目录逃逸、Windows 非法名称和路径冲突；
-- 返回值不含服务地址、Token 或 LFS 授权头；
-- 既有单文件契约测试依赖 ``_client``/``_stream``/``_lfs_action`` 的委托
-  形式，新增 client 参数仅服务并发路径，默认行为不变。
+安全约定：异常与返回值不含服务地址、Token 或 LFS 授权头；本地路径与目录
+发布边界由策略和目录事务负责。低层 ``download``/``download_serial`` 保持
+增量兼容语义，公共门面按调用形态选择策略。
 """
 
 from __future__ import annotations
 
 import asyncio
 import shutil
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from urllib.parse import quote
 
@@ -56,30 +46,13 @@ from ..pool import ClientPool
 from ..progress import TransferHandle
 from ..providers.base import FileEntry, RepoBackend, TransportProvider
 from ..retry import RetryPolicy
+from .artifacts import DownloadedFile, FetchRequest, VerifiedArtifact
 from .batch import LfsBatchRequester
 from .cache import LfsCache
-from .directory_lock import directory_lock
-from .local_paths import destination_for, plan_destinations
-from .manifest import (
-    MANIFEST_RELATIVE_PATH,
-    ManifestEntry,
-    file_sha256,
-    load_manifest,
-    manifest_entry_matches,
-    write_manifest,
-)
+from .manifest import ManifestEntry, file_sha256
 from .registry import OidRegistry
 from .rules import MAX_REDIRECT_HOPS
 from .transfer import stream_file_to_disk
-
-
-@dataclass(frozen=True)
-class DownloadedFile:
-    """单个下载产物；local 为目录树中的本地路径，path 为仓库相对路径。"""
-
-    path: str
-    local: Path
-    size: int
 
 
 def _raise_not_file(path: str) -> int:
@@ -141,8 +114,6 @@ class Downloader:
         # 显式传入同一句柄则是调用方主动要求的聚合视图。
         self.progress = progress if progress is not None else TransferHandle()
         self._skip_existing = skip_existing
-        self._manifest: dict[str, ManifestEntry] = {}
-        self._records: dict[str, ManifestEntry] = {}
         self._client = create_async_client(config)
         transport = provider if isinstance(provider, TransportProvider) else None
         self._batch = LfsBatchRequester(
@@ -233,62 +204,64 @@ class Downloader:
         )
         return await requester.request_download_action(pointer, path=path)
 
-    async def _prepare_entries(self, files: Iterable[FileEntry]) -> list[FileEntry]:
-        entries = list(files)
-        reserved = MANIFEST_RELATIVE_PATH.parts[0]
-        if any(entry.path == reserved or entry.path.startswith(f'{reserved}/') for entry in entries):
-            raise ValueError(f'仓库路径使用了下载元数据保留目录: {reserved}/')
-        plan_destinations(self.directory, (entry.path for entry in entries))
-        self._manifest = (
-            await asyncio.to_thread(load_manifest, self.directory, self._commit) if self._skip_existing else {}
-        )
-        self._records = {}
-        return entries
+    @property
+    def lock_timeout(self) -> float:
+        return self._download_lock_timeout
 
-    async def _save_manifest(self, results: Iterable[DownloadedFile]) -> None:
-        if not self._skip_existing:
-            return
-        # 清单是该 commit 的累积核验记录：部分下载只更新本次成功路径，保留其他路径。
-        records = dict(self._manifest)
-        for result in results:
-            if result.path in self._records:
-                records[result.path] = self._records[result.path]
-        await asyncio.to_thread(write_manifest, self.directory, self._commit, records)
+    @property
+    def skip_existing(self) -> bool:
+        return self._skip_existing
+
+    @property
+    def commit(self) -> str:
+        return self._commit
+
+    def report_cache_hit(self, path: str, size: int) -> None:
+        """进度语义：已核验本地文件从实际网络流量中注销。"""
+        self.progress.file_start(self._repo, path, size)
+        self.progress.file_skip(self._repo, path)
 
     async def download(self, files: Iterable[FileEntry]) -> list[DownloadedFile]:
-        """完整下载所有文件后才返回；同一目标目录的本地事务跨进程互斥。
+        """低层下载入口保持默认增量语义；公共门面会按调用形态选择策略。"""
+        from .policy import IncrementalSyncPolicy
 
-        固定数量的 worker 并发领取文件，失败 fail-fast：抛序号最小的
-        失败（带 path），未开始的文件不再下载。
-        """
-        async with directory_lock(self.directory, self._download_lock_timeout):
-            entries = await self._prepare_entries(files)
-            if not entries:
-                return []
-            # 池大小取 min(max_workers, 文件数)：小批次不空转客户端，池即限流器。
-            # max_workers=1 时池与任务调度是纯开销，直接走已加锁的串行路径。
-            if self._max_workers == 1:
-                return await self._download_serial(entries)
-            return await self._download_concurrent(entries)
+        return await IncrementalSyncPolicy(skip_existing=self._skip_existing).run(self, files)
 
-    async def _download_concurrent(self, entries: list[FileEntry]) -> list[DownloadedFile]:
-        """在目录锁内执行并发下载；调用方负责完成条目准备。"""
-        worker_count = min(self._max_workers, len(entries))
+    async def download_serial(self, files: Iterable[FileEntry]) -> list[DownloadedFile]:
+        """兼容直接串行下载：保持增量语义和逐文件顺序。"""
+        from .policy import IncrementalSyncPolicy
+
+        return await IncrementalSyncPolicy(skip_existing=self._skip_existing, serial=True).run(self, files)
+
+    async def fetch(self, requests: Sequence[FetchRequest], *, serial: bool = False) -> list[VerifiedArtifact]:
+        """只负责把请求下载到指定位置并核验，不决定清单位置或目录清理。"""
+        if not requests:
+            return []
+        if serial or self._max_workers == 1:
+            return await self._fetch_serial(requests)
+        return await self._fetch_concurrent(requests)
+
+    async def _fetch_serial(self, requests: Sequence[FetchRequest]) -> list[VerifiedArtifact]:
+        registry = OidRegistry()
+        return [await self._fetch_one(request, registry, self._client) for request in requests]
+
+    async def _fetch_concurrent(self, requests: Sequence[FetchRequest]) -> list[VerifiedArtifact]:
+        worker_count = min(self._max_workers, len(requests))
         pool = ClientPool(self._config, worker_count)
         registry = OidRegistry()
-        results: list[DownloadedFile | None] = [None] * len(entries)
+        results: list[VerifiedArtifact | None] = [None] * len(requests)
         failures: dict[int, BaseException] = {}
         next_index = 0
 
         async def worker() -> None:
             """循环领取文件，避免为整个清单预建协程。"""
             nonlocal next_index
-            while next_index < len(entries):
+            while next_index < len(requests):
                 # 单事件循环内领取与递增之间没有 await，无需额外加锁。
                 index = next_index
                 next_index += 1
                 try:
-                    await self._run_one(index, entries[index], registry, pool, results)
+                    await self._run_one(index, requests[index], registry, pool, results)
                 except asyncio.CancelledError:
                     raise
                 except BaseException as exc:
@@ -300,74 +273,42 @@ class Downloader:
             try:
                 await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
             except BaseException:
-                # download() 自身被取消（或 wait 出现异常）：取消全部 worker 并
-                # 等待收尾，避免泄漏在途协程，原异常继续向上传播。
                 for task in tasks:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
                 raise
-            # fail-fast：取消其余 worker，并等待所有 worker 收尾。
             for task in tasks:
                 if not task.done():
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            # 多个文件几乎同时失败时，按文件序号取最小的真实异常抛出。
             if failures:
                 raise failures[min(failures)]
-            # 无失败时全部任务已完成；results 按下标落位，天然保序。
-            completed = [result for result in results if result is not None]
-            await self._save_manifest(completed)
-            return completed
+            return [result for result in results if result is not None]
         finally:
             await pool.aclose()
-
-    async def download_serial(self, files: Iterable[FileEntry]) -> list[DownloadedFile]:
-        """串行下载；直接调用时与并发入口共用同一目录锁。"""
-        async with directory_lock(self.directory, self._download_lock_timeout):
-            entries = await self._prepare_entries(files)
-            return await self._download_serial(entries)
-
-    async def _download_serial(self, entries: list[FileEntry]) -> list[DownloadedFile]:
-        """在目录锁内逐文件 await，输入必须由 _prepare_entries() 准备。"""
-        if not entries:
-            return []
-        registry = OidRegistry()
-        results: list[DownloadedFile] = []
-        for entry in entries:
-            results.append(await self._download_one(entry, registry, self._client))
-        await self._save_manifest(results)
-        return results
 
     async def _run_one(
         self,
         index: int,
-        entry: FileEntry,
+        request: FetchRequest,
         registry: OidRegistry,
         pool: ClientPool,
-        results: list[DownloadedFile | None],
+        results: list[VerifiedArtifact | None],
     ) -> None:
-        """从池中检出客户端、下载单个文件、结果按下标落位。"""
         async with pool.checkout() as client:
-            results[index] = await self._download_one(entry, registry, client)
+            results[index] = await self._fetch_one(request, registry, client)
 
-    async def _download_one(
+    async def _fetch_one(
         self,
-        entry: FileEntry,
+        request: FetchRequest,
         registry: OidRegistry,
         client: httpx.AsyncClient,
-    ) -> DownloadedFile:
-        """下载单个条目：raw 落盘 → pointer 识别 → LFS 实体替换（或复用）。"""
+    ) -> VerifiedArtifact:
+        """下载并核验单个条目到明确目标，返回实体身份记录而不写 manifest。"""
+        entry = request.entry
         path = entry.path
         size = entry.size if type(entry.size) is int else _raise_not_file(path)
-        destination = destination_for(self.directory, path)
-        cached = self._manifest.get(path)
-        if cached is not None and await asyncio.to_thread(
-            manifest_entry_matches, cached, destination, expected_git_sha=entry.git_sha
-        ):
-            self.progress.file_start(self._repo, path, cached['size'])
-            self.progress.file_skip(self._repo, path)
-            self._records[path] = cached
-            return DownloadedFile(path=path, local=destination, size=cached['size'])
+        destination = request.destination
         self.progress.file_start(self._repo, path, size)
         try:
             url, headers = self._provider.file_download_url(self._repo, self._commit, path)
@@ -389,18 +330,17 @@ class Downloader:
                 destination = await self._materialize_lfs(pointer, destination, registry, path, client)
             local_size = destination.stat().st_size
             digest = await asyncio.to_thread(file_sha256, destination)
-            self._records[path] = {
+            record: ManifestEntry = {
                 'size': local_size,
                 'sha256': digest,
                 'lfs': pointer is not None,
                 'pointer': pointer_text,
             }
         except Exception:
-            # 观测与传输解耦：进度条坏了不该影响下载结果，反之亦然。
             self.progress.file_failed(self._repo, path)
             raise
         self.progress.file_done(self._repo, path)
-        return DownloadedFile(path=path, local=destination, size=local_size)
+        return VerifiedArtifact(path=path, destination=destination, size=local_size, record=record)
 
     async def _materialize_lfs(
         self,

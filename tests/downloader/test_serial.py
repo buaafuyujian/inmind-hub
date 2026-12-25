@@ -1,7 +1,7 @@
 """download_serial 与 max_workers=1 路由的测试（C10 补：串行/并发双实现保留）。
 
 串行版必须满足：
-- 结果顺序与输入一致、内容完整（与并发版同一套 _download_one 逻辑）；
+- 结果顺序与输入一致、内容完整（与并发版同一套 _fetch_one 逻辑）；
 - download(max_workers=1) 自动路由到串行路径；
 - 失败即抛、已下载结果不静默吞掉（与并发 fail-fast 语义一致）。
 """
@@ -49,24 +49,16 @@ async def test_download_routes_to_serial_when_single_worker(threaded_server, tmp
 
     async with make_concurrent_downloader(threaded_server, tmp_path, max_workers=1) as downloader:
         calls = []
-        original = downloader._download_serial
-        original_prepare = downloader._prepare_entries
-        prepare_calls = []
+        original = downloader._fetch_serial
 
-        async def spy(files):
+        async def spy(requests):
             calls.append(True)
-            return await original(files)
+            return await original(requests)
 
-        async def prepare_spy(files):
-            prepare_calls.append(True)
-            return await original_prepare(files)
-
-        downloader._download_serial = spy
-        downloader._prepare_entries = prepare_spy
+        downloader._fetch_serial = spy
         results = await downloader.download(files)
 
     assert calls == [True]
-    assert prepare_calls == [True]
     assert len(results) == 5
     # 串行路径确实没有并发
     assert meter.max_seen == 1

@@ -238,16 +238,22 @@ class GiteaProvider:
             params={'recursive': 'true'},
             not_found=GiteaFileNotFound,
         )
-        if not isinstance(payload, dict) or not isinstance(payload.get('tree'), list):
+        if not isinstance(payload, dict):
             raise GiteaInvalidResponse()
         if payload.get('truncated') is True:
             return None
         if payload.get('truncated') is not False:
             raise GiteaInvalidResponse()
+        rows = payload.get('tree')
+        if rows is None and type(payload.get('total_count')) is int and payload['total_count'] == 0:
+            # Gitea 对空树编码为 tree: null、total_count: 0，而非空 JSON 数组。
+            return []
+        if not isinstance(rows, list):
+            raise GiteaInvalidResponse()
         entries: list[FileEntry] = []
         seen: set[str] = set()
         directories: set[str] = set()
-        for row in payload['tree']:
+        for row in rows:
             if not isinstance(row, dict) or not valid_relative_path(row.get('path')):
                 raise GiteaInvalidResponse()
             filename = row['path']

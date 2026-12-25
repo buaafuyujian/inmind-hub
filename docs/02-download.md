@@ -28,6 +28,44 @@ file_download_url (Provider)
 
 注意：httpx 与 requests 在 Cookie 处理、重定向钩子、流式 API 上有差异，M0 平移时逐条写契约测试对照现有行为。
 
+## 落地策略与强制全量事务
+
+传输层只把远端条目下载并核验到调用方指定的位置，返回实体大小与 manifest 记录；本地复用、
+目录更新和清理由独立的同步策略负责。当前内部接口 `DownloadSyncPolicy` 有两个实现：
+
+- `IncrementalSyncPolicy`：显式 `paths` 使用。直接写正式目录，只更新选中路径并合并 manifest
+  记录；不删除未选择文件、未跟踪内容或空目录。
+- `ExactSyncPolicy`：`paths=None` 使用。强制把目标目录与当前 commit 的可下载普通文件树同步；
+  公共入口自动选择，不增加公开模式参数。未来新的落地语义实现同一 `run` 生命周期即可复用
+  目录锁、遗留事务恢复和传输服务。
+
+全量的阶段与失败边界：
+
+1. 在目录锁内先调用 `PublicationTransaction.recover`：存在发布日志时向前完成，不存在日志
+   时清除上次异常残留的暂存；日志或暂存损坏时失败关闭，不清理正式目录。
+2. 同 commit 的 manifest 只在本地路径为不经过链接分量的普通文件且身份核验通过时复用；
+   缺失、变更或本地类型冲突的文件下载到 `.inmind_hub/sync/staging/<仓库路径>` 并完成
+   既有大小、Git blob、pointer 和 LFS SHA-256 校验。此阶段不修改正式目录。
+3. 全部产物就绪后写入 `.inmind_hub/sync/journal.json`（内部版本 1，只含目标 commit 与
+   manifest 文档，不含下载 URL、认证头或凭证），再进入提交。
+4. 发布先再次确认每个产物要么已正确落位、要么暂存在正确位置，然后替换冲突项并移动暂存
+   文件；随后删除顶层 `.inmind_hub` 之外所有不在期望清单中的文件、链接、目录和残留片段，
+   最后写 manifest 并删除整个 `.inmind_hub/sync`。
+5. 恢复对同一日志幂等向前：已正确落位的文件跳过，剩余暂存继续发布，再执行清理并写回
+   manifest。发布线程或阻塞文件操作的取消会等待该操作完成后再传播，目录锁不会提前释放。
+   下载阶段失败或取消则清理本次暂存，正式目录保持旧状态；已写入的 LFS 共享缓存是独立且
+   内容寻址的已验证对象，不在回滚范围内。
+
+强制全量会删除远端没有的一切非 `.inmind_hub` 内容，包括未跟踪文件、本地修改、符号链接、
+空目录、碎片及 `.git`，不提供冲突模式或危险目录保护。发布不跟随目标链接去写外部位置，
+而是删除冲突链接本身并按远端类型落位。其持久化与现有 manifest 同属进程级原子替换，不承诺
+断电级目录 fsync；恢复覆盖已写入日志后的进程中断与可处理 I/O 失败，遇到权限、占用或磁盘
+不足等错误会明确失败。
+
+真实 Gitea 回归位于 `tests/e2e/test_download_e2e.py`，默认非 e2e 套件会跳过；在提供
+`INMIND_HUB_BASE_URL`、`INMIND_HUB_TOKEN` 与测试仓库配置后，通过 `pytest -m e2e tests/e2e`
+使用专用随机分支验证强制全量、真实提交更新、部分保留与 LFS 链路，结束后删除分支。
+
 ## M1 新增：并发模型
 
 - 固定数量的 worker 通过共享索引领取文件，最多创建 min(max_workers, 文件数) 个协程；
@@ -41,7 +79,7 @@ file_download_url (Provider)
 
 ## 进度上报（D10）
 
-下载/上传均返回 TransferHandle：
+下载/上传入口接受可选 `progress=TransferHandle()`，供调用方主动查询或订阅：
 
 - 主动查询：`handle.snapshot()` 返回线程安全快照（files_total / files_done / files / bytes_done / bytes_total）。
 - 回调：`handle.on_event(callback)` 注册并返回取消函数；事件为 `file_start` / `file_bytes` / `file_done` / `file_failed`。

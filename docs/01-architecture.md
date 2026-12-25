@@ -71,7 +71,11 @@ inmind_hub/
 │   ├── py.typed                # PEP 561 类型信息标记
 │   ├── downloader/
 │   │   ├── __init__.py         # 下载器公开导出
-│   │   ├── core.py             # 下载编排、并发调度与结果汇总
+│   │   ├── artifacts.py        # 不可变传输请求、核验产物与下载结果模型
+│   │   ├── core.py             # Downloader：只负责下载、核验、并发与 LFS 去重
+│   │   ├── policy.py           # DownloadSyncPolicy 接口与增量/强制全量实现
+│   │   ├── publication.py      # 全量暂存目录事务、幂等发布与恢复，不接触网络
+│   │   ├── manifest.py         # 版本 3 清单：本地实体身份与 pointer Git 身份
 │   │   ├── transfer.py         # raw/LFS 单文件传输、重定向与原子落盘
 │   │   ├── batch.py            # 下载方向 LFS Batch 协议
 │   │   ├── registry.py         # LFS oid 并发去重
@@ -132,6 +136,7 @@ inmind_hub/
     │   └── test_gitlab.py      # GitLab 占位行为
     └── e2e/
         ├── test_committer_e2e.py # 真实 Gitea 提交联调
+        ├── test_download_e2e.py  # 真实 Gitea 强制全量/增量/LFS 下载联调
         └── test_upload_e2e.py    # 真实 Gitea 上传联调
 ```
 

@@ -10,6 +10,7 @@ from .committer import CommitMode, Committer, GitattributesPolicy
 from .config import HubConfig
 from .directory import collect_directory_files
 from .downloader import DownloadedFile, Downloader
+from .downloader.policy import ExactSyncPolicy, IncrementalSyncPolicy
 from .errors import BranchNotFound, RepositoryFileNotFound
 from .paths import valid_relative_path
 from .progress import TransferHandle
@@ -104,10 +105,16 @@ async def download_async(
             entries = await _walk_files(provider, request.repo, commit)
         else:
             entries = await _entries_for_paths(provider, request.repo, commit, request.paths)
+        policy = ExactSyncPolicy() if request.paths is None else IncrementalSyncPolicy()
         async with Downloader(
-            cfg, provider, request.repo, commit, request.directory, progress=request.progress
+            cfg,
+            provider,
+            request.repo,
+            commit,
+            request.directory,
+            progress=request.progress,
         ) as downloader:
-            return await downloader.download(entries)
+            return await policy.run(downloader, entries)
     finally:
         if owned is not None:
             await owned.aclose()

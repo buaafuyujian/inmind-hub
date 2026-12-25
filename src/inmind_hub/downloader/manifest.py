@@ -49,35 +49,45 @@ def manifest_path(root: Path) -> Path:
     return root / MANIFEST_RELATIVE_PATH
 
 
-def load_manifest(root: Path, commit: str) -> dict[str, ManifestEntry]:
-    """读取同一 commit 的完整有效清单；任何损坏都安全回退为全量下载。"""
+def parse_manifest(payload: object, commit: str) -> dict[str, ManifestEntry] | None:
+    """校验清单文档结构；版本或 commit 不符、内容损坏时返回 None。"""
     try:
-        payload = json.loads(manifest_path(root).read_text(encoding='utf-8'))
+        if not isinstance(payload, dict):
+            return None
         if payload.get('version') != _MANIFEST_VERSION or payload.get('commit') != commit:
-            return {}
+            return None
         raw_files = payload['files']
         if not isinstance(raw_files, dict):
-            return {}
+            return None
         files: dict[str, ManifestEntry] = {}
         for path, raw in raw_files.items():
             if not valid_relative_path(path) or not isinstance(raw, dict):
-                return {}
+                return None
             size = raw['size']
             sha256 = raw['sha256']
             lfs = raw['lfs']
             pointer = raw.get('pointer')
             if type(size) is not int or size < 0 or not isinstance(sha256, str) or not _OID_RE.fullmatch(sha256):
-                return {}
+                return None
             if type(lfs) is not bool:
-                return {}
+                return None
             if lfs:
                 if _pointer_document(pointer, size=size, sha256=sha256) is None:
-                    return {}
+                    return None
             elif pointer is not None:
-                return {}
+                return None
             files[path] = {'size': size, 'sha256': sha256, 'lfs': lfs, 'pointer': pointer}
         return files
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def load_manifest(root: Path, commit: str) -> dict[str, ManifestEntry]:
+    """读取同一 commit 的完整有效清单；任何损坏都安全回退为全量下载。"""
+    try:
+        payload = json.loads(manifest_path(root).read_text(encoding='utf-8'))
+        return parse_manifest(payload, commit) or {}
+    except (OSError, ValueError):
         return {}
 
 
@@ -138,11 +148,15 @@ def manifest_entry_matches(
 
 
 def write_manifest(root: Path, commit: str, files: dict[str, ManifestEntry]) -> None:
-    if not valid_commit(commit):
-        raise ValueError('commit 必须是完整提交哈希')
+    payload = manifest_payload(commit, files)
     path = manifest_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {'version': _MANIFEST_VERSION, 'commit': commit, 'files': files}
     temporary = path.with_name(path.name + '.tmp')
     temporary.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2), encoding='utf-8')
     temporary.replace(path)
+
+
+def manifest_payload(commit: str, files: dict[str, ManifestEntry]) -> dict[str, object]:
+    if not valid_commit(commit):
+        raise ValueError('commit 必须是完整提交哈希')
+    return {'version': _MANIFEST_VERSION, 'commit': commit, 'files': files}

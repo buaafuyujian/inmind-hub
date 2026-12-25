@@ -21,6 +21,7 @@ from werkzeug import Request, Response
 
 from inmind_hub.config import HubConfig
 from inmind_hub.downloader import DownloadedFile, Downloader, core
+from inmind_hub.downloader.artifacts import VerifiedArtifact
 from inmind_hub.errors import GiteaDownloadError, InmindHubRetryExhausted
 from inmind_hub.progress import TransferHandle
 from inmind_hub.providers import GiteaProvider
@@ -71,16 +72,26 @@ async def test_concurrent_download_creates_bounded_workers(threaded_server, tmp_
 
     def counted_ensure_future(awaitable):
         nonlocal created_workers
-        created_workers += 1
-        return real_ensure_future(awaitable)
+        task = real_ensure_future(awaitable)
+        if getattr(task.get_coro(), '__name__', None) == 'worker':
+            created_workers += 1
+        return task
 
-    async def fake_run_one(index, file_entry, registry, pool, results):
+    record = {
+        'size': len(PAYLOAD),
+        'sha256': hashlib.sha256(PAYLOAD).hexdigest(),
+        'lfs': False,
+        'pointer': None,
+    }
+
+    async def fake_run_one(index, request, registry, pool, results):
         async with pool.checkout():
             await asyncio.sleep(0)
-            results[index] = DownloadedFile(
-                path=file_entry.path,
-                local=tmp_path / str(index),
+            results[index] = VerifiedArtifact(
+                path=request.entry.path,
+                destination=request.destination,
                 size=len(PAYLOAD),
+                record=record,
             )
 
     monkeypatch.setattr(core.asyncio, 'ensure_future', counted_ensure_future)
@@ -90,7 +101,8 @@ async def test_concurrent_download_creates_bounded_workers(threaded_server, tmp_
 
     assert created_workers == 4
     assert results == [
-        DownloadedFile(path=f'dir/f{i}.json', local=tmp_path / str(i), size=len(PAYLOAD)) for i in range(40)
+        DownloadedFile(path=f'dir/f{i}.json', local=tmp_path / 'dir' / f'f{i}.json', size=len(PAYLOAD))
+        for i in range(40)
     ]
 
 
@@ -99,10 +111,10 @@ async def test_concurrent_download_raises_smallest_file_failure(threaded_server,
     files = [entry(f'dir/f{i}.json', len(PAYLOAD)) for i in range(10)]
     failed_indices = []
 
-    async def fake_run_one(index, file_entry, registry, pool, results):
+    async def fake_run_one(index, request, registry, pool, results):
         if index in (1, 8):
             failed_indices.append(index)
-            raise GiteaDownloadError('文件下载失败', path=file_entry.path, status_code=500)
+            raise GiteaDownloadError('文件下载失败', path=request.entry.path, status_code=500)
 
     async with make_concurrent_downloader(threaded_server, tmp_path, max_workers=8) as downloader:
         monkeypatch.setattr(downloader, '_run_one', fake_run_one)
@@ -122,10 +134,11 @@ async def test_concurrent_download_cancellation_finishes_workers(threaded_server
 
     def tracked_ensure_future(awaitable):
         task = real_ensure_future(awaitable)
-        workers.append(task)
+        if getattr(task.get_coro(), '__name__', None) == 'worker':
+            workers.append(task)
         return task
 
-    async def fake_run_one(index, file_entry, registry, pool, results):
+    async def fake_run_one(index, request, registry, pool, results):
         started.set()
         await asyncio.Event().wait()
 

@@ -46,6 +46,11 @@
   共享设施收口于各子包 support 模块。
 ### 变更
 
+- 全量下载（`paths=None`）改为强制精确镜像：先下载并校验缺失内容到内部暂存，再通过
+  可恢复的发布事务使目标目录仅保留当前 commit 的可下载普通文件与 `.inmind_hub`
+  元数据；显式 `paths` 继续增量保留。传输、同步策略与目录事务分为独立模块，为后续
+  其他落地方式保留内部接口。全量会删除未跟踪/修改过的本地内容且无危险目录保护，
+  只应用于专用下载目录。
 - 下载公开入口改用 `branch`，内部固定分支 HEAD；新增 `paths` 部分下载参数。
 - 上传参数改为文件映射在前、提交信息使用关键字参数；`mode` 支持字符串与 `UploadMode` 枚举，默认 `replace`。
 - 新增 `upload_directory` / `upload_directory_async`、复用配置的 `Client`，以及链式创建请求对象的 `DownloadBuilder` / `UploadBuilder`。

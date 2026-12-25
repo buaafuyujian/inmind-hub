@@ -2,7 +2,8 @@
 
 下载一条文件要先后经过四个阶段，本包按阶段拆成模块：
 
-    core.Downloader.download()            编排：目录树落位、并发调度、pointer 去重、汇总结果
+    policy.*SyncPolicy.run()             落地：目录锁、恢复、复用/精确发布与结果汇总
+      └─ core.Downloader.fetch()          传输：并发调度、pointer 去重、核验并返回产物
       └─ pool.ClientPool                  限流：max_workers 个长驻客户端的检出/归还
       └─ registry.OidRegistry             去重：同一 LFS oid 的 owner/waiter 协作
       └─ transfer.stream_file_to_disk()   阶段一：raw 内容流式落盘（REST 下载）
@@ -17,7 +18,9 @@
 - ``batch``    —— LFS Batch 协议交互（请求、响应校验、凭证回退策略）；
 - ``pool``     —— 并发客户端池（池大小即并发上限，互不共享避免 cookie 竞争）；
 - ``registry`` —— LFS oid 并发去重（owner 下载、waiter 复用、失败不缓存）；
-- ``core``     —— 只负责编排与状态，不直接碰网络细节。
+- ``core``     —— 只负责传输、核验与进度，不决定目录保留/清理策略；
+- ``policy``   —— 下载落地策略接口及增量保留、强制全量实现；
+- ``publication`` —— 强制全量的独立目录事务，不接触网络。
 
 并发语义（C10）：并发度 = config.max_workers（默认 4）；任一文件失败即
 fail-fast（取消在途、未开始不再下载、抛序号最小的失败）。除此之外与串行
