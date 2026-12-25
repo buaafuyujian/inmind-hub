@@ -26,7 +26,6 @@ import os
 import uuid
 from urllib.parse import quote
 
-import httpx
 import pytest
 from dulwich.client import get_transport_and_path
 
@@ -38,7 +37,7 @@ from inmind_hub.committer import (
 )
 from inmind_hub.config import DEFAULT_LFS_PATTERNS, HubConfig
 from inmind_hub.errors import GiteaPushRejected
-from inmind_hub.http import DEFAULT_USER_AGENT
+from tests.e2e.support import branch_head, delete_branch, raw_file, rest_request
 
 pytestmark = pytest.mark.e2e
 
@@ -71,43 +70,12 @@ def repo() -> str:
     return os.environ.get(REPO_ENV, 'fyjuser/fyj-test')
 
 
-def _headers(config: HubConfig) -> dict:
-    # UA 必须带 git/ 前缀：InMind 网关按 UA 分流，httpx 默认 UA 会被路由到前端 SPA
-    return {'Authorization': f'token {config.token}', 'User-Agent': DEFAULT_USER_AGENT}
-
-
-def _rest(config: HubConfig, method: str, path: str) -> httpx.Response:
-    """Gitea REST 直连（与 _RestRepoApi 相同的 token 头约定）。"""
-    url = f'{config.base_url.rstrip("/")}{path}'
-    with httpx.Client(timeout=30) as client:
-        return client.request(method, url, headers=_headers(config))
-
-
-def _branch_head(config: HubConfig, repo: str, branch: str) -> str:
-    """REST 读取分支头提交 SHA（服务端视角的交叉验证基准）。"""
-    quoted = quote(repo, safe='/')
-    resp = _rest(config, 'GET', f'/api/v1/repos/{quoted}/branches/{quote(branch, safe="")}')
-    resp.raise_for_status()
-    return resp.json()['commit']['id']
-
-
-def _raw_file(config: HubConfig, repo: str, branch: str, path: str) -> httpx.Response:
-    """REST raw 端点读取分支上的文件（404 由调用方按语义处理）。"""
-    quoted = quote(repo, safe='/')
-    return _rest(
-        config,
-        'GET',
-        f'/api/v1/repos/{quoted}/raw/{quote(path)}?ref={quote(branch, safe="")}',
-    )
-
-
 @pytest.fixture()
 def temp_branch(config: HubConfig, repo: str):
     """专用测试分支 committer-e2e/{uuid8}：测试结束即删，不留残留。"""
     branch = f'committer-e2e/{uuid.uuid4().hex[:8]}'
     yield branch
-    quoted = quote(repo, safe='/')
-    _rest(config, 'DELETE', f'/api/v1/repos/{quoted}/branches/{quote(branch, safe="")}').raise_for_status()
+    delete_branch(config, repo, branch)
 
 
 def _request(repo: str, branch: str, files: tuple[TreeFile, ...], message: str = 'e2e commit') -> CommitRequest:
@@ -160,12 +128,12 @@ def test_create_branch_and_verify_via_rest(config, repo, temp_branch):
     assert outcome.created is True
     assert outcome.base_commit is None
     # 服务端视角：分支头必须等于 SDK 返回的新提交
-    assert _branch_head(config, repo, temp_branch) == outcome.commit_sha
+    assert branch_head(config, repo, temp_branch) == outcome.commit_sha
     # 文件内容逐项交叉验证（raw 端点走服务端读路径，与推送路径独立）
-    assert _raw_file(config, repo, temp_branch, 'data/a.json').content == b'{"x": 1}\n'
-    assert _raw_file(config, repo, temp_branch, 'README.md').content == b'# e2e\n'
+    assert raw_file(config, repo, temp_branch, 'data/a.json').content == b'{"x": 1}\n'
+    assert raw_file(config, repo, temp_branch, 'README.md').content == b'# e2e\n'
     # AUTO 策略：根 .gitattributes 由 SDK 生成，至少包含内置 LFS pattern 之一
-    gitattributes = _raw_file(config, repo, temp_branch, '.gitattributes').content
+    gitattributes = raw_file(config, repo, temp_branch, '.gitattributes').content
     assert any(pattern.encode() in gitattributes for pattern in DEFAULT_LFS_PATTERNS)
 
 
@@ -184,10 +152,10 @@ def test_second_commit_overwrites_branch(config, repo, temp_branch):
     assert second.created is False
     # 已存在分支延续目标分支历史：第二次提交的父提交是第一次提交。
     assert second.base_commit == first.commit_sha
-    assert _branch_head(config, repo, temp_branch) == second.commit_sha
-    assert _raw_file(config, repo, temp_branch, 'new.txt').content == b'new\n'
+    assert branch_head(config, repo, temp_branch) == second.commit_sha
+    assert raw_file(config, repo, temp_branch, 'new.txt').content == b'new\n'
     # 整体覆盖语义：旧文件必须消失
-    assert _raw_file(config, repo, temp_branch, 'old.txt').status_code == 404
+    assert raw_file(config, repo, temp_branch, 'old.txt').status_code == 404
 
 
 # ---------------------------------------------------------------------------
@@ -196,17 +164,17 @@ def test_second_commit_overwrites_branch(config, repo, temp_branch):
 
 
 def test_default_branch_commit_and_restore(config, repo):
-    resp = _rest(config, 'GET', f'/api/v1/repos/{quote(repo, safe="/")}')
+    resp = rest_request(config, 'GET', f'/api/v1/repos/{quote(repo, safe="/")}')
     resp.raise_for_status()
     default_branch = resp.json()['default_branch']
-    branch_info = _rest(
+    branch_info = rest_request(
         config, 'GET', f'/api/v1/repos/{quote(repo, safe="/")}/branches/{quote(default_branch, safe="")}'
     )
     branch_info.raise_for_status()
     if branch_info.json().get('protected', False):
         pytest.skip('默认分支受保护，不在真实环境执行写入/恢复测试')
 
-    original_head = _branch_head(config, repo, default_branch)
+    original_head = branch_head(config, repo, default_branch)
     try:
         outcome = DulwichCommitter(config).commit(
             _request(
@@ -218,14 +186,16 @@ def test_default_branch_commit_and_restore(config, repo):
         )
         assert outcome.created is False
         assert outcome.base_commit == original_head
-        assert _branch_head(config, repo, default_branch) == outcome.commit_sha
-        commit_resp = _rest(config, 'GET', f'/api/v1/repos/{quote(repo, safe="/")}/git/commits/{outcome.commit_sha}')
+        assert branch_head(config, repo, default_branch) == outcome.commit_sha
+        commit_resp = rest_request(
+            config, 'GET', f'/api/v1/repos/{quote(repo, safe="/")}/git/commits/{outcome.commit_sha}'
+        )
         commit_resp.raise_for_status()
         assert commit_resp.json()['parents'][0]['sha'] == original_head
     finally:
-        if _branch_head(config, repo, default_branch) != original_head:
+        if branch_head(config, repo, default_branch) != original_head:
             _force_reset_branch(config, repo, default_branch, original_head)
-        assert _branch_head(config, repo, default_branch) == original_head
+        assert branch_head(config, repo, default_branch) == original_head
 
 
 # ---------------------------------------------------------------------------
@@ -240,7 +210,7 @@ def test_protected_branch_push_rejected(config, repo):
     SDK 层归类为 GiteaPushRejected。若未来保护规则被放宽导致推送
     意外成功，这里会立即把分支头推回原值再 fail，绝不留下脏数据。
     """
-    original_head = _branch_head(config, repo, PROTECTED_BRANCH)
+    original_head = branch_head(config, repo, PROTECTED_BRANCH)
     try:
         DulwichCommitter(config).commit(_request(repo, PROTECTED_BRANCH, (TreeFile('blocked.txt', b'x\n'),)))
     except GiteaPushRejected:

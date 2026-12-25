@@ -21,7 +21,6 @@ import re
 from pathlib import Path
 
 import pytest
-from pytest_httpserver import HTTPServer
 from werkzeug import Request, Response
 
 from inmind_hub.committer.base import CommitOutcome, CommitRequest
@@ -438,17 +437,6 @@ async def test_empty_file_list_rejected(httpserver, tmp_path):
 # ---------------------------------------------------------------------------
 # 建树正确性：pointer vs 原文、零字节、阈值强制 LFS（经真实 HTTP 传实体）
 # ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def object_server():
-    """独立的第二真实 HTTP 服务：模拟对象存储。"""
-    server = HTTPServer(host='127.0.0.1', port=0)
-    server.start()
-    yield server
-    server.clear()
-    if server.is_running():
-        server.stop()
 
 
 def serve_lfs(httpserver, object_server, *, skip_oids: set[str] | None = None) -> dict:

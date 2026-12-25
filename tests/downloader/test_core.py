@@ -11,7 +11,6 @@ import json
 
 import httpx
 import pytest
-from pytest_httpserver import HTTPServer
 from werkzeug import Request, Response
 
 import inmind_hub.downloader.transfer as download_transfer
@@ -50,16 +49,6 @@ from tests.downloader.support import (
     pointer_bytes,
     register_pointer_then_object,
 )
-
-
-@pytest.fixture
-def object_server():
-    server = HTTPServer(host='127.0.0.1', port=0)
-    server.start()
-    yield server
-    server.clear()
-    if server.is_running():
-        server.stop()
 
 
 async def test_stream_write_offloads_disk_writes(tmp_path, monkeypatch):

@@ -120,19 +120,6 @@ def _uploader_with_stub(httpserver, tmp_path, stub: _ScriptedClient, **retry_kwa
     return uploader
 
 
-@pytest.fixture
-def object_server():
-    """独立的第二真实 HTTP 服务：模拟跨源对象存储（与 test_upload.py 同款）。"""
-    from pytest_httpserver import HTTPServer
-
-    server = HTTPServer(host='127.0.0.1', port=0)
-    server.start()
-    yield server
-    server.clear()
-    if server.is_running():
-        server.stop()
-
-
 # ---------------------------------------------------------------------------
 # 网络异常与成功路径的资源清理
 # ---------------------------------------------------------------------------

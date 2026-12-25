@@ -21,6 +21,7 @@ from werkzeug import Request, Response
 from inmind_hub.config import HubConfig
 from inmind_hub.errors import InmindHubRetryExhausted
 from inmind_hub.uploader import LfsUploader, UploadArtifact, UploadResult
+from tests.concurrency import ConcurrencyMeter
 
 REPO = 'owner/repo'
 BRANCH = 'out'
@@ -55,36 +56,10 @@ def make_uploader(server: HTTPServer, *, max_workers, max_retries=None, backoff_
     return LfsUploader(cfg, REPO, BRANCH)
 
 
-class ConcurrencyMeter:
-    """在 handler 线程里统计同时在处理的请求数（锁保护）。"""
-
-    def __init__(self, delay: float = 0.0) -> None:
-        self.delay = delay
-        self._lock = threading.Lock()
-        self.in_flight = 0
-        self.max_seen = 0
-        self.total = 0
-
-    def observe(self) -> None:
-        with self._lock:
-            self.in_flight += 1
-            self.total += 1
-            self.max_seen = max(self.max_seen, self.in_flight)
-
-    def leave(self) -> None:
-        with self._lock:
-            self.in_flight -= 1
-
-
 @pytest.fixture
-def object_server():
-    """独立的 threaded HTTP 服务：模拟对象存储，PUT 计数即真实传输次数。"""
-    server = HTTPServer(host='127.0.0.1', port=0, threaded=True)
-    server.start()
-    yield server
-    server.clear()
-    if server.is_running():
-        server.stop()
+def object_server(http_server_factory):
+    """独立的 threaded HTTP 服务：模拟对象存储，与 Gitea 临时服相互隔离。"""
+    return http_server_factory(threaded=True)
 
 
 def batch_actions_handler(object_server: HTTPServer, meter: ConcurrencyMeter | None = None):

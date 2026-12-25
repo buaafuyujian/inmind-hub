@@ -14,7 +14,6 @@ import time
 
 import httpx
 import pytest
-from pytest_httpserver import HTTPServer
 from werkzeug import Request, Response
 
 import inmind_hub.uploader.transfer as upload_transfer
@@ -41,16 +40,6 @@ from tests.uploader.support import (
     make_uploader,
     upload_row,
 )
-
-
-@pytest.fixture
-def object_server():
-    server = HTTPServer(host='127.0.0.1', port=0)
-    server.start()
-    yield server
-    server.clear()
-    if server.is_running():
-        server.stop()
 
 
 async def test_file_chunks_offloads_disk_reads(tmp_path, monkeypatch):

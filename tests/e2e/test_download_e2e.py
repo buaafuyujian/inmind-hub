@@ -22,7 +22,7 @@ import json
 import os
 import uuid
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -37,7 +37,7 @@ from inmind_hub.committer import (
     TreeFile,
 )
 from inmind_hub.config import HubConfig
-from inmind_hub.http import DEFAULT_USER_AGENT
+from tests.e2e.support import delete_branch
 
 pytestmark = pytest.mark.e2e
 
@@ -69,28 +69,18 @@ def lfs_repo() -> str:
     return os.environ.get(LFS_REPO_ENV, 'fyjuser/fyj-test-label-lfs')
 
 
-def _delete_branch(config: HubConfig, repo: str, branch: str) -> None:
-    url = f'{config.base_url.rstrip("/")}/api/v1/repos/{quote(repo, safe="/")}/branches/{quote(branch, safe="")}'
-    headers = {'Authorization': f'token {config.token}', 'User-Agent': DEFAULT_USER_AGENT}
-    with httpx.Client(timeout=30) as client:
-        response = client.delete(url, headers=headers)
-    # 测试若在首次推送前失败，分支可能尚不存在；404 也是已清理状态。
-    if response.status_code not in (200, 204, 404):
-        response.raise_for_status()
-
-
 @pytest.fixture()
 def temp_branch(config: HubConfig, repo: str):
     branch = f'download-e2e/{uuid.uuid4().hex[:8]}'
     yield branch
-    _delete_branch(config, repo, branch)
+    delete_branch(config, repo, branch, missing_ok=True)
 
 
 @pytest.fixture()
 def temp_lfs_branch(config: HubConfig, lfs_repo: str):
     branch = f'download-e2e/{uuid.uuid4().hex[:8]}'
     yield branch
-    _delete_branch(config, lfs_repo, branch)
+    delete_branch(config, lfs_repo, branch, missing_ok=True)
 
 
 @pytest.fixture()

@@ -12,11 +12,11 @@ import pytest
 
 from inmind_hub.downloader import DownloadedFile
 from inmind_hub.errors import InmindHubRetryExhausted
+from tests.concurrency import ConcurrencyMeter
 from tests.downloader.support import (
     PAYLOAD,
     RAW_PATH_RE,
     RAW_RE,
-    ConcurrencyMeter,
     entry,
     make_concurrent_downloader,
     metered_raw_handler,

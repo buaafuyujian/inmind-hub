@@ -25,6 +25,7 @@ from inmind_hub.downloader.artifacts import VerifiedArtifact
 from inmind_hub.errors import GiteaDownloadError, InmindHubRetryExhausted
 from inmind_hub.progress import TransferHandle
 from inmind_hub.providers import GiteaProvider
+from tests.concurrency import ConcurrencyMeter
 from tests.downloader.support import (
     BATCH_URI,
     COMMIT,
@@ -32,7 +33,6 @@ from tests.downloader.support import (
     RAW_PATH_RE,
     RAW_RE,
     TOKEN,
-    ConcurrencyMeter,
     entry,
     make_concurrent_downloader,
     metered_raw_handler,

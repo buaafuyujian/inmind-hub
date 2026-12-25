@@ -18,12 +18,12 @@ from inmind_hub.downloader import Downloader
 from inmind_hub.downloader.cache import LfsCache
 from inmind_hub.errors import DownloadLockTimeout, GiteaLfsHashMismatch
 from inmind_hub.providers import GiteaProvider
+from tests.concurrency import ConcurrencyMeter
 from tests.downloader.support import (
     BATCH_URI,
     COMMIT,
     PAYLOAD,
     RAW_RE,
-    ConcurrencyMeter,
     batch_dict,
     entry,
     git_blob_sha,
