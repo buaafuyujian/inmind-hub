@@ -10,6 +10,7 @@ from pathlib import Path
 from filelock import AsyncFileLock, Timeout
 
 from ..errors import DownloadLockTimeout
+from .manifest import METADATA_DIRECTORY
 
 
 @asynccontextmanager
@@ -36,5 +37,5 @@ async def async_file_lock(path: Path, timeout: float) -> AsyncIterator[None]:
 @asynccontextmanager
 async def directory_lock(root: Path, timeout: float) -> AsyncIterator[None]:
     """串行化同一目录的本地事务，锁等待超时不会泄露本地路径。"""
-    async with async_file_lock(root.resolve() / '.inmind_hub' / 'download.lock', timeout):
+    async with async_file_lock(root.resolve() / METADATA_DIRECTORY / 'download.lock', timeout):
         yield

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from typing import TypedDict
@@ -19,6 +20,7 @@ from ..paths import valid_commit, valid_relative_path
 from .hashes import new_git_blob_digest
 
 MANIFEST_RELATIVE_PATH = Path('.inmind_hub/manifest.json')
+METADATA_DIRECTORY = MANIFEST_RELATIVE_PATH.parts[0]
 # 3：LFS 同时记录实体身份与 pointer 原文；旧清单缺少 pointer 身份，不能直接复用。
 _MANIFEST_VERSION = 3
 _OID_RE = re.compile(r'[0-9a-f]{64}')
@@ -29,6 +31,13 @@ class ManifestEntry(TypedDict):
     sha256: str
     lfs: bool
     pointer: str | None
+
+
+def is_reserved_path(path: str) -> bool:
+    """路径是否占用下载元数据目录（或其子路径）；保持既有平台大小写归一。"""
+    reserved = os.path.normcase(METADATA_DIRECTORY)
+    normalized = os.path.normcase(path)
+    return normalized == reserved or normalized.startswith(reserved + os.sep)
 
 
 def _pointer_document(value: object, *, size: int, sha256: str) -> bytes | None:

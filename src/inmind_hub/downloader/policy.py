@@ -10,15 +10,17 @@ from __future__ import annotations
 import asyncio
 import os
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
+from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
 from .artifacts import DownloadedFile, FetchRequest
 from .directory_lock import directory_lock
 from .local_paths import destination_for, plan_destinations, plan_relative_paths, relative_destination
 from .manifest import (
-    MANIFEST_RELATIVE_PATH,
+    METADATA_DIRECTORY,
     ManifestEntry,
+    is_reserved_path,
     load_manifest,
     manifest_entry_matches,
     write_manifest,
@@ -48,11 +50,8 @@ async def _run_to_completion(awaitable: Awaitable[T]) -> T:
 
 
 def _validate_entries(downloader: Downloader, entries: list[FileEntry], *, allow_local_conflicts: bool) -> None:
-    reserved = os.path.normcase(MANIFEST_RELATIVE_PATH.parts[0])
-    if any(
-        os.path.normcase(entry.path) == reserved or os.path.normcase(entry.path).startswith(reserved + os.sep)
-        for entry in entries
-    ):
+    reserved = os.path.normcase(METADATA_DIRECTORY)
+    if any(is_reserved_path(entry.path) for entry in entries):
         raise ValueError(f'仓库路径使用了下载元数据保留目录: {reserved}/')
     if allow_local_conflicts:
         plan_relative_paths(entry.path for entry in entries)
@@ -63,48 +62,45 @@ def _validate_entries(downloader: Downloader, entries: list[FileEntry], *, allow
 class DownloadSyncPolicy(ABC):
     """内部下载同步策略接口；扩展模式复用统一加锁和事务恢复生命周期。"""
 
+    def __init__(self, *, skip_existing: bool = True, serial: bool = False):
+        self._skip_existing = skip_existing
+        self._serial = serial
+
     async def run(self, downloader: Downloader, files: Iterable[FileEntry]) -> list[DownloadedFile]:
         entries = list(files)
         async with directory_lock(downloader.directory, downloader.lock_timeout):
             await _run_to_completion(asyncio.to_thread(PublicationTransaction.recover, downloader.directory))
             return await self._run_locked(downloader, entries)
 
-    @abstractmethod
-    async def _run_locked(self, downloader: Downloader, entries: list[FileEntry]) -> list[DownloadedFile]:
-        """在目录锁内执行策略；任何遗留发布事务已恢复或清理。"""
-
-
-class IncrementalSyncPolicy(DownloadSyncPolicy):
-    """直接更新选中路径，保留其他本地内容并累积当前 commit 的清单。"""
-
-    def __init__(self, *, skip_existing: bool = True, serial: bool = False):
-        self._skip_existing = skip_existing
-        self._serial = serial
-
-    async def _run_locked(self, downloader: Downloader, entries: list[FileEntry]) -> list[DownloadedFile]:
-        _validate_entries(downloader, entries, allow_local_conflicts=False)
-        if not entries:
-            return []
-        manifest = (
-            await asyncio.to_thread(load_manifest, downloader.directory, downloader.commit)
-            if self._skip_existing
-            else {}
-        )
+    async def _fetch_missing(
+        self,
+        downloader: Downloader,
+        entries: list[FileEntry],
+        manifest: dict[str, ManifestEntry],
+        *,
+        resolve_targets: Callable[[FileEntry], tuple[Path | None, Path]],
+    ) -> tuple[list[DownloadedFile | None], dict[str, ManifestEntry]]:
+        """核验可复用文件并只下载缺失项；``resolve_targets`` 返回(可复用候选, 下载目标)。"""
         results: list[DownloadedFile | None] = [None] * len(entries)
         records: dict[str, ManifestEntry] = {}
         requests: list[FetchRequest] = []
         slots: list[int] = []
         for index, entry in enumerate(entries):
-            destination = destination_for(downloader.directory, entry.path)
             cached = manifest.get(entry.path)
+            local, destination = resolve_targets(entry)
             if (
                 self._skip_existing
                 and cached is not None
-                and await asyncio.to_thread(manifest_entry_matches, cached, destination, expected_git_sha=entry.git_sha)
+                and local is not None
+                and await asyncio.to_thread(manifest_entry_matches, cached, local, expected_git_sha=entry.git_sha)
             ):
                 downloader.report_cache_hit(entry.path, cached['size'])
                 records[entry.path] = cached
-                results[index] = DownloadedFile(path=entry.path, local=destination, size=cached['size'])
+                results[index] = DownloadedFile(
+                    path=entry.path,
+                    local=relative_destination(downloader.directory, entry.path),
+                    size=cached['size'],
+                )
                 continue
             requests.append(FetchRequest(entry=entry, destination=destination))
             slots.append(index)
@@ -115,6 +111,31 @@ class IncrementalSyncPolicy(DownloadSyncPolicy):
                 local=relative_destination(downloader.directory, artifact.path),
                 size=artifact.size,
             )
+        return results, records
+
+    @abstractmethod
+    async def _run_locked(self, downloader: Downloader, entries: list[FileEntry]) -> list[DownloadedFile]:
+        """在目录锁内执行策略；任何遗留发布事务已恢复或清理。"""
+
+
+class IncrementalSyncPolicy(DownloadSyncPolicy):
+    """直接更新选中路径，保留其他本地内容并累积当前 commit 的清单。"""
+
+    async def _run_locked(self, downloader: Downloader, entries: list[FileEntry]) -> list[DownloadedFile]:
+        _validate_entries(downloader, entries, allow_local_conflicts=False)
+        if not entries:
+            return []
+        manifest = (
+            await asyncio.to_thread(load_manifest, downloader.directory, downloader.commit)
+            if self._skip_existing
+            else {}
+        )
+
+        def resolve_targets(entry: FileEntry) -> tuple[Path | None, Path]:
+            destination = destination_for(downloader.directory, entry.path)
+            return destination, destination
+
+        results, records = await self._fetch_missing(downloader, entries, manifest, resolve_targets=resolve_targets)
         if self._skip_existing:
             merged = dict(manifest)
             merged.update(records)
@@ -124,10 +145,6 @@ class IncrementalSyncPolicy(DownloadSyncPolicy):
 
 class ExactSyncPolicy(DownloadSyncPolicy):
     """强制全量：除 ``.inmind_hub`` 外，正式目录与当前远端普通文件树一致。"""
-
-    def __init__(self, *, skip_existing: bool = True, serial: bool = False):
-        self._skip_existing = skip_existing
-        self._serial = serial
 
     async def _run_locked(self, downloader: Downloader, entries: list[FileEntry]) -> list[DownloadedFile]:
         _validate_entries(downloader, entries, allow_local_conflicts=True)
@@ -141,36 +158,11 @@ class ExactSyncPolicy(DownloadSyncPolicy):
         commit_started = False
         try:
             staging = await _run_to_completion(asyncio.to_thread(transaction.prepare))
-            results: list[DownloadedFile | None] = [None] * len(entries)
-            records: dict[str, ManifestEntry] = {}
-            requests: list[FetchRequest] = []
-            slots: list[int] = []
-            for index, entry in enumerate(entries):
-                cached = manifest.get(entry.path)
-                local = regular_file(root, entry.path)
-                if (
-                    self._skip_existing
-                    and cached is not None
-                    and local is not None
-                    and await asyncio.to_thread(manifest_entry_matches, cached, local, expected_git_sha=entry.git_sha)
-                ):
-                    downloader.report_cache_hit(entry.path, cached['size'])
-                    records[entry.path] = cached
-                    results[index] = DownloadedFile(
-                        path=entry.path,
-                        local=relative_destination(downloader.directory, entry.path),
-                        size=cached['size'],
-                    )
-                    continue
-                requests.append(FetchRequest(entry=entry, destination=relative_destination(staging, entry.path)))
-                slots.append(index)
-            for index, artifact in zip(slots, await downloader.fetch(requests, serial=self._serial), strict=True):
-                records[artifact.path] = artifact.record
-                results[index] = DownloadedFile(
-                    path=artifact.path,
-                    local=relative_destination(downloader.directory, artifact.path),
-                    size=artifact.size,
-                )
+
+            def resolve_targets(entry: FileEntry) -> tuple[Path | None, Path]:
+                return regular_file(root, entry.path), relative_destination(staging, entry.path)
+
+            results, records = await self._fetch_missing(downloader, entries, manifest, resolve_targets=resolve_targets)
             if len(records) != len(entries) or any(result is None for result in results):
                 raise RuntimeError('下载结果与远端文件清单不一致')
             commit_started = True

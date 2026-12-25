@@ -115,14 +115,17 @@ class Downloader:
         self.progress = progress if progress is not None else TransferHandle()
         self._skip_existing = skip_existing
         self._client = create_async_client(config)
-        transport = provider if isinstance(provider, TransportProvider) else None
-        self._batch = LfsBatchRequester(
-            self._client,
+        self._batch = self._make_batch_requester(self._client)
+
+    def _make_batch_requester(self, client: httpx.AsyncClient) -> LfsBatchRequester:
+        transport = self._provider if isinstance(self._provider, TransportProvider) else None
+        return LfsBatchRequester(
+            client,
             base=self._base,
             repo_quoted=self._repo_quoted,
             token=self._token,
             lfs_user_agent=self._lfs_ua,
-            url=transport.lfs_batch_url(repo) if transport is not None else None,
+            url=transport.lfs_batch_url(self._repo) if transport is not None else None,
             auth_headers=transport.lfs_auth_headers() if transport is not None else None,
             retry=self._retry,
         )
@@ -191,18 +194,7 @@ class Downloader:
         """
         if client is None or client is self._client:
             return await self._batch.request_download_action(pointer, path=path)
-        transport = self._provider if isinstance(self._provider, TransportProvider) else None
-        requester = LfsBatchRequester(
-            client,
-            base=self._base,
-            repo_quoted=self._repo_quoted,
-            token=self._token,
-            lfs_user_agent=self._lfs_ua,
-            url=transport.lfs_batch_url(self._repo) if transport is not None else None,
-            auth_headers=transport.lfs_auth_headers() if transport is not None else None,
-            retry=self._retry,
-        )
-        return await requester.request_download_action(pointer, path=path)
+        return await self._make_batch_requester(client).request_download_action(pointer, path=path)
 
     @property
     def lock_timeout(self) -> float:

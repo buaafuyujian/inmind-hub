@@ -18,7 +18,9 @@ from pathlib import Path
 from ..paths import valid_commit
 from .local_paths import plan_relative_paths, relative_destination
 from .manifest import (
+    METADATA_DIRECTORY,
     ManifestEntry,
+    is_reserved_path,
     manifest_entry_matches,
     manifest_payload,
     parse_manifest,
@@ -95,7 +97,7 @@ class PublicationTransaction:
 
     @property
     def _metadata(self) -> Path:
-        return self.root / '.inmind_hub'
+        return self.root / METADATA_DIRECTORY
 
     @property
     def _sync_root(self) -> Path:
@@ -162,11 +164,7 @@ class PublicationTransaction:
         if not valid_commit(commit):
             raise ValueError('commit 必须是完整提交哈希')
         plan_relative_paths(records)
-        reserved = os.path.normcase('.inmind_hub')
-        if any(
-            os.path.normcase(path) == reserved or os.path.normcase(path).startswith(reserved + os.sep)
-            for path in records
-        ):
+        if any(is_reserved_path(path) for path in records):
             raise ValueError('远端文件不得占用下载元数据目录')
 
     def _read_journal(self) -> tuple[str, dict[str, ManifestEntry]]:
@@ -235,7 +233,7 @@ class PublicationTransaction:
         def visit(directory: Path, prefix: str) -> None:
             for entry in list(directory.iterdir()):
                 relative = f'{prefix}/{entry.name}' if prefix else entry.name
-                if not prefix and os.path.normcase(entry.name) == os.path.normcase('.inmind_hub'):
+                if not prefix and os.path.normcase(entry.name) == os.path.normcase(METADATA_DIRECTORY):
                     continue
                 if relative in desired_files:
                     if _is_link(entry) or not entry.is_file():
