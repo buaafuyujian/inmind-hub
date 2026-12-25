@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
+from ._composition import create_backend
 from .committer import CommitMode, Committer, GitattributesPolicy
 from .config import HubConfig
 from .directory import collect_directory_files
@@ -14,7 +15,7 @@ from .downloader.policy import ExactSyncPolicy, IncrementalSyncPolicy
 from .errors import BranchNotFound, RepositoryFileNotFound
 from .paths import valid_relative_path
 from .progress import TransferHandle
-from .providers import FileEntry, GiteaBackend, GiteaProvider, HubBackend, RepoBackend, RepoProvider
+from .providers import FileEntry, HubBackend, RepoBackend, RepoProvider
 from .requests import (
     DownloadRequest,
     UploadMode,
@@ -23,6 +24,9 @@ from .requests import (
     coerce_upload_request,
 )
 from .uploader import UploadOutcome, upload_files
+
+if TYPE_CHECKING:
+    from .providers.gitea.backend import GiteaBackend
 
 
 async def _resolve_branch(provider: RepoProvider, repo: str, branch: str) -> str:
@@ -95,9 +99,9 @@ async def download_async(
     request = coerce_download_request(config, repo, branch, directory, paths, progress, provider)
     cfg = request.config.resolve()
     provider = request.provider
-    owned: GiteaProvider | None = None
+    owned: GiteaBackend | None = None
     if provider is None:
-        owned = GiteaBackend(cfg)
+        owned = create_backend(cfg)
         provider = owned
     try:
         commit = await _resolve_branch(provider, request.repo, request.branch)

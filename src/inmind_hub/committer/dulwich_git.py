@@ -53,7 +53,6 @@ from ..errors import (
 )
 from ..git_transport import create_git_transport
 from ..paths import valid_branch_name, valid_relative_path
-from ..providers.gitea.commit import GiteaCommitBackend
 from .base import (
     CommitOutcome,
     CommitRequest,
@@ -357,7 +356,11 @@ class DulwichCommitter:
         if config.connect_timeout is None or config.read_timeout is None:
             raise ValueError('config 需先 resolve() 再创建提交器')
         self._config = config
-        self._api = api if api is not None else GiteaCommitBackend(config)
+        if api is None:
+            from .._composition import create_default_repo_api
+
+            api = create_default_repo_api(config)
+        self._api = api
         self._transport_factory = transport_factory if transport_factory is not None else self._default_transport
 
     # ---- 公开入口 ----

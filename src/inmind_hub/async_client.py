@@ -6,11 +6,12 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from . import aio
+from ._composition import create_backend
 from .committer import Committer, GitattributesPolicy
 from .config import HubConfig
 from .downloader import DownloadedFile
 from .progress import TransferHandle
-from .providers import GiteaBackend, HubBackend, RepoBackend
+from .providers import HubBackend, RepoBackend
 from .requests import DownloadRequest, UploadMode, UploadRequest
 from .uploader import UploadOutcome
 
@@ -52,7 +53,7 @@ class AsyncClient:
     def _get_backend(self) -> HubBackend:
         self._ensure_open()
         if self._backend is None:
-            self._backend = GiteaBackend(self.config)
+            self._backend = create_backend(self.config)
         return self._backend
 
     async def download_async(

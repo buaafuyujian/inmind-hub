@@ -36,6 +36,8 @@
 Gitea 专属实现按厂商归入 `providers/gitea/` 子包，`providers/base.py` 保持跨厂商协议。
 HTTP 方向规则仍由 `downloader/rules.py` 与 `uploader/rules.py` 各自持有策略与业务异常；同源判断、
 无凭据 URL/请求头语法与媒体类型解析等私有原语集中在 `_http_rules.py`，不构成公开导出。
+默认 `GiteaBackend`、内置 `DulwichCommitter` 及其默认 Gitea RepoApi 的装配和内置实现判断集中在
+私有 `_composition.py`；门面与编排不再直接装配具体默认实现，该模块不构成公开导出。
 
 ## 同步与异步（D4 修订）
 
@@ -60,6 +62,7 @@ inmind_hub/
 │   ├── errors.py               # 异常与错误码体系
 │   ├── retry.py                # 异步指数退避
 │   ├── http.py                 # httpx Client 工厂：trust_env=False、UA、超时
+│   ├── _composition.py         # 私有组合根：默认 Backend/Committer/RepoApi 装配与内置判断
 │   ├── _http_rules.py          # 私有 HTTP 语法/安全原语：同源、URL/请求头校验、媒体类型
 │   ├── git_transport.py        # Dulwich 传输工厂：认证、连接/读取超时
 │   ├── filters.py              # 观察型 HTTP 过滤链与内建脱敏日志

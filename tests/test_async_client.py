@@ -26,7 +26,7 @@ def backend() -> HubBackend:
 
 async def test_async_client_reuses_owned_backend_and_closes_it(monkeypatch, tmp_path: Path):
     fake = backend()
-    monkeypatch.setattr(client_module, 'GiteaBackend', lambda config: fake)
+    monkeypatch.setattr(client_module, 'create_backend', lambda config: fake)
     providers = []
 
     async def fake_download(*args, **kwargs):
@@ -54,7 +54,7 @@ async def test_async_client_does_not_close_injected_backend(tmp_path: Path):
 
 async def test_async_client_request_uses_its_own_configuration(monkeypatch, tmp_path: Path):
     created = []
-    monkeypatch.setattr(client_module, 'GiteaBackend', lambda config: created.append(config))
+    monkeypatch.setattr(client_module, 'create_backend', lambda config: created.append(config))
     seen = []
 
     async def fake_download(*args, **kwargs):

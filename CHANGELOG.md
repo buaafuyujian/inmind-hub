@@ -39,6 +39,9 @@
 
 ### 工程化
 
+- 私有组合根（无公开 API/行为变更）：默认 Gitea Backend、内置 DulwichCommitter 与其默认
+  Gitea RepoApi 的装配及内置 Committer 判断集中到 `_composition.py`，门面与上传编排不再直接
+  装配具体默认实现。
 - CI：GitHub Actions 流水线（ruff check + mypy + pytest 矩阵：ubuntu/windows × py3.10/3.12，
   e2e 默认不跑）。
 - 打包：PEP 561 `py.typed` 标记、PEP 639 SPDX license 表达式。

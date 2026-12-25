@@ -252,7 +252,7 @@ async def test_default_provider_created_and_closed(httpserver, tmp_path, monkeyp
         created.append(provider)
         return provider
 
-    monkeypatch.setattr(aio, 'GiteaBackend', factory)
+    monkeypatch.setattr(aio, 'create_backend', factory)
     results = await inmind_hub.download_async(make_config(httpserver), 'owner/repo', 'main', tmp_path)
 
     assert len(created) == 1

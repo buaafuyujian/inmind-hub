@@ -36,7 +36,9 @@ import asyncio
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from .._composition import create_backend, create_committer, is_builtin_committer
 from ..committer.base import (
     CommitMode,
     CommitOutcome,
@@ -48,7 +50,6 @@ from ..committer.base import (
     require_merge_api,
     require_remote_tree_api,
 )
-from ..committer.dulwich_git import DulwichCommitter
 from ..config import DEFAULT_LFS_THRESHOLD, DEFAULT_MAX_WORKERS, HubConfig
 from ..errors import (
     BranchChanged,
@@ -60,9 +61,11 @@ from ..errors import (
 from ..lfs import build_pointer
 from ..progress import TransferHandle
 from ..providers.base import HubBackend
-from ..providers.gitea.backend import GiteaBackend
 from .core import LfsUploader, UploadArtifact
 from .scanning import normalize_files, scan_artifacts, threshold_literal_patterns
+
+if TYPE_CHECKING:
+    from ..providers.gitea.backend import GiteaBackend
 
 
 @dataclass(frozen=True)
@@ -119,18 +122,15 @@ async def _upload_files_impl(
     config = config.resolve()
     if mode not in ('replace', 'merge'):
         raise ValueError(f'不支持的上传模式: {mode!r}')
-    active_committer = (
-        committer
-        if committer is not None
-        else DulwichCommitter(config, api=backend, transport_factory=backend.git_transport)
-    )
+    active_committer = committer if committer is not None else create_committer(config, backend=backend)
+    builtin_committer = is_builtin_committer(active_committer)
     _require_committer_mode(active_committer, mode)
     if config.verify_remote:
         # 核验能力必须在任何 LFS 写入或 Git 推送之前确定。
-        if not isinstance(active_committer, DulwichCommitter):
+        if not builtin_committer:
             raise ValueError('当前 Committer 不支持 verify_remote 远端核验')
         require_remote_tree_api(backend)
-    if mode == 'merge' and isinstance(active_committer, DulwichCommitter):
+    if mode == 'merge' and builtin_committer:
         # 只有内置 merge 需要 Gitea 风格只读接口；自定义提交器自行声明其能力。
         require_merge_api(backend)
     pairs = normalize_files(files)
@@ -147,7 +147,7 @@ async def _upload_files_impl(
         transfer = await uploader.upload(artifacts)
 
     # 仅默认实现及其子类支持路径延迟读取；自定义提交器继续接收完整 bytes。
-    defer_non_lfs = isinstance(active_committer, DulwichCommitter)
+    defer_non_lfs = builtin_committer
     if defer_non_lfs:
         tree_files = [_build_tree_file(item, defer_non_lfs=True) for item in artifacts]
     else:
@@ -281,7 +281,7 @@ async def upload_files(
     config = config.resolve()
     owned: GiteaBackend | None = None
     if backend is None:
-        owned = GiteaBackend(config)
+        owned = create_backend(config)
         backend = owned
     try:
         return await _upload_files_impl(
