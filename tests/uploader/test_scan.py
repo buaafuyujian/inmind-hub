@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-import inmind_hub.uploader.orchestrate as orchestrate
+import inmind_hub.uploader.scanning as scanning
 
 
 def _pairs(root: Path, count=12):
@@ -23,9 +23,9 @@ def _pairs(root: Path, count=12):
 
 async def test_parallel_scan_matches_serial_order_and_content(tmp_path):
     pairs = _pairs(tmp_path)
-    expected = [await asyncio.to_thread(orchestrate._scan_one, path, local, ('*.bin',), 5) for path, local in pairs]
+    expected = [await asyncio.to_thread(scanning.scan_file, path, local, ('*.bin',), 5) for path, local in pairs]
 
-    actual = await orchestrate._scan_artifacts(pairs, ('*.bin',), 5, 4)
+    actual = await scanning.scan_artifacts(pairs, ('*.bin',), 5, 4)
 
     assert actual == expected
 
@@ -36,8 +36,8 @@ async def test_single_worker_does_not_create_tasks(tmp_path, monkeypatch):
     def unexpected_task(coro):
         raise AssertionError('单 worker 不应创建并行任务')
 
-    monkeypatch.setattr(orchestrate.asyncio, 'ensure_future', unexpected_task)
-    artifacts = await orchestrate._scan_artifacts(pairs, ('*.bin',), 5, 1)
+    monkeypatch.setattr(scanning.asyncio, 'ensure_future', unexpected_task)
+    artifacts = await scanning.scan_artifacts(pairs, ('*.bin',), 5, 1)
 
     assert [item.path for item in artifacts] == [path for path, _ in pairs]
 
@@ -48,7 +48,7 @@ async def test_parallel_scan_is_bounded(tmp_path, monkeypatch):
     active = 0
     maximum = 0
 
-    real_scan_one = orchestrate._scan_one
+    real_scan_one = scanning.scan_file
 
     def controlled(path, local, patterns, threshold):
         nonlocal active, maximum
@@ -60,8 +60,8 @@ async def test_parallel_scan_is_bounded(tmp_path, monkeypatch):
             active -= 1
         return real_scan_one(path, local, patterns, threshold)
 
-    monkeypatch.setattr(orchestrate, '_scan_one', controlled)
-    artifacts = await orchestrate._scan_artifacts(pairs, ('*.bin',), 5, 3)
+    monkeypatch.setattr(scanning, 'scan_file', controlled)
+    artifacts = await scanning.scan_artifacts(pairs, ('*.bin',), 5, 3)
 
     assert len(artifacts) == len(pairs)
     assert 1 < maximum <= 3
@@ -70,7 +70,7 @@ async def test_parallel_scan_is_bounded(tmp_path, monkeypatch):
 async def test_parallel_scan_raises_smallest_index_failure(tmp_path, monkeypatch):
     pairs = _pairs(tmp_path, 4)
 
-    real_scan_one = orchestrate._scan_one
+    real_scan_one = scanning.scan_file
 
     def controlled(path, local, patterns, threshold):
         if path == '03.bin':
@@ -79,9 +79,9 @@ async def test_parallel_scan_raises_smallest_index_failure(tmp_path, monkeypatch
             raise ValueError('最小序号失败')
         return real_scan_one(path, local, patterns, threshold)
 
-    monkeypatch.setattr(orchestrate, '_scan_one', controlled)
+    monkeypatch.setattr(scanning, 'scan_file', controlled)
     with pytest.raises(ValueError, match='最小序号失败'):
-        await orchestrate._scan_artifacts(pairs, ('*.bin',), 5, 4)
+        await scanning.scan_artifacts(pairs, ('*.bin',), 5, 4)
 
 
 async def test_parallel_scan_cancellation_finishes_workers(tmp_path, monkeypatch):
@@ -89,23 +89,23 @@ async def test_parallel_scan_cancellation_finishes_workers(tmp_path, monkeypatch
     started = threading.Event()
     release = threading.Event()
     created = []
-    real_ensure_future = orchestrate.asyncio.ensure_future
+    real_ensure_future = scanning.asyncio.ensure_future
 
     def tracked_task(coro):
         task = real_ensure_future(coro)
         created.append(task)
         return task
 
-    real_scan_one = orchestrate._scan_one
+    real_scan_one = scanning.scan_file
 
     def controlled(path, local, patterns, threshold):
         started.set()
         release.wait(2)
         return real_scan_one(path, local, patterns, threshold)
 
-    monkeypatch.setattr(orchestrate.asyncio, 'ensure_future', tracked_task)
-    monkeypatch.setattr(orchestrate, '_scan_one', controlled)
-    task = asyncio.create_task(orchestrate._scan_artifacts(pairs, ('*.bin',), 5, 2))
+    monkeypatch.setattr(scanning.asyncio, 'ensure_future', tracked_task)
+    monkeypatch.setattr(scanning, 'scan_file', controlled)
+    task = asyncio.create_task(scanning.scan_artifacts(pairs, ('*.bin',), 5, 2))
     await asyncio.to_thread(started.wait, 1)
     task.cancel()
     release.set()

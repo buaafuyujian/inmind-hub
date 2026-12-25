@@ -35,7 +35,8 @@ from inmind_hub.errors import (
 )
 from inmind_hub.lfs import build_pointer
 from inmind_hub.uploader import UploadOutcome, upload_files
-from inmind_hub.uploader.orchestrate import _COMMIT_ATTEMPTS, _scan_one
+from inmind_hub.uploader.orchestrate import _COMMIT_ATTEMPTS
+from inmind_hub.uploader.scanning import scan_file
 
 REPO = 'owner/repo'
 BRANCH = 'out'
@@ -131,7 +132,7 @@ def test_non_lfs_scan_does_not_read_file(tmp_path, monkeypatch):
         raise AssertionError('non-LFS scan must not read file content')
 
     monkeypatch.setattr(Path, 'open', fail_open)
-    artifact = _scan_one('note.txt', local, (), 1024)
+    artifact = scan_file('note.txt', local, (), 1024)
     assert artifact.lfs is False
     assert artifact.size == 6
     assert artifact.sha256 == ''
@@ -522,7 +523,7 @@ async def test_tree_building_pointer_raw_zero_and_threshold(httpserver, object_s
     assert extras[1] == literal_lfs_pattern('raw/f[1].dat')
     # 钉死转义形态：glob 元字符反斜杠转义后经 JSON 转义，反斜杠在值中成双。
     assert extras[1] == '"/raw/f\\\\[1\\\\].dat"'
-    # 自校验同款：字面模式必须能回匹配原路径（与编排层 _threshold_literal_patterns 一致）。
+    # 自校验同款：字面模式必须能回匹配原路径（与 scanning.threshold_literal_patterns 一致）。
     assert is_lfs_path('raw/big.dat', extras)
     assert is_lfs_path('raw/f[1].dat', extras)
     # 锚定语义：其他目录的同名文件不被误伤。

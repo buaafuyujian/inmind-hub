@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from inmind_hub.uploader.orchestrate import _scan_one
+from inmind_hub.uploader.scanning import scan_file
 
 
 def create_dataset(root: Path, files: int, size_mib: float) -> list[tuple[str, Path]]:
@@ -29,12 +29,12 @@ def create_dataset(root: Path, files: int, size_mib: float) -> list[tuple[str, P
 
 
 def scan_serial(pairs, threshold):
-    return [_scan_one(path, local, ('*.bin',), threshold) for path, local in pairs]
+    return [scan_file(path, local, ('*.bin',), threshold) for path, local in pairs]
 
 
 def scan_parallel(pairs, threshold, workers):
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        return list(executor.map(lambda pair: _scan_one(pair[0], pair[1], ('*.bin',), threshold), pairs))
+        return list(executor.map(lambda pair: scan_file(pair[0], pair[1], ('*.bin',), threshold), pairs))
 
 
 def measure(function, repeat):

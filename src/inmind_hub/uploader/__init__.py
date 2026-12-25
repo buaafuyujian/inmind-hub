@@ -2,7 +2,7 @@
 
 Git 只接收 pointer 文本，实体由本包按 LFS basic transfer 协议直传对象存储，
 因此宿主不需要安装 git-lfs。上传一条实体要先后经过三个阶段，本包按阶段拆成
-四个模块（与下载侧 downloader 子包一一对应）：
+六个模块（与下载侧 downloader 子包一一对应）：
 
     orchestrate.upload_files()            全链路编排（C15）：扫描 → LFS 实体 → 建树 → 提交
       └─ core.LfsUploader.upload()        编排：去重过滤、分批、并发/重试、进度事件、汇总
@@ -12,12 +12,14 @@ Git 只接收 pointer 文本，实体由本包按 LFS basic transfer 协议直�
 
 模块边界刻意与职责一一对应，方便逐条对照 Label Studio 的契约测试：
 
+- ``scanning``    —— 包内私有的本地扫描：清单规整、LFS 判定与哈希、有界并发、
+  阈值字面模式（不由本包 __all__ 导出）；
 - ``rules``       —— 纯函数安全规则与动作决策（分支名/URL/请求头校验、凭证策略），
   无副作用，可独立单测；
 - ``batch``       —— LFS Batch 协议交互（请求、整批响应校验）；
 - ``transfer``    —— 单对象传输的全部网络行为（PUT 成功码白名单、禁跳、verify）；
 - ``core``        —— LFS 实体编排与状态（去重表、分批、并发调度、重试、进度事件）；
-- ``orchestrate`` —— 发布级编排（本地扫描、建树、提交、candidate_commit 核对重试）。
+- ``orchestrate`` —— 发布级编排（建树、提交、candidate_commit 核对重试；扫描委托 scanning）。
 
 安全约束总览（逐条对应 LS test_inmind_lfs.py，细节见各模块 docstring）：
 

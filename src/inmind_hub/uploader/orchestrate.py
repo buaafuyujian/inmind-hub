@@ -2,9 +2,9 @@
 
 ``upload_files()`` 把三个已就位的模块串成一次完整发布：
 
-1. 扫描：本地文件清单 → UploadArtifact（仅 LFS 实体流式算 SHA-256；
+1. 扫描：``scanning`` 把本地文件清单 → UploadArtifact（仅 LFS 实体流式算 SHA-256；
    按内置 LFS pattern 或超过 lfs_threshold 判定）；阈值兜底命中的文件
-   额外生成根锚定字面模式（``_threshold_literal_patterns``），随
+   额外生成根锚定字面模式（``scanning.threshold_literal_patterns``），随
    CommitRequest.extra_lfs_patterns 交给提交器追加进 AUTO 渲染的
    .gitattributes——保证"判定为 LFS"与"声明为 LFS"始终一致；
 2. 实体：``core.LfsUploader.upload()`` 去重 + 并发/重试上传全部 LFS
@@ -33,7 +33,6 @@ progress 事件语义与下载侧一致：LFS 实体走 file_start/bytes/done，
 from __future__ import annotations
 
 import asyncio
-import hashlib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -58,13 +57,12 @@ from ..errors import (
     InmindHubError,
     RemoteVerificationError,
 )
-from ..gitattributes import is_lfs_path, literal_lfs_pattern, matches_pattern
 from ..lfs import build_pointer
-from ..paths import valid_relative_path
 from ..progress import TransferHandle
 from ..providers.base import HubBackend
 from ..providers.gitea_backend import GiteaBackend
 from .core import LfsUploader, UploadArtifact
+from .scanning import normalize_files, scan_artifacts, threshold_literal_patterns
 
 
 @dataclass(frozen=True)
@@ -94,57 +92,6 @@ def _require_committer_mode(committer: Committer, mode: CommitMode) -> None:
     supports_mode = getattr(committer, 'supports_mode', None)
     if not callable(supports_mode) or supports_mode(mode) is not True:
         raise ValueError('当前 Committer 未声明支持 merge，已停止上传')
-
-
-async def _scan_artifacts(
-    pairs: list[tuple[str, Path]],
-    patterns: tuple[str, ...],
-    threshold: int,
-    max_workers: int,
-) -> list[UploadArtifact]:
-    """按输入顺序返回扫描结果；并行 worker 失败时抛最小序号异常。"""
-    if not pairs:
-        return []
-    if max_workers == 1 or len(pairs) == 1:
-        return [await asyncio.to_thread(_scan_one, path, local, patterns, threshold) for path, local in pairs]
-
-    results: list[UploadArtifact | None] = [None] * len(pairs)
-    failures: dict[int, BaseException] = {}
-    next_index = 0
-
-    async def worker() -> None:
-        nonlocal next_index
-        while next_index < len(pairs):
-            index = next_index
-            next_index += 1
-            path, local = pairs[index]
-            try:
-                results[index] = await asyncio.to_thread(_scan_one, path, local, patterns, threshold)
-            except asyncio.CancelledError:
-                raise
-            except BaseException as exc:
-                failures[index] = exc
-                raise
-
-    tasks = [asyncio.ensure_future(worker()) for _ in range(min(max_workers, len(pairs)))]
-    try:
-        try:
-            await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
-        except BaseException:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            raise
-        for task in tasks:
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        if failures:
-            raise failures[min(failures)]
-        return [result for result in results if result is not None]
-    finally:
-        # 无论成功、失败或取消，都等待 worker 协程退出，避免泄漏在途任务。
-        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def _upload_files_impl(
@@ -186,15 +133,15 @@ async def _upload_files_impl(
     if mode == 'merge' and isinstance(active_committer, DulwichCommitter):
         # 只有内置 merge 需要 Gitea 风格只读接口；自定义提交器自行声明其能力。
         require_merge_api(backend)
-    pairs = _normalize_files(files)
+    pairs = normalize_files(files)
     patterns = config.effective_lfs_patterns
     threshold = config.lfs_threshold if config.lfs_threshold is not None else DEFAULT_LFS_THRESHOLD
     # 扫描在事件循环外执行（本地磁盘 IO），worker 数与传输并发共享同一上限。
-    artifacts = await _scan_artifacts(pairs, patterns, threshold, max(1, config.max_workers or DEFAULT_MAX_WORKERS))
+    artifacts = await scan_artifacts(pairs, patterns, threshold, max(1, config.max_workers or DEFAULT_MAX_WORKERS))
     # 阈值兜底：未命中任何 pattern 却因大小被判 LFS 的文件，必须有对应的
     # .gitattributes 声明行，否则 pointer 进树而声明缺失，git clone 会拉到
     # pointer 文本本身（AUTO 策略下由提交器追加渲染这些字面模式）。
-    extra_patterns = _threshold_literal_patterns(artifacts, patterns)
+    extra_patterns = threshold_literal_patterns(artifacts, patterns)
 
     async with LfsUploader(config, repo, branch, progress=progress, provider=backend) as uploader:
         transfer = await uploader.upload(artifacts)
@@ -232,68 +179,8 @@ async def _upload_files_impl(
 
 
 # ---------------------------------------------------------------------------
-# 输入规整与本地扫描（纯函数 / 同步实现，经 to_thread 调用）
+# 构树输入（本地扫描位于 scanning.py）
 # ---------------------------------------------------------------------------
-
-
-def _normalize_files(
-    files: Mapping[str, Path] | Iterable[tuple[str, Path]],
-) -> list[tuple[str, Path]]:
-    """清单规整 + 编程层预校验：坏输入在任何网络动作之前失败。
-
-    与提交器的 _validate_tree_file 同一组规则（路径合法、无 .git 段、
-    无重复路径），这里提前拦截是为了"不上传半个批次"——LFS 实体上传
-    发生在提交器校验之前。
-    """
-    pairs = list(files.items()) if isinstance(files, Mapping) else list(files)
-    if not pairs:
-        raise ValueError('文件清单不能为空')
-    seen: set[str] = set()
-    out: list[tuple[str, Path]] = []
-    for path, local in pairs:
-        if not valid_relative_path(path) or any(part == '.git' for part in path.split('/')):
-            raise ValueError(f'仓库相对路径不合法: {path!r}')
-        if path in seen:
-            raise ValueError(f'文件清单存在重复路径: {path!r}')
-        seen.add(path)
-        out.append((path, Path(local)))
-    return out
-
-
-def _scan_one(path: str, local: Path, patterns: tuple[str, ...], threshold: int) -> UploadArtifact:
-    """所有文件只 stat；仅需要 LFS 对象 ID 的内容流式计算 SHA-256。"""
-    if not local.is_file():
-        raise ValueError(f'本地文件不存在: {local}')
-    size = local.stat().st_size
-    lfs = size > 0 and (is_lfs_path(path, patterns) or size >= threshold)
-    if not lfs:
-        return UploadArtifact(local_path=local, path=path, size=size, sha256='', lfs=False)
-    digest = hashlib.sha256()
-    hashed_size = 0
-    with local.open('rb') as stream:
-        while chunk := stream.read(1024 * 1024):
-            hashed_size += len(chunk)
-            digest.update(chunk)
-    if hashed_size != size:
-        raise ValueError(f'本地文件在扫描期间发生变化: {local}')
-    return UploadArtifact(local_path=local, path=path, size=size, sha256=digest.hexdigest(), lfs=True)
-
-
-def _threshold_literal_patterns(artifacts: list[UploadArtifact], patterns: tuple[str, ...]) -> tuple[str, ...]:
-    """为"阈值命中但未命中任何 pattern"的 LFS 文件生成根锚定字面模式。
-
-    零字节文件不判 LFS（_scan_one 已保证 lfs=True 时 size>0），这里无需再判。
-    生成的字面模式逐条过自家匹配器自校验：转义/引号语义一旦与匹配器脱节，
-    说明是编程错误，立刻暴露而不是把不一致的 .gitattributes 推上去。
-    """
-    extras: list[str] = []
-    for item in artifacts:
-        if item.lfs and not is_lfs_path(item.path, patterns):
-            literal = literal_lfs_pattern(item.path)
-            if not matches_pattern(item.path, literal):
-                raise InmindHubError(f'LFS 字面模式自校验失败: {item.path!r}')
-            extras.append(literal)
-    return tuple(extras)
 
 
 def _build_tree_file(item: UploadArtifact, *, defer_non_lfs: bool = False) -> TreeFile:
