@@ -19,7 +19,7 @@ from typing import NoReturn
 import httpx
 
 from .config import HubConfig
-from .errors import GiteaAuthenticationError, GiteaError, GiteaPermissionDenied
+from .errors import RepositoryAuthenticationError, RepositoryError, RepositoryPermissionDenied
 from .filters import HttpFilter, build_filter_chain
 from .hosts import HostsAsyncHTTPTransport, HostsHTTPTransport
 from .middlewares import (
@@ -46,17 +46,17 @@ DEFAULT_USER_AGENT = f'git/2.40.0 (inmind-hub/{__version__})'
 
 def raise_for_unexpected_status(
     response: httpx.Response,
-    error_type: type[GiteaError],
+    error_type: type[RepositoryError],
     *,
     message: str | None = None,
     path: str | None = None,
-    not_found: type[GiteaError] | None = None,
+    not_found: type[RepositoryError] | None = None,
 ) -> NoReturn:
     """将调用方判定为非预期的 HTTP 状态统一映射为安全的业务异常。"""
     if response.status_code == 401:
-        raise GiteaAuthenticationError(path=path)
+        raise RepositoryAuthenticationError(path=path)
     if response.status_code == 403:
-        raise GiteaPermissionDenied(path=path)
+        raise RepositoryPermissionDenied(path=path)
     if response.status_code == 404 and not_found is not None:
         # Gitea 可能用 404 隐藏无权访问的资源，不据此断言资源一定不存在。
         raise not_found()

@@ -13,7 +13,7 @@ pointer、.gitattributes）写成一棵新提交树；replace 整树替换，mer
 - **父提交 = 已存在目标分支头 SHA**：新分支使用无父根提交；只经 REST 读 SHA，不 fetch 任何 git 对象；
   新提交在本地临时仓库构造后即推，缺失的父对象由服务端持有；
 - **candidate_commit 契约**：网络异常导致推送结果未知时抛
-  ``InmindExportResultUnknown(candidate_commit=<新提交 SHA>)``，
+  ``PublishResultUnknown(candidate_commit=<新提交 SHA>)``，
   调用方凭该 SHA 向服务端核对提交是否实际落地；
 - **.gitattributes 三策略**（调用方按参数显式选择）：
   ``AUTO``   提交器按 config 的内置 LFS pattern 模板生成；
@@ -131,7 +131,7 @@ class RepoApi(Protocol):
     """
 
     def snapshot(self, repo: str, branch: str) -> RepoSnapshot:
-        """读取仓库快照；仓库为空（无有效提交）时抛 GiteaDefaultBranchUnavailable。"""
+        """读取仓库快照；仓库为空（无有效提交）时抛 DefaultBranchUnavailable。"""
         ...
 
 
@@ -187,5 +187,5 @@ class Committer(Protocol):
     """提交器协议：按 CommitMode 替换或合并目标分支，返回新提交。"""
 
     def commit(self, request: CommitRequest) -> CommitOutcome:
-        """执行一次提交；推送结果未知时抛 InmindExportResultUnknown。"""
+        """执行一次提交；推送结果未知时抛 PublishResultUnknown。"""
         ...

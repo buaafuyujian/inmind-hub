@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, cast
 
 import httpx
 
-from ..errors import GiteaLfsUploadError, InmindExportTimeout
+from ..errors import LfsUploadError, PublishTimeout
 from ..http import raise_for_unexpected_status
 from ..lfs import LfsActionMap
 from ..retry import RetryPolicy, with_retry
@@ -89,19 +89,19 @@ class LfsBatchRequester:
             response = await self._client.post(self._url, headers=headers, json=body)
             # S4：非 200 与非 JSON 媒体类型分别处理，保留真实 HTTP 状态码。
             if response.status_code != 200:
-                raise_for_unexpected_status(response, GiteaLfsUploadError, message='Git LFS 对象申请失败')
+                raise_for_unexpected_status(response, LfsUploadError, message='Git LFS 对象申请失败')
             if _media_type(response) not in _BATCH_JSON_TYPES:
-                raise GiteaLfsUploadError('Git LFS 对象申请失败', retryable=False)
+                raise LfsUploadError('Git LFS 对象申请失败', retryable=False)
             try:
                 payload = response.json()
             except ValueError:
-                raise GiteaLfsUploadError('Git LFS 对象申请响应无效', retryable=False) from None
+                raise LfsUploadError('Git LFS 对象申请响应无效', retryable=False) from None
         except httpx.TimeoutException:
             # S5：超时映射统一异常，"尚未发布分支"提示调用方可以安全重试。
-            raise InmindExportTimeout('Git LFS 对象申请超时，尚未发布分支') from None
+            raise PublishTimeout('Git LFS 对象申请超时，尚未发布分支') from None
         except httpx.HTTPError:
             # S5：原始异常可能携带凭证，统一映射且不携带原文。
-            raise GiteaLfsUploadError('Git LFS 对象申请失败') from None
+            raise LfsUploadError('Git LFS 对象申请失败') from None
         finally:
             if response is not None:
                 await response.aclose()
@@ -109,7 +109,7 @@ class LfsBatchRequester:
         expected = {item.sha256: item for item in group}
         try:
             return _parse_batch(payload, expected)
-        except GiteaLfsUploadError as exc:
+        except LfsUploadError as exc:
             exc.retryable = False
             raise
 
@@ -132,12 +132,12 @@ def _parse_batch(payload: object, expected: dict[str, UploadArtifact]) -> list[t
         or payload.get('transfer', 'basic') != 'basic'
         or not isinstance(payload.get('objects'), list)
     ):
-        raise GiteaLfsUploadError('Git LFS 对象申请响应无效')
+        raise LfsUploadError('Git LFS 对象申请响应无效')
     seen: set[str] = set()
     actions: list[tuple[UploadArtifact, LfsActionMap]] = []
     for row in payload['objects']:
         if not isinstance(row, dict) or not isinstance(row.get('oid'), str):
-            raise GiteaLfsUploadError('Git LFS 对象申请响应无效')
+            raise LfsUploadError('Git LFS 对象申请响应无效')
         oid = row['oid']
         if (
             oid not in expected
@@ -147,13 +147,13 @@ def _parse_batch(payload: object, expected: dict[str, UploadArtifact]) -> list[t
             or row['size'] != expected[oid].size  # size 不符说明申请被篡改
             or not isinstance(row.get('actions', {}), dict)
         ):
-            raise GiteaLfsUploadError('Git LFS 对象申请响应无效')
+            raise LfsUploadError('Git LFS 对象申请响应无效')
         seen.add(oid)
         raw_actions = row.get('actions', {})
         # 仅收窄字典键形状，href/header 仍由 decide_action 逐字段校验。
         actions.append((expected[oid], cast(LfsActionMap, raw_actions)))
     if seen != set(expected):
-        raise GiteaLfsUploadError('Git LFS 对象申请不完整')
+        raise LfsUploadError('Git LFS 对象申请不完整')
     return actions
 
 

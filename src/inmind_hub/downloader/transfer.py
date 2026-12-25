@@ -49,13 +49,13 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from ..errors import (
-    GiteaAuthenticationError,
-    GiteaDownloadError,
-    GiteaDownloadHashMismatch,
-    GiteaDownloadSizeMismatch,
-    GiteaLfsDownloadError,
-    GiteaLfsHashMismatch,
-    GiteaPermissionDenied,
+    DownloadError,
+    DownloadHashMismatch,
+    DownloadSizeMismatch,
+    LfsDownloadError,
+    LfsHashMismatch,
+    RepositoryAuthenticationError,
+    RepositoryPermissionDenied,
 )
 from ..retry import RetryPolicy, parse_retry_after, with_retry
 from .hashes import new_git_blob_digest
@@ -96,9 +96,9 @@ def _verify_content_digest(
         return
     actual = digest.hexdigest()
     if git_sha is not None and actual != git_sha:
-        raise GiteaDownloadHashMismatch(path=path)
+        raise DownloadHashMismatch(path=path)
     if oid is not None and actual != oid:
-        raise GiteaLfsHashMismatch('Git LFS 文件 SHA-256 校验失败', path=path)
+        raise LfsHashMismatch('Git LFS 文件 SHA-256 校验失败', path=path)
 
 
 async def stream_file_to_disk(
@@ -156,7 +156,7 @@ async def stream_file_to_disk(
         retryable 约定）；每次重试重新进入传输，C11 sidecar 自动断点续传
     follow_lfs_redirects:
         C18：LFS 实体是否跟随 3xx 重定向（默认 True）；False 时遇重定向抛
-        ``GiteaLfsDownloadError(retryable=False)``，供网关存储不跳转/安全审计场景
+        ``LfsDownloadError(retryable=False)``，供网关存储不跳转/安全审计场景
     max_redirect_hops:
         C18：重定向链最多允许的总跳数（默认 ``rules.MAX_REDIRECT_HOPS``=5）
     """
@@ -250,7 +250,7 @@ async def _stream_once(
                     if lfs and response.status_code in REDIRECT_STATUSES:
                         # C18：配置禁跳时重定向是确定性结果，不烧重试预算。
                         if not follow_lfs_redirects:
-                            raise GiteaLfsDownloadError('Git LFS 重定向已被配置禁用', path=path, retryable=False)
+                            raise LfsDownloadError('Git LFS 重定向已被配置禁用', path=path, retryable=False)
                         url, request_headers = _next_hop(
                             response, hop, url, path, lfs_user_agent, request_headers, max_redirect_hops
                         )
@@ -333,7 +333,7 @@ async def _stream_once(
                                 downloaded += len(chunk)
                                 # 正文不得超过当前声明区间；多出的字节不属于本区间，不能留给下一轮。
                                 if downloaded > range_end:
-                                    raise GiteaDownloadSizeMismatch('下载文件大小不匹配', path=path)
+                                    raise DownloadSizeMismatch('下载文件大小不匹配', path=path)
                                 await asyncio.to_thread(output.write, chunk)
                                 if on_bytes is not None:
                                     on_bytes(len(chunk))
@@ -356,7 +356,7 @@ async def _stream_once(
                                 )
                             raise
                     if downloaded != range_end:
-                        raise GiteaDownloadSizeMismatch('下载文件大小不匹配', path=path)
+                        raise DownloadSizeMismatch('下载文件大小不匹配', path=path)
                     if downloaded == size:
                         _verify_content_digest(digest, oid, git_sha, path)
                         # 文件句柄先关闭再替换（兼容 Windows，删除占用文件时才可成功替换）
@@ -367,7 +367,7 @@ async def _stream_once(
                     request_headers = dict(request_headers)
                     request_headers['Range'] = f'bytes={downloaded}-'
                     break
-            except (GiteaDownloadSizeMismatch, GiteaDownloadHashMismatch, GiteaLfsHashMismatch):
+            except (DownloadSizeMismatch, DownloadHashMismatch, LfsHashMismatch):
                 if lfs and state is not None and response.status_code == 206 and not full_restart_attempted:
                     # 不可信 206 在写盘前/收尾时均可放弃；不携带续传头全量核对一次。
                     full_restart_attempted = True
@@ -381,13 +381,13 @@ async def _stream_once(
                 raise
             except httpx.HTTPError:
                 # 原始异常不携带签名 URL 与凭据头，统一映射（也不携带原始异常链）
-                raise GiteaDownloadError('文件下载连接失败或超时', path=path) from None
+                raise DownloadError('文件下载连接失败或超时', path=path) from None
             finally:
                 # 存储侧 Cookie 也可能随文件响应传播
                 client.cookies.clear()
         else:
             # 防御性兜底：未通过完整校验并落盘时，绝不能把本次下载当作成功。
-            raise GiteaLfsDownloadError('Git LFS 重定向链无效', path=path, retryable=False)
+            raise LfsDownloadError('Git LFS 重定向链无效', path=path, retryable=False)
 
 
 def _prepare_resume(
@@ -471,12 +471,12 @@ def _check_content_range(response: httpx.Response, expected_start: int, size: in
     """
     match = _CONTENT_RANGE_RE.fullmatch(response.headers.get('Content-Range', ''))
     if match is None:
-        raise GiteaDownloadSizeMismatch('续传响应范围与本地碎片不一致', path=path)
+        raise DownloadSizeMismatch('续传响应范围与本地碎片不一致', path=path)
 
     start, end, total = (int(value) for value in match.groups())
     # 空文件本来就不应返回 206；start > end 同样在这里被明确拒绝。
     if start != expected_start or total != size or start > end or end >= size:
-        raise GiteaDownloadSizeMismatch('续传响应范围与本地碎片不一致', path=path)
+        raise DownloadSizeMismatch('续传响应范围与本地碎片不一致', path=path)
     return end
 
 
@@ -485,7 +485,7 @@ def _check_response_validators(response: httpx.Response, state: ResumeState, pat
     _check_response_etag(response, state.etag, path)
     if (not state.etag or state.etag.startswith('W/')) and state.last_modified is not None:
         if response.headers.get('Last-Modified') != state.last_modified:
-            raise GiteaDownloadSizeMismatch('续传响应内容版本与本地碎片不一致', path=path)
+            raise DownloadSizeMismatch('续传响应内容版本与本地碎片不一致', path=path)
 
 
 def _check_response_etag(response: httpx.Response, previous: str | None, path: str) -> None:
@@ -497,7 +497,7 @@ def _check_response_etag(response: httpx.Response, previous: str | None, path: s
     if previous is None or previous.startswith('W/'):
         return
     if response.headers.get('ETag') != previous:
-        raise GiteaDownloadSizeMismatch('续传响应内容版本与本地碎片不一致', path=path)
+        raise DownloadSizeMismatch('续传响应内容版本与本地碎片不一致', path=path)
 
 
 def _is_html_response(response: httpx.Response) -> bool:
@@ -513,10 +513,10 @@ def _check_response_headers(response: httpx.Response, expected_bytes: int, path:
     Git blob 哈希和 LFS OID 的字节语义失去依据，因此在写盘前直接拒绝。
     """
     if _is_html_response(response):
-        raise GiteaDownloadSizeMismatch('下载响应是 HTML 而不是文件内容', path=path)
+        raise DownloadSizeMismatch('下载响应是 HTML 而不是文件内容', path=path)
     encoding = response.headers.get('Content-Encoding')
     if encoding is not None and encoding.strip().lower() != 'identity':
-        raise GiteaDownloadSizeMismatch('下载响应长度或编码与预期不一致', path=path)
+        raise DownloadSizeMismatch('下载响应长度或编码与预期不一致', path=path)
 
     raw_length = response.headers.get('Content-Length')
     if raw_length is None:
@@ -524,7 +524,7 @@ def _check_response_headers(response: httpx.Response, expected_bytes: int, path:
     length = raw_length.strip()
     # 只接受 ASCII 十进制非负整数；负数、指数、逗号和其他文本均不合法。
     if re.fullmatch(r'[0-9]+', length) is None or int(length) != expected_bytes:
-        raise GiteaDownloadSizeMismatch('下载响应长度或编码与预期不一致', path=path)
+        raise DownloadSizeMismatch('下载响应长度或编码与预期不一致', path=path)
 
 
 def _finalize_completed_partial(
@@ -540,7 +540,7 @@ def _finalize_completed_partial(
 ) -> None:
     """416：本地碎片已完整，只做校验和原子替换，零字节下载。"""
     if downloaded != size:
-        raise GiteaDownloadSizeMismatch('续传碎片大小与期望不符', path=path)
+        raise DownloadSizeMismatch('续传碎片大小与期望不符', path=path)
     _verify_content_digest(digest, oid, git_sha, path)
     partial.replace(destination)
     clear_resume_state(partial)
@@ -565,10 +565,10 @@ def _next_hop(
     """
     location = response.headers.get('Location')
     if not location or hop == max_redirect_hops:
-        raise GiteaLfsDownloadError('Git LFS 重定向链无效', path=path, retryable=False)
+        raise LfsDownloadError('Git LFS 重定向链无效', path=path, retryable=False)
     target = http_url(urljoin(url, location), path)
     if urlsplit(url).scheme == 'https' and urlsplit(target).scheme != 'https':
-        raise GiteaLfsDownloadError('Git LFS 下载不允许降级为 HTTP', path=path, retryable=False)
+        raise LfsDownloadError('Git LFS 下载不允许降级为 HTTP', path=path, retryable=False)
     range_headers = {k: v for k, v in headers.items() if k.lower() in ('range', 'if-range')}
     if origin(url) != origin(target):
         return target, {'Accept-Encoding': 'identity', 'User-Agent': lfs_user_agent, **range_headers}
@@ -583,16 +583,16 @@ def _check_status(response: httpx.Response, path: str, lfs: bool) -> None:
     优先于指数退避。
     """
     if response.status_code == 401:
-        raise GiteaAuthenticationError(path=path)
+        raise RepositoryAuthenticationError(path=path)
     if response.status_code == 403:
-        raise GiteaPermissionDenied(path=path)
+        raise RepositoryPermissionDenied(path=path)
     if response.status_code != 200:
         if lfs:
-            error: GiteaDownloadError | GiteaLfsDownloadError = GiteaLfsDownloadError(
+            error: DownloadError | LfsDownloadError = LfsDownloadError(
                 '文件下载失败', path=path, status_code=response.status_code
             )
         else:
-            error = GiteaDownloadError('文件下载失败', path=path, status_code=response.status_code)
+            error = DownloadError('文件下载失败', path=path, status_code=response.status_code)
         retry_after = _parse_retry_after(response.headers.get('Retry-After'))
         if retry_after is not None:
             error.retry_after = retry_after

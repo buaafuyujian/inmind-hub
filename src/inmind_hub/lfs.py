@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 from typing import TypedDict
 
-from .errors import GiteaLfsInvalidPointer
+from .errors import LfsInvalidPointer
 
 
 class LfsPointer(TypedDict):
@@ -49,7 +49,7 @@ _OID_RE = re.compile(r'[0-9a-f]{64}')
 
 
 def parse_pointer(head: bytes, *, path: str | None = None) -> LfsPointer | None:
-    """解析文件头部字节。非 pointer 返回 None；损坏/超长/含扩展抛 GiteaLfsInvalidPointer。
+    """解析文件头部字节。非 pointer 返回 None；损坏/超长/含扩展抛 LfsInvalidPointer。
 
     head 应为调用方有界读取的前 1025 字节（见 read_pointer）；传更长的字节串同样安全。
     """
@@ -57,7 +57,7 @@ def parse_pointer(head: bytes, *, path: str | None = None) -> LfsPointer | None:
         return None
     match = _POINTER_RE.fullmatch(head)
     if len(head) >= POINTER_MAX_SIZE or match is None:
-        raise GiteaLfsInvalidPointer(path=path)
+        raise LfsInvalidPointer(path=path)
     return {'oid': match[1].decode('ascii'), 'size': int(match[2])}
 
 

@@ -6,7 +6,7 @@
 
 设计要点：
 - 全部为纯函数，便于契约测试直接覆盖，也避免校验逻辑散落在传输循环里。
-- 校验失败统一抛 ``GiteaLfsInvalidResponse``，异常只带仓库相对路径，
+- 校验失败统一抛 ``LfsInvalidResponse``，异常只带仓库相对路径，
   不带原始 URL（可能含签名查询串）或原始头值。
 """
 
@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
-from ..errors import GiteaLfsInvalidResponse
+from ..errors import LfsInvalidResponse
 
 # LFS 实体下载允许跟随的重定向状态码（与官方 git-lfs basic transfer 一致）。
 REDIRECT_STATUSES = (301, 302, 303, 307, 308)
@@ -44,7 +44,7 @@ def http_url(value: object, path: str) -> str:
     头，把用户看不到的凭据发往第三方主机。
     """
     if not isinstance(value, str):
-        raise GiteaLfsInvalidResponse('Git LFS 下载地址无效', path=path)
+        raise LfsInvalidResponse('Git LFS 下载地址无效', path=path)
     try:
         parsed = urlsplit(value)
         valid = (
@@ -61,7 +61,7 @@ def http_url(value: object, path: str) -> str:
     except (ValueError, TypeError):
         valid = False
     if not valid:
-        raise GiteaLfsInvalidResponse('Git LFS 下载地址无效', path=path)
+        raise LfsInvalidResponse('Git LFS 下载地址无效', path=path)
     return value
 
 
@@ -73,7 +73,7 @@ def action_headers(raw_headers: object, path: str) -> dict[str, str]:
     - HTTP 头大小写不敏感，以 lowercase 存储，避免与默认头重复发送。
     """
     if not isinstance(raw_headers, dict):
-        raise GiteaLfsInvalidResponse('Git LFS 下载请求头无效', path=path)
+        raise LfsInvalidResponse('Git LFS 下载请求头无效', path=path)
     out: dict[str, str] = {}
     for key, value in raw_headers.items():
         if (
@@ -83,6 +83,6 @@ def action_headers(raw_headers: object, path: str) -> dict[str, str]:
             or any(ord(char) < 32 or ord(char) == 127 for char in value)
             or key.lower() in FORBIDDEN_ACTION_HEADERS
         ):
-            raise GiteaLfsInvalidResponse('Git LFS 下载请求头无效', path=path)
+            raise LfsInvalidResponse('Git LFS 下载请求头无效', path=path)
         out[key.lower()] = value
     return out

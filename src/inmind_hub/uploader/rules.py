@@ -6,8 +6,8 @@
 
 设计要点：
 - 全部为纯函数：决策可独立推演、可契约测试，校验逻辑不散落在传输循环里；
-- 校验失败按传输方向区分异常：上传动作抛 ``GiteaLfsUploadError``，校验动作
-  （verify）抛 ``GiteaLfsVerifyError``，与 LS 一致；
+- 校验失败按传输方向区分异常：上传动作抛 ``LfsUploadError``，校验动作
+  （verify）抛 ``LfsVerifyError``，与 LS 一致；
 - 凭证策略（S2）的落点是 ``decide_action``：把服务端给的 action 变成一份
   ``ActionPlan``，发送侧只拿 url + headers 使用，不再触碰原始 action 字典，
   也就没机会绕过校验另加敏感头。
@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import NoReturn
 from urllib.parse import urlsplit
 
-from ..errors import GiteaLfsUploadError, GiteaLfsVerifyError
+from ..errors import LfsUploadError, LfsVerifyError
 from ..paths import valid_branch_name as valid_branch_name
 
 # HTTP 请求头名规则（RFC 9110 token）；action.header 的键必须整体匹配，
@@ -57,7 +57,7 @@ def origin(url: str) -> tuple[str, str | None, int]:
 
 def _raise_direction(message: str, path: str | None, *, verify: bool) -> NoReturn:
     """按传输方向选择异常类：校验失败（verify 阶段）与上传失败分属两类。"""
-    cls = GiteaLfsVerifyError if verify else GiteaLfsUploadError
+    cls = LfsVerifyError if verify else LfsUploadError
     raise cls(message, path=path)
 
 

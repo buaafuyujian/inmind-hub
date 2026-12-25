@@ -30,9 +30,9 @@ from pathlib import Path
 import httpx
 
 from ..errors import (
-    GiteaLfsUploadError,
-    GiteaLfsVerifyError,
-    InmindExportTimeout,
+    LfsUploadError,
+    LfsVerifyError,
+    PublishTimeout,
 )
 from ..retry import parse_retry_after
 
@@ -92,7 +92,7 @@ async def put_entity(
         # S4：成功码白名单 + text/html 拒绝（错误页可能伪装 200）。
         if response.status_code not in _PUT_OK or _looks_like_html(response):
             # 携带真实状态码：4xx/3xx 不烧重试预算立即上抛（C15 重试分类依据）。
-            error = GiteaLfsUploadError('Git LFS 实体上传失败', path=path, status_code=response.status_code)
+            error = LfsUploadError('Git LFS 实体上传失败', path=path, status_code=response.status_code)
             retry_after = parse_retry_after(response.headers.get('Retry-After'))
             if retry_after is not None:
                 error.retry_after = retry_after
@@ -100,12 +100,12 @@ async def put_entity(
         # 即使服务端返回成功，也不能让扫描后的本地改写悄悄进入发布流程。
         # 对象存储可能已留下孤立对象，但后续 verify 和 Git 提交必须在这里停止。
         if sent != size or (digest is not None and digest.hexdigest() != oid):
-            raise GiteaLfsUploadError('本地文件在扫描后发生变化，已停止发布', path=path, retryable=False)
+            raise LfsUploadError('本地文件在扫描后发生变化，已停止发布', path=path, retryable=False)
     except httpx.TimeoutException:
-        raise InmindExportTimeout('Git LFS 实体上传超时，尚未发布分支') from None
+        raise PublishTimeout('Git LFS 实体上传超时，尚未发布分支') from None
     except httpx.HTTPError:
         # S5：原始异常可能携带签名 URL / 凭证头，统一映射且不携带原文。
-        raise GiteaLfsUploadError('Git LFS 实体上传失败', path=path) from None
+        raise LfsUploadError('Git LFS 实体上传失败', path=path) from None
     finally:
         if response is not None:
             await response.aclose()
@@ -133,15 +133,15 @@ async def verify_object(
         response = await client.post(url, headers=headers, json={'oid': oid, 'size': size})
         if response.status_code != 200 or _looks_like_html(response):
             # 携带真实状态码：4xx/3xx 不烧重试预算立即上抛（C15 重试分类依据）。
-            error = GiteaLfsVerifyError('Git LFS 实体验证失败', path=path, status_code=response.status_code)
+            error = LfsVerifyError('Git LFS 实体验证失败', path=path, status_code=response.status_code)
             retry_after = parse_retry_after(response.headers.get('Retry-After'))
             if retry_after is not None:
                 error.retry_after = retry_after
             raise error
     except httpx.TimeoutException:
-        raise InmindExportTimeout('Git LFS 实体校验超时，尚未发布分支') from None
+        raise PublishTimeout('Git LFS 实体校验超时，尚未发布分支') from None
     except httpx.HTTPError:
-        raise GiteaLfsVerifyError('Git LFS 实体验证失败', path=path) from None
+        raise LfsVerifyError('Git LFS 实体验证失败', path=path) from None
     finally:
         if response is not None:
             await response.aclose()

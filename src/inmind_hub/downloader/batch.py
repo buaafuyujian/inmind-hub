@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import httpx
 
-from ..errors import GiteaLfsBatchError, GiteaLfsInvalidResponse, GiteaLfsObjectError
+from ..errors import LfsBatchError, LfsInvalidResponse, LfsObjectError
 from ..http import raise_for_unexpected_status
 from ..lfs import LfsPointer
 from ..retry import RetryPolicy, with_retry
@@ -75,16 +75,16 @@ class LfsBatchRequester:
             if response.status_code != 200:
                 raise_for_unexpected_status(
                     response,
-                    GiteaLfsBatchError,
+                    LfsBatchError,
                     message='Git LFS 对象查询失败',
                     path=path,
                 )
             try:
                 payload = response.json()
             except ValueError:
-                raise GiteaLfsInvalidResponse('Git LFS 对象响应无效', path=path) from None
+                raise LfsInvalidResponse('Git LFS 对象响应无效', path=path) from None
         except httpx.HTTPError:
-            raise GiteaLfsBatchError('Git LFS 对象查询失败', path=path) from None
+            raise LfsBatchError('Git LFS 对象查询失败', path=path) from None
         finally:
             if response is not None:
                 await response.aclose()
@@ -105,7 +105,7 @@ class LfsBatchRequester:
             or not isinstance(payload.get('objects'), list)
             or len(payload['objects']) != 1
         ):
-            raise GiteaLfsInvalidResponse('Git LFS 对象响应无效', path=path)
+            raise LfsInvalidResponse('Git LFS 对象响应无效', path=path)
         obj = payload['objects'][0]
         if (
             not isinstance(obj, dict)
@@ -113,14 +113,14 @@ class LfsBatchRequester:
             or type(obj.get('size')) is not int
             or obj['size'] != pointer['size']
         ):
-            raise GiteaLfsInvalidResponse('Git LFS 对象信息与指针不一致', path=path)
+            raise LfsInvalidResponse('Git LFS 对象信息与指针不一致', path=path)
         # Batch 即使返回 HTTP 200，也可能在单个对象上返回 error，不能只检查 HTTP 状态。
         if 'error' in obj:
-            raise GiteaLfsObjectError('Git LFS 对象不存在或不可下载', path=path)
+            raise LfsObjectError('Git LFS 对象不存在或不可下载', path=path)
         actions = obj.get('actions')
         action = actions.get('download') if isinstance(actions, dict) else None
         if not isinstance(action, dict):
-            raise GiteaLfsInvalidResponse('Git LFS 响应缺少下载动作', path=path)
+            raise LfsInvalidResponse('Git LFS 响应缺少下载动作', path=path)
         href = http_url(action.get('href'), path)
         out = action_headers(action.get('header', {}), path)
         # action 明确提供的 Authorization 优先；只有同源且需要凭证时才回退到后端 Batch 凭证。

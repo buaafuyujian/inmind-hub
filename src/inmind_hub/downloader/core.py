@@ -38,7 +38,7 @@ from ..config import (
     DEFAULT_MAX_WORKERS,
     HubConfig,
 )
-from ..errors import GiteaDownloadError, GiteaLfsInvalidPointer, GiteaLfsInvalidResponse
+from ..errors import DownloadError, LfsInvalidPointer, LfsInvalidResponse
 from ..http import create_async_client
 from ..lfs import LfsPointer, read_pointer_document
 from ..paths import valid_commit, valid_relative_path
@@ -58,7 +58,7 @@ from .transfer import stream_file_to_disk
 def _raise_not_file(path: str) -> int:
     """FileEntry.size 缺失（目录条目）时给出明确错误，而不是隐式写空文件。"""
     # 条目类型是确定性事实，重试无意义
-    raise GiteaDownloadError('所选条目不是可下载的普通文件', path=path, retryable=False)
+    raise DownloadError('所选条目不是可下载的普通文件', path=path, retryable=False)
 
 
 def _copy_file(source: Path, destination: Path) -> None:
@@ -82,9 +82,9 @@ class Downloader:
     ):
         # 入参先于网络使用校验，错误尽早暴露且不带任何凭证。
         if not valid_relative_path(repo) or len(repo.split('/')) != 2:
-            raise GiteaLfsInvalidResponse('仓库名必须是 owner/repo 形式')
+            raise LfsInvalidResponse('仓库名必须是 owner/repo 形式')
         if not valid_commit(commit):
-            raise GiteaLfsInvalidResponse('commit 必须是完整提交哈希')
+            raise LfsInvalidResponse('commit 必须是完整提交哈希')
         if not config.base_url:
             raise ValueError('config.base_url 不能为空（需先 resolve()）')
         self._config = config
@@ -366,7 +366,7 @@ class Downloader:
             assert pending.result is not None
             real_file, real_size = pending.result
             if real_size != pointer['size']:
-                raise GiteaLfsInvalidPointer('同一 LFS 对象的大小声明不一致', path=path)
+                raise LfsInvalidPointer('同一 LFS 对象的大小声明不一致', path=path)
             # 重复对象零流量完成：注销进度条目，实体字节只由 owner 统计一次。
             self.progress.file_skip(self._repo, path)
             await asyncio.to_thread(_copy_file, real_file, destination)

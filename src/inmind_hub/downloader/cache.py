@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
 
-from ..errors import GiteaLfsHashMismatch
+from ..errors import LfsHashMismatch
 from .directory_lock import async_file_lock
 from .manifest import file_sha256
 
@@ -59,7 +59,7 @@ class LfsCache:
         try:
             shutil.copyfile(source, temporary)
             if temporary.stat().st_size != size or file_sha256(temporary) != oid:
-                raise GiteaLfsHashMismatch('缓存复制后的文件校验失败', path=path)
+                raise LfsHashMismatch('缓存复制后的文件校验失败', path=path)
             temporary.replace(destination)
         finally:
             temporary.unlink(missing_ok=True)

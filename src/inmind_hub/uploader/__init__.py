@@ -30,7 +30,7 @@ S2 每个 action 独立决定认证：action 自带 Authorization 优先；仅�
 S3 action 头服务端不可信：键名/值逐条校验；禁 host/content-length/transfer-encoding/
    connection；服务端给的 user-agent 一律剥离，SDK 统一发 git-lfs UA（网关按此路由）。
 S4 响应按成功码白名单 + text/html 拒绝（Gitea 错误页可能伪装成 200/201）。
-S5 超时映射 InmindExportTimeout；网络异常 from None，原始异常里的签名 URL /
+S5 超时映射 PublishTimeout；网络异常 from None，原始异常里的签名 URL /
    凭证头不外泄。
 
 范围说明：core 只负责"LFS 实体就绪"；全链路发布（扫描/建树/提交/结果未知

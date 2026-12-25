@@ -39,7 +39,7 @@ from ..config import (
     DEFAULT_MAX_WORKERS,
     HubConfig,
 )
-from ..errors import GiteaLfsUploadError
+from ..errors import LfsUploadError
 from ..http import create_async_client
 from ..lfs import LfsActionMap
 from ..paths import valid_relative_path
@@ -84,9 +84,9 @@ class LfsUploader:
         provider: TransportProvider | None = None,
     ):
         if not valid_relative_path(repo) or len(repo.split('/')) != 2:
-            raise GiteaLfsUploadError('仓库名必须是 owner/repo 形式')
+            raise LfsUploadError('仓库名必须是 owner/repo 形式')
         if not _rules.valid_branch_name(branch):
-            raise GiteaLfsUploadError('分支名不合法')
+            raise LfsUploadError('分支名不合法')
         if not config.base_url:
             raise ValueError('config.base_url 不能为空（需先 resolve()）')
         self._config = config

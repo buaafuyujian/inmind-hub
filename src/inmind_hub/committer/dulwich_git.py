@@ -44,12 +44,12 @@ from dulwich.repo import Repo
 
 from ..config import HubConfig
 from ..errors import (
-    GiteaAuthenticationError,
-    GiteaBaseBranchChanged,
-    GiteaPushRejected,
-    InmindExportResultUnknown,
-    InmindExportTimeout,
-    InmindGitCommitFailed,
+    BranchChanged,
+    GitCommitFailed,
+    PublishResultUnknown,
+    PublishTimeout,
+    PushRejected,
+    RepositoryAuthenticationError,
 )
 from ..git_transport import create_git_transport
 from ..paths import valid_branch_name, valid_relative_path
@@ -168,16 +168,16 @@ def _merged_entries(
     merged: dict[str, TreeEntry | RemoteTreeEntry] = {}
     for base_entry in base_entries:
         if base_entry.path in merged:
-            raise InmindGitCommitFailed(f'Git 提交失败：远端树条目重复: {base_entry.path!r}')
+            raise GitCommitFailed(f'Git 提交失败：远端树条目重复: {base_entry.path!r}')
         merged[base_entry.path] = base_entry
     seen: set[str] = set()
     for entry in files:
         path = _entry_path(entry)
         if path in seen:
-            raise InmindGitCommitFailed(f'Git 提交失败：树条目重复: {path!r}')
+            raise GitCommitFailed(f'Git 提交失败：树条目重复: {path!r}')
         for new_path in seen:
             if new_path.startswith(path + '/') or path.startswith(new_path + '/'):
-                raise InmindGitCommitFailed(f'Git 提交失败：路径文件/目录冲突: {path!r}')
+                raise GitCommitFailed(f'Git 提交失败：路径文件/目录冲突: {path!r}')
         seen.add(path)
         for old_path in tuple(merged):
             # 同路径覆盖；新文件替换旧目录，或新目录替换旧文件时也要移除冲突项。
@@ -213,11 +213,11 @@ def build_tree(
             subdirs.setdefault(head, []).append(child)
         else:
             if head in entries:
-                raise InmindGitCommitFailed(f'Git 提交失败：树条目重复: {head!r}')
+                raise GitCommitFailed(f'Git 提交失败：树条目重复: {head!r}')
             entries[head] = entry
     conflict = set(entries) & set(subdirs)
     if conflict:
-        raise InmindGitCommitFailed(f'Git 提交失败：路径文件/目录冲突: {sorted(conflict)[0]!r}')
+        raise GitCommitFailed(f'Git 提交失败：路径文件/目录冲突: {sorted(conflict)[0]!r}')
     for name in sorted(entries):
         entry = entries[name]
         if isinstance(entry, RemoteTreeEntry):
@@ -308,7 +308,7 @@ def collect_local_objects(store: Any, head: bytes) -> list[bytes]:
 
 
 def _raise_if_ref_rejected(result: SendPackResult, ref: bytes) -> None:
-    """服务端逐 ref 拒绝（分支保护等）→ GiteaPushRejected。
+    """服务端逐 ref 拒绝（分支保护等）→ PushRejected。
 
     dulwich 对拒绝不抛异常（spike 结论 2），必须主动检查 ref_status：
     值为 str 即服务端拒绝消息。服务端原文只进 debug 日志 —— 错误码
@@ -317,14 +317,14 @@ def _raise_if_ref_rejected(result: SendPackResult, ref: bytes) -> None:
     refuse = (result.ref_status or {}).get(ref)
     if refuse is not None:
         logger.debug('Gitea 拒绝更新 %s: %s', ref.decode('utf-8', 'replace'), refuse)
-        raise GiteaPushRejected
+        raise PushRejected
 
 
 def collect_blob_identities(store: Any, tree_id: bytes, *, prefix: str = '') -> tuple[tuple[str, str], ...]:
     """读取刚构造的树，冻结完整叶子路径及 blob SHA，供推送后核验。"""
     tree = store[tree_id]
     if not isinstance(tree, Tree):
-        raise InmindGitCommitFailed('Git 提交失败：提交根对象不是 tree')
+        raise GitCommitFailed('Git 提交失败：提交根对象不是 tree')
     identities: list[tuple[str, str]] = []
     for name, mode, child in tree.iteritems():
         path = f'{prefix}{name.decode("utf-8")}'
@@ -371,9 +371,9 @@ class DulwichCommitter:
 
         失败语义（对应错误码体系）：
         - 调用方参数非法           → ValueError（编程错误，应立即修复）；
-        - 目标分支推送前被他人改动 → GiteaBaseBranchChanged（调用方决定如何处理）；
-        - 服务端拒绝（分支保护等） → GiteaPushRejected（固定文案，服务端原文只进 debug 日志）；
-        - 网络异常、推送结果未知   → InmindExportResultUnknown(candidate_commit=...)。
+        - 目标分支推送前被他人改动 → BranchChanged（调用方决定如何处理）；
+        - 服务端拒绝（分支保护等） → PushRejected（固定文案，服务端原文只进 debug 日志）；
+        - 网络异常、推送结果未知   → PublishResultUnknown(candidate_commit=...)。
         """
         _validate_request(request)
         snapshot = self._api.snapshot(request.repo, request.branch)
@@ -459,7 +459,7 @@ class DulwichCommitter:
         """底层 send_pack 推送（绕过 porcelain.push，spike A2c）。
 
         CAS 基准：目标分支"快照时头 SHA"必须与服务端通告一致；不一致
-        说明推送窗口内分支被其他客户端改动，抛 GiteaBaseBranchChanged
+        说明推送窗口内分支被其他客户端改动，抛 BranchChanged
         直接上抛冲突，避免编排层自动用完整文件树覆盖他人提交。
         """
         client, path = self._transport_factory(repo_name)
@@ -475,7 +475,7 @@ class DulwichCommitter:
             advertised_hex = advertised.decode() if isinstance(advertised, bytes) else advertised
             expected_hex = snapshot.target_head  # None 表示目标分支不应存在
             if advertised_hex != expected_hex:
-                raise GiteaBaseBranchChanged
+                raise BranchChanged
             return {ref_b: commit_id}
 
         def generate_pack_data(
@@ -493,20 +493,18 @@ class DulwichCommitter:
 
         try:
             result = client.send_pack(path.encode(), update_refs, generate_pack_data)
-        except GiteaBaseBranchChanged:
+        except BranchChanged:
             raise
         except HTTPUnauthorized:
-            raise GiteaAuthenticationError from None
+            raise RepositoryAuthenticationError from None
         except (TimeoutError, urllib3.exceptions.TimeoutError):
             # 超时与结果未知同属一类语义，但错误码沿用品义区分（S5）
-            raise InmindExportTimeout(candidate_commit=commit_id.decode(), expected_blobs=expected_blobs) from None
+            raise PublishTimeout(candidate_commit=commit_id.decode(), expected_blobs=expected_blobs) from None
         except (urllib3.exceptions.HTTPError, OSError):
             # 连接中断类异常：push 可能已被服务端接收但应答丢失，
             # 结果未知，调用方凭 candidate_commit 核对（错误码契约），
             # 绝不允许在这一层盲目重试。
-            raise InmindExportResultUnknown(
-                candidate_commit=commit_id.decode(), expected_blobs=expected_blobs
-            ) from None
+            raise PublishResultUnknown(candidate_commit=commit_id.decode(), expected_blobs=expected_blobs) from None
         _raise_if_ref_rejected(result, ref_b)
 
     # ---- 默认传输工厂 ----

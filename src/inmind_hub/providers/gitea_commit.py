@@ -9,12 +9,12 @@ import httpx
 from ..committer.base import RemoteTreeEntry, RepoSnapshot
 from ..config import HubConfig
 from ..errors import (
-    DatasetRepositoryNotFound,
-    GiteaAuthenticationError,
-    GiteaDefaultBranchUnavailable,
-    GiteaError,
-    GiteaInvalidResponse,
-    GiteaPermissionDenied,
+    DefaultBranchUnavailable,
+    InvalidProviderResponse,
+    RepositoryAuthenticationError,
+    RepositoryError,
+    RepositoryNotFound,
+    RepositoryPermissionDenied,
 )
 from ..http import create_async_client, create_sync_client
 from ..paths import valid_commit, valid_relative_path
@@ -23,13 +23,13 @@ from ..paths import valid_commit, valid_relative_path
 def _raise_for_status(resp: httpx.Response) -> None:
     """REST 状态码 → 固定文案异常（错误码语义平移 Label Studio gitea_client）。"""
     if resp.status_code == 401:
-        raise GiteaAuthenticationError
+        raise RepositoryAuthenticationError
     if resp.status_code == 403:
-        raise GiteaPermissionDenied
+        raise RepositoryPermissionDenied
     if resp.status_code == 404:
-        raise DatasetRepositoryNotFound
+        raise RepositoryNotFound
     if resp.status_code >= 400:
-        raise GiteaError
+        raise RepositoryError
 
 
 class GiteaCommitBackend:
@@ -58,9 +58,9 @@ class GiteaCommitBackend:
             default_branch = info.get('default_branch') or 'main'
             empty = bool(info.get('empty', False))
         except AttributeError:
-            raise GiteaInvalidResponse from None
+            raise InvalidProviderResponse from None
         if not isinstance(default_branch, str):
-            raise GiteaInvalidResponse
+            raise InvalidProviderResponse
         if empty:
             # 空仓库允许首个无父根提交；默认分支名仅作为仓库元数据保留。
             return RepoSnapshot(default_branch=default_branch, base_commit=None, target_exists=False, target_head=None)
@@ -77,19 +77,19 @@ class GiteaCommitBackend:
     def remote_tree(self, repo: str, commit: str) -> tuple[RemoteTreeEntry, ...]:
         """读取 merge 所需的完整远端叶子树；截断时拒绝冒险继续。"""
         if not valid_commit(commit):
-            raise GiteaInvalidResponse()
+            raise InvalidProviderResponse()
         quoted_repo = quote(repo, safe='/')
         payload = self._get_json(
             f'/api/v1/repos/{quoted_repo}/git/trees/{quote(commit, safe="")}',
             params={'recursive': 'true'},
         )
         if not isinstance(payload.get('tree'), list) or payload.get('truncated') is not False:
-            raise GiteaInvalidResponse('merge 需要完整且未截断的远端文件树')
+            raise InvalidProviderResponse('merge 需要完整且未截断的远端文件树')
         entries: list[RemoteTreeEntry] = []
         seen: set[str] = set()
         for row in payload['tree']:
             if not isinstance(row, dict):
-                raise GiteaInvalidResponse()
+                raise InvalidProviderResponse()
             kind = row.get('type')
             if kind == 'tree':
                 continue
@@ -97,20 +97,20 @@ class GiteaCommitBackend:
             sha = row.get('sha')
             raw_mode = row.get('mode')
             if not isinstance(path, str) or not isinstance(sha, str):
-                raise GiteaInvalidResponse()
+                raise InvalidProviderResponse()
             if not valid_relative_path(path) or path in seen or not valid_commit(sha):
-                raise GiteaInvalidResponse()
+                raise InvalidProviderResponse()
             if any(part == '.git' for part in path.split('/')) or not isinstance(raw_mode, str):
-                raise GiteaInvalidResponse()
+                raise InvalidProviderResponse()
             try:
                 mode = int(raw_mode, 8)
             except ValueError:
-                raise GiteaInvalidResponse() from None
+                raise InvalidProviderResponse() from None
             allowed = (kind == 'blob' and mode in (0o100644, 0o100755, 0o120000)) or (
                 kind == 'commit' and mode == 0o160000
             )
             if not allowed:
-                raise GiteaInvalidResponse()
+                raise InvalidProviderResponse()
             seen.add(path)
             entries.append(RemoteTreeEntry(path=path, mode=mode, sha=sha.lower()))
         return tuple(entries)
@@ -118,7 +118,7 @@ class GiteaCommitBackend:
     def remote_file(self, repo: str, commit: str, path: str) -> bytes | None:
         """读取根 .gitattributes 等小型文本；限制大小，避免 merge 意外拉大响应。"""
         if not valid_commit(commit) or not valid_relative_path(path):
-            raise GiteaInvalidResponse()
+            raise InvalidProviderResponse()
         response = self._request(
             'GET',
             f'/api/v1/repos/{quote(repo, safe="/")}/raw/{quote(path, safe="/")}',
@@ -130,9 +130,9 @@ class GiteaCommitBackend:
         media_type = response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
         if 'text/html' in media_type:
             # 网关或登录页的 200 HTML 不能被当作 .gitattributes 写入提交。
-            raise GiteaInvalidResponse('远端文本响应格式无效')
+            raise InvalidProviderResponse('远端文本响应格式无效')
         if len(response.content) > 1024 * 1024:
-            raise GiteaInvalidResponse('用于 merge 的远端文本超过 1 MiB')
+            raise InvalidProviderResponse('用于 merge 的远端文本超过 1 MiB')
         return response.content
 
     # ---- REST 小工具 ----
@@ -149,9 +149,9 @@ class GiteaCommitBackend:
         try:
             data = resp.json()
         except ValueError:
-            raise GiteaInvalidResponse from None
+            raise InvalidProviderResponse from None
         if not isinstance(data, dict):
-            raise GiteaInvalidResponse
+            raise InvalidProviderResponse
         return data
 
     def _branch_head(self, repo: str, branch: str, *, missing_ok: bool) -> str | None:
@@ -162,14 +162,14 @@ class GiteaCommitBackend:
             # 默认分支不存在则说明仓库处于异常/空状态
             if missing_ok:
                 return None
-            raise GiteaDefaultBranchUnavailable
+            raise DefaultBranchUnavailable
         _raise_for_status(resp)
         try:
             head = resp.json()['commit']['id']
         except (KeyError, TypeError, ValueError):
-            raise GiteaInvalidResponse from None
+            raise InvalidProviderResponse from None
         if not valid_commit(head):
-            raise GiteaInvalidResponse
+            raise InvalidProviderResponse
         return head
 
     async def head_equals(self, repo: str, branch: str, sha: str) -> bool | None:

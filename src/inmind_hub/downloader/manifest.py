@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 from typing import TypedDict
 
-from ..errors import GiteaLfsInvalidPointer
+from ..errors import LfsInvalidPointer
 from ..lfs import LfsPointer, parse_pointer
 from ..paths import valid_commit, valid_relative_path
 from .hashes import new_git_blob_digest
@@ -38,7 +38,7 @@ def _pointer_document(value: object, *, size: int, sha256: str) -> bytes | None:
     try:
         document = value.encode('ascii')
         pointer: LfsPointer | None = parse_pointer(document)
-    except (GiteaLfsInvalidPointer, UnicodeEncodeError):
+    except (LfsInvalidPointer, UnicodeEncodeError):
         return None
     if pointer is None or pointer['oid'] != sha256 or pointer['size'] != size:
         return None

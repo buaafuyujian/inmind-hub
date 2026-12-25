@@ -20,11 +20,11 @@ import httpx
 from ..config import DEFAULT_RAW_USER_AGENT, HubConfig
 from ..errors import (
     BranchNotFound,
-    DatasetRepositoryNotFound,
-    GiteaError,
-    GiteaFileNotFound,
-    GiteaInvalidResponse,
-    GiteaNotDirectory,
+    InvalidProviderResponse,
+    RepositoryError,
+    RepositoryFileNotFound,
+    RepositoryNotDirectory,
+    RepositoryNotFound,
 )
 from ..http import create_async_client, raise_for_unexpected_status
 from ..paths import valid_branch_name, valid_commit, valid_relative_path
@@ -37,10 +37,10 @@ _BRANCH_PAGE_LIMIT = 50
 def _parse_branch(row: object) -> BranchInfo:
     """提取分支名称与提交版本，不暴露提交消息等无关字段。"""
     if not isinstance(row, dict) or not valid_relative_path(row.get('name')):
-        raise GiteaInvalidResponse()
+        raise InvalidProviderResponse()
     commit = row.get('commit')
     if not isinstance(commit, dict) or not valid_commit(commit.get('id')):
-        raise GiteaInvalidResponse()
+        raise InvalidProviderResponse()
     return BranchInfo(name=row['name'], commit=commit['id'])
 
 
@@ -48,7 +48,7 @@ def _parse_blob_sha(row: dict[str, Any]) -> str:
     """读取完整 Git blob 哈希；提交与 blob 使用相同的 SHA-1/SHA-256 文本格式。"""
     sha = row.get('sha')
     if not isinstance(sha, str) or not valid_commit(sha):
-        raise GiteaInvalidResponse()
+        raise InvalidProviderResponse()
     return sha.lower()
 
 
@@ -82,7 +82,7 @@ class GiteaProvider:
     def _repo_path(self, repo: str) -> str:
         """校验并编码 owner/repo；此方法不发起仓库信息请求。"""
         if not valid_relative_path(repo) or len(repo.split('/')) != 2:
-            raise GiteaInvalidResponse()
+            raise InvalidProviderResponse()
         return quote(repo, safe='/')
 
     async def _get_json(
@@ -90,7 +90,7 @@ class GiteaProvider:
         path: str,
         *,
         params: dict | None = None,
-        not_found: type[GiteaError] = DatasetRepositoryNotFound,
+        not_found: type[RepositoryError] = RepositoryNotFound,
     ) -> object:
         policy = self._retry
         return await with_retry(
@@ -105,7 +105,7 @@ class GiteaProvider:
         path: str,
         *,
         params: dict | None = None,
-        not_found: type[GiteaError] = DatasetRepositoryNotFound,
+        not_found: type[RepositoryError] = RepositoryNotFound,
     ) -> object:
         """请求固定服务下的仓库 API；调用方指定该查询的 404 业务错误。"""
         try:
@@ -116,14 +116,14 @@ class GiteaProvider:
             )
         except httpx.HTTPError:
             # 原始异常可能携带请求头或外部响应，禁止传递或记录。
-            raise GiteaError() from None
+            raise RepositoryError() from None
         try:
             if response.status_code != 200:
-                raise_for_unexpected_status(response, GiteaError, not_found=not_found)
+                raise_for_unexpected_status(response, RepositoryError, not_found=not_found)
             try:
                 return response.json()
             except ValueError:
-                raise GiteaInvalidResponse() from None
+                raise InvalidProviderResponse() from None
         finally:
             await response.aclose()
 
@@ -148,7 +148,7 @@ class GiteaProvider:
         )
         info = _parse_branch(payload)
         if info.name != branch:
-            raise GiteaInvalidResponse()
+            raise InvalidProviderResponse()
         return info
 
     async def list_branches(self, repo: str) -> list[BranchInfo]:
@@ -163,14 +163,14 @@ class GiteaProvider:
                 params={'page': page, 'limit': _BRANCH_PAGE_LIMIT},
             )
             if not isinstance(rows, list):
-                raise GiteaInvalidResponse()
+                raise InvalidProviderResponse()
             if not rows:
                 return results
             for row in rows:
                 info = _parse_branch(row)
                 # 重复条目也可能意味着上游忽略 page，及时终止以免无限翻页。
                 if info.name in seen:
-                    raise GiteaInvalidResponse()
+                    raise InvalidProviderResponse()
                 seen.add(info.name)
                 results.append(info)
             # 服务端可能将 limit 限制得更小，因此不能用短页判断结束。
@@ -179,31 +179,31 @@ class GiteaProvider:
     async def list_files(self, repo: str, ref: str, path: str = '') -> list[FileEntry]:
         """按提交版本读取单个目录；path 为空表示根目录，结果不包含后代目录中的文件。"""
         if not valid_commit(ref) or (path != '' and not valid_relative_path(path)):
-            raise GiteaInvalidResponse()
+            raise InvalidProviderResponse()
         repository_path = self._repo_path(repo)
         # 保留目录层级的 /，编码中文、空格、# 等字符；ref 始终使用固定提交版本。
         suffix = f'/{quote(path, safe="/")}' if path else ''
         rows = await self._get_json(
             f'{repository_path}/contents{suffix}',
             params={'ref': ref},
-            not_found=GiteaFileNotFound,
+            not_found=RepositoryFileNotFound,
         )
         # 文件/链接返回对象，拒绝并丢弃其中内容，不透传给调用方。
         if isinstance(rows, dict) and rows.get('type') in ('file', 'symlink', 'submodule'):
-            raise GiteaNotDirectory(path=path)
+            raise RepositoryNotDirectory(path=path)
         if not isinstance(rows, list):
-            raise GiteaInvalidResponse()
+            raise InvalidProviderResponse()
         seen: set[str] = set()
         entries: list[FileEntry] = []
         for row in rows:
             if not isinstance(row, dict) or not valid_relative_path(row.get('path')):
-                raise GiteaInvalidResponse()
+                raise InvalidProviderResponse()
             filename = row['path']
             parent, _, name = filename.rpartition('/')
             # 服务端校验目录边界：parent 必须恰好等于当前目录，
             # 拒绝越界条目、深层后代和重复路径。
             if parent != path or row.get('name') != name or filename in seen:
-                raise GiteaInvalidResponse()
+                raise InvalidProviderResponse()
             seen.add(filename)
             kind = row.get('type')
             if kind == 'dir':
@@ -213,7 +213,7 @@ class GiteaProvider:
                 size = row.get('size')
                 # Python 的 bool 是 int 子类，这里使用精确类型检查排除布尔值。
                 if type(size) is not int or size < 0:
-                    raise GiteaInvalidResponse()
+                    raise InvalidProviderResponse()
                 entries.append(
                     FileEntry(
                         name=name,
@@ -224,41 +224,41 @@ class GiteaProvider:
                     )
                 )
             elif kind not in ('symlink', 'submodule'):
-                raise GiteaInvalidResponse()
+                raise InvalidProviderResponse()
         # 固定为目录优先、同类按名称排序，避免调用方依赖 Gitea 的原始返回顺序。
         return sorted(entries, key=lambda entry: (not entry.is_directory, entry.name))
 
     async def list_files_recursive(self, repo: str, ref: str) -> list[FileEntry] | None:
         """返回扁平 commit 文件树；服务端截断时返回 None 以回退逐目录遍历。"""
         if not valid_commit(ref):
-            raise GiteaInvalidResponse()
+            raise InvalidProviderResponse()
         repository_path = self._repo_path(repo)
         payload = await self._get_json(
             f'{repository_path}/git/trees/{quote(ref, safe="")}',
             params={'recursive': 'true'},
-            not_found=GiteaFileNotFound,
+            not_found=RepositoryFileNotFound,
         )
         if not isinstance(payload, dict):
-            raise GiteaInvalidResponse()
+            raise InvalidProviderResponse()
         if payload.get('truncated') is True:
             return None
         if payload.get('truncated') is not False:
-            raise GiteaInvalidResponse()
+            raise InvalidProviderResponse()
         rows = payload.get('tree')
         if rows is None and type(payload.get('total_count')) is int and payload['total_count'] == 0:
             # Gitea 对空树编码为 tree: null、total_count: 0，而非空 JSON 数组。
             return []
         if not isinstance(rows, list):
-            raise GiteaInvalidResponse()
+            raise InvalidProviderResponse()
         entries: list[FileEntry] = []
         seen: set[str] = set()
         directories: set[str] = set()
         for row in rows:
             if not isinstance(row, dict) or not valid_relative_path(row.get('path')):
-                raise GiteaInvalidResponse()
+                raise InvalidProviderResponse()
             filename = row['path']
             if filename in seen:
-                raise GiteaInvalidResponse()
+                raise InvalidProviderResponse()
             seen.add(filename)
             parts = filename.split('/')
             directories.update('/'.join(parts[:index]) for index in range(1, len(parts)))
@@ -269,12 +269,12 @@ class GiteaProvider:
             if kind == 'commit':
                 continue
             if kind != 'blob' or row.get('mode') not in ('100644', '100755', '120000'):
-                raise GiteaInvalidResponse()
+                raise InvalidProviderResponse()
             if row['mode'] == '120000':
                 continue
             size = row.get('size')
             if type(size) is not int or size < 0:
-                raise GiteaInvalidResponse()
+                raise InvalidProviderResponse()
             entries.append(
                 FileEntry(
                     name=filename.rsplit('/', 1)[-1],
@@ -302,7 +302,7 @@ class GiteaProvider:
         """
         repository_path = self._repo_path(repo)
         if not valid_commit(commit) or not valid_relative_path(path):
-            raise GiteaInvalidResponse()
+            raise InvalidProviderResponse()
         quoted = quote(path, safe='/')
         url = f'{self._base}/api/v1/repos/{repository_path}/raw/{quoted}?ref={commit}'
         return url, {**self._headers(), 'User-Agent': self._raw_ua}

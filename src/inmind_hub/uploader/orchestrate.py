@@ -17,11 +17,11 @@
 
 candidate_commit 核对与整体重试（对应计划 C15）：
 
-- ``InmindExportResultUnknown`` / ``InmindExportTimeout``（推送结果未知）：先凭
+- ``PublishResultUnknown`` / ``PublishTimeout``（推送结果未知）：先凭
   candidate_commit 向服务端 REST 核对分支头——已落地则按服务端事实
   直接返回，**绝不重复提交**；未落地才重试，至多 2 次。重试时 LFS
   实体已全部就绪（batch 重跑全部 skip，PUT 数为 0），重复提交幂等安全；
-- ``GiteaBaseBranchChanged``（乐观锁发现快照过期）：直接上抛，避免用完整
+- ``BranchChanged``（乐观锁发现快照过期）：直接上抛，避免用完整
   文件清单覆盖其他调用方刚刚提交的修改；
 - 两类错误之外的异常（分支保护拒绝、凭证失效等）是确定性失败，
   原样上抛，不烧重试预算。
@@ -51,10 +51,10 @@ from ..committer.base import (
 from ..committer.dulwich_git import DulwichCommitter
 from ..config import DEFAULT_LFS_THRESHOLD, DEFAULT_MAX_WORKERS, HubConfig
 from ..errors import (
-    GiteaBaseBranchChanged,
-    InmindExportResultUnknown,
-    InmindExportTimeout,
+    BranchChanged,
     InmindHubError,
+    PublishResultUnknown,
+    PublishTimeout,
     RemoteVerificationError,
 )
 from ..lfs import build_pointer
@@ -210,12 +210,12 @@ async def _verify_remote_commit(
     """核对 candidate HEAD 及构树时冻结的完整远端叶子树。"""
     landed = await probe.head_equals(request.repo, request.branch, outcome.commit_sha)
     if landed is None:
-        raise InmindExportResultUnknown(
+        raise PublishResultUnknown(
             candidate_commit=outcome.commit_sha,
             expected_blobs=outcome.expected_blobs,
         )
     if landed is False:
-        raise GiteaBaseBranchChanged
+        raise BranchChanged
     remote = require_remote_tree_api(backend)
     entries = await asyncio.to_thread(remote.remote_tree, request.repo, outcome.commit_sha)
     actual = tuple(sorted((entry.path, entry.sha) for entry in entries))
@@ -238,7 +238,7 @@ async def _commit_with_recovery(
     for _attempt in range(_COMMIT_ATTEMPTS):
         try:
             return await asyncio.to_thread(committer.commit, request)
-        except (InmindExportResultUnknown, InmindExportTimeout) as exc:
+        except (PublishResultUnknown, PublishTimeout) as exc:
             last = exc
             candidate = exc.candidate_commit
             if not candidate:
