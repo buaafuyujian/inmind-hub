@@ -55,10 +55,10 @@ dulwich 提交器与上传编排本身不变。
 LFS Batch 端点按 `<remote>.git/info/lfs` 约定发现，传输层不感知宿主差异。
 
 > **C17 修订（已搁置）**：当前无 GitLab 对接需求，GitLab 适配器暂缓实现。
-> `providers/gitlab.py` 保留占位骨架（方法体抛 `NotImplementedError`，
-> docstring 记录实现要点：API 前缀、PRIVATE-TOKEN 认证、tree 不带 size
-> 需回改 downloader 容忍 `FileEntry.size=None` 等）；`RepoProvider` Protocol
-> 是下载扩展点，完整上传还需独立的提交后端，届时按上表实现并把契约测试参数化到两个 Provider。
+> `providers/gitlab/` 保留厂商骨架子包：`GitLabProvider`、`GitLabCommitBackend`、
+> `GitLabBackend` 可实例化但不访问网络/配置/文件，所有方法直接抛 `NotImplementedError`；
+> 骨架类型不从 `inmind_hub.providers` 导出，不参与默认后端选择。docstring 保留未来实现要点
+> （API 前缀、PRIVATE-TOKEN 认证、tree 不带 size 等）；届时按上表完善实现与契约测试。
 > GitLab 目前尚未实现，上传链路仍仅支持 Gitea。
 
 ## 网关特性的配置化

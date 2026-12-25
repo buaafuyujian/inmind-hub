@@ -16,7 +16,7 @@
 │ 传输与提交层         │  │ Provider 层（宿主适配）     │
 │  downloader/        │  │  providers/base.py  接口    │
 │  uploader/          │  │  providers/gitea/           │
-│  lfs.py             │  │  providers/gitlab.py（占位）│
+│  lfs.py             │  │  providers/gitlab/（骨架）  │
 │  committer/         │  │                             │
 │   └ dulwich_git.py  │  │                             │
 └─────────────────────┘  └─────────────────────────────┘
@@ -109,7 +109,11 @@ inmind_hub/
 │       │   ├── provider.py     # Gitea 下载元数据 REST 适配
 │       │   ├── commit.py       # Gitea 仓库快照与提交结果核对后端
 │       │   └── backend.py      # Gitea 完整后端组合
-│       └── gitlab.py           # GitLab 占位实现，方法抛 NotImplementedError
+│       └── gitlab/
+│           ├── __init__.py     # 骨架类型重导出（不加入 providers 公开导出）
+│           ├── provider.py     # GitLabProvider 占位，方法直接抛 NotImplementedError
+│           ├── commit.py       # GitLabCommitBackend 占位，方法直接抛 NotImplementedError
+│           └── backend.py      # GitLabBackend 骨架，仅转发到未实现占位
 └── tests/
     ├── concurrency.py          # 测试共享并发计量器
     ├── conftest.py             # 公共测试夹具（含临时 HTTP 服务工厂）

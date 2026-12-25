@@ -39,6 +39,9 @@
 
 ### 工程化
 
+- GitLab 适配器骨架：`providers/gitlab/` 预留 `GitLabProvider`、`GitLabCommitBackend`、
+  `GitLabBackend` 三个占位类，所有方法直接抛 `NotImplementedError`，不访问网络或配置；
+  不加入 `providers` 公共导出，当前仍只有 Gitea 可用。
 - 私有组合根（无公开 API/行为变更）：默认 Gitea Backend、内置 DulwichCommitter 与其默认
   Gitea RepoApi 的装配及内置 Committer 判断集中到 `_composition.py`，门面与上传编排不再直接
   装配具体默认实现。
