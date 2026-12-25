@@ -6,10 +6,10 @@ from urllib.parse import quote
 
 import httpx
 
-from .._http_rules import is_html_media_type
-from ..committer.base import RemoteTreeEntry, RepoSnapshot
-from ..config import HubConfig
-from ..errors import (
+from ..._http_rules import is_html_media_type
+from ...committer.base import RemoteTreeEntry, RepoSnapshot
+from ...config import HubConfig
+from ...errors import (
     DefaultBranchUnavailable,
     InvalidProviderResponse,
     RepositoryAuthenticationError,
@@ -17,8 +17,8 @@ from ..errors import (
     RepositoryNotFound,
     RepositoryPermissionDenied,
 )
-from ..http import create_async_client, create_sync_client
-from ..paths import valid_commit, valid_relative_path
+from ...http import create_async_client, create_sync_client
+from ...paths import valid_commit, valid_relative_path
 
 
 def _raise_for_status(resp: httpx.Response) -> None:

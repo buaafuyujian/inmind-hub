@@ -53,7 +53,7 @@ from ..errors import (
 )
 from ..git_transport import create_git_transport
 from ..paths import valid_branch_name, valid_relative_path
-from ..providers.gitea_commit import GiteaCommitBackend
+from ..providers.gitea.commit import GiteaCommitBackend
 from .base import (
     CommitOutcome,
     CommitRequest,

@@ -52,6 +52,12 @@
   测试共享临时 HTTP 服务工厂、并发计量器与 e2e REST/清理辅助，不改变断言或清理语义。
 ### 变更
 
+- **Provider 模块路径调整（破坏性，面向多 Provider 扩展）**：Gitea 专属实现归入
+  `inmind_hub.providers.gitea` 子包，内部对应 `provider`、`commit`、`backend` 子模块。
+  `GiteaProvider`、`GiteaCommitBackend`（`inmind_hub.providers`）与 `GiteaBackend`
+  （`inmind_hub` / `inmind_hub.providers`）的稳定导入不变；旧深层模块
+  `inmind_hub.providers.gitea_commit`、`inmind_hub.providers.gitea_backend` 已移除且不保留兼容 shim，
+  请分别迁移至 `inmind_hub.providers.gitea.commit`、`inmind_hub.providers.gitea.backend`。
 - 全量下载（`paths=None`）改为强制精确镜像：先下载并校验缺失内容到内部暂存，再通过
   可恢复的发布事务使目标目录仅保留当前 commit 的可下载普通文件与 `.inmind_hub`
   元数据；显式 `paths` 继续增量保留。传输、同步策略与目录事务分为独立模块，为后续

@@ -60,7 +60,7 @@ from ..errors import (
 from ..lfs import build_pointer
 from ..progress import TransferHandle
 from ..providers.base import HubBackend
-from ..providers.gitea_backend import GiteaBackend
+from ..providers.gitea.backend import GiteaBackend
 from .core import LfsUploader, UploadArtifact
 from .scanning import normalize_files, scan_artifacts, threshold_literal_patterns
 

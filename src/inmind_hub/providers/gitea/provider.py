@@ -17,8 +17,8 @@ from urllib.parse import quote
 
 import httpx
 
-from ..config import DEFAULT_RAW_USER_AGENT, HubConfig
-from ..errors import (
+from ...config import DEFAULT_RAW_USER_AGENT, HubConfig
+from ...errors import (
     BranchNotFound,
     InvalidProviderResponse,
     RepositoryError,
@@ -26,10 +26,10 @@ from ..errors import (
     RepositoryNotDirectory,
     RepositoryNotFound,
 )
-from ..http import create_async_client, raise_for_unexpected_status
-from ..paths import valid_branch_name, valid_commit, valid_relative_path
-from ..retry import RetryPolicy, with_retry
-from .base import BranchInfo, FileEntry
+from ...http import create_async_client, raise_for_unexpected_status
+from ...paths import valid_branch_name, valid_commit, valid_relative_path
+from ...retry import RetryPolicy, with_retry
+from ..base import BranchInfo, FileEntry
 
 _BRANCH_PAGE_LIMIT = 50
 
@@ -134,7 +134,7 @@ class GiteaProvider:
         return self._headers()
 
     def git_transport(self, repo: str) -> tuple[Any, str]:
-        from ..git_transport import create_git_transport
+        from ...git_transport import create_git_transport
 
         return create_git_transport(self._config, repo)
 

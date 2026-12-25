@@ -896,6 +896,13 @@ backend = inmind_hub.GiteaBackend(resolved_config)
 await backend.aclose()
 ```
 
+`GiteaProvider`、`GiteaCommitBackend`、`GiteaBackend` 可从 `inmind_hub.providers` 导入，
+`GiteaBackend` 也可从包根 `inmind_hub` 导入；厂商实现位于 `inmind_hub.providers.gitea` 子包，
+分别对应 `provider`、`commit`、`backend` 子模块。原深层模块路径
+`inmind_hub.providers.gitea_commit` 与 `inmind_hub.providers.gitea_backend` 已移除，
+请改用 `inmind_hub.providers.gitea.commit`、`inmind_hub.providers.gitea.backend`
+或优先使用 `inmind_hub.providers` 的稳定重导出。
+
 ### 13.2 `HubBackend`
 
 `HubBackend` 是完整后端 Protocol，不是用于直接实例化的类。自定义后端需要实现：

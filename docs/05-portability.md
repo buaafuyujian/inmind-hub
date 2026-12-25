@@ -7,7 +7,7 @@
 | 层 | 协议 | 标准化 | 归属 |
 |---|---|---|---|
 | 提交/推送 | git smart HTTP（dulwich 纯 Python 实现） | 标准 | 传输层 committer/dulwich_git.py |
-| 仓库快照/提交结果核对 | 各家 REST | 私有 | providers/gitea_commit.py |
+| 仓库快照/提交结果核对 | 各家 REST | 私有 | providers/gitea/commit.py |
 | 大文件传输 | Git LFS Batch + basic | 开放规范 | 传输层 lfs.py / uploader.py |
 | 分支列表 | 各家 REST | 私有 | RepoProvider |
 | 文件树 | 各家 REST | 私有 | Provider |

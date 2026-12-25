@@ -15,9 +15,9 @@
 ┌───────▼─────────────┐  ┌──────────────▼─────────────┐
 │ 传输与提交层         │  │ Provider 层（宿主适配）     │
 │  downloader/        │  │  providers/base.py  接口    │
-│  uploader/          │  │  providers/gitea.py         │
-│  lfs.py             │  │  providers/gitea_backend.py │
-│  committer/         │  │  providers/gitlab.py（占位）│
+│  uploader/          │  │  providers/gitea/           │
+│  lfs.py             │  │  providers/gitlab.py（占位）│
+│  committer/         │  │                             │
 │   └ dulwich_git.py  │  │                             │
 └─────────────────────┘  └─────────────────────────────┘
         │
@@ -33,6 +33,7 @@
 `HubBackend` 再组合 `RepoApi` 和 `CommitProbe`，形成上传/下载完整后端契约。目前仅内置 `GiteaBackend`，其内部组合
 `GiteaProvider` 与 `GiteaCommitBackend`；通用传输层不依赖 Gitea REST 路径。内置 Dulwich merge 另通过
 `MergeRepoApi` 获取 base tree 和必要的远端文本，replace 不引入这部分读取。
+Gitea 专属实现按厂商归入 `providers/gitea/` 子包，`providers/base.py` 保持跨厂商协议。
 HTTP 方向规则仍由 `downloader/rules.py` 与 `uploader/rules.py` 各自持有策略与业务异常；同源判断、
 无凭据 URL/请求头语法与媒体类型解析等私有原语集中在 `_http_rules.py`，不构成公开导出。
 
@@ -100,8 +101,11 @@ inmind_hub/
 │   └── providers/
 │       ├── __init__.py         # Provider 公开导出
 │       ├── base.py             # RepoProvider/TransportProvider/HubBackend 协议
-│       ├── gitea.py            # Gitea 下载元数据 REST 适配
-│       ├── gitea_commit.py     # Gitea 仓库快照与提交结果核对后端
+│       ├── gitea/
+│       │   ├── __init__.py     # 重导出 GiteaProvider / GiteaCommitBackend / GiteaBackend
+│       │   ├── provider.py     # Gitea 下载元数据 REST 适配
+│       │   ├── commit.py       # Gitea 仓库快照与提交结果核对后端
+│       │   └── backend.py      # Gitea 完整后端组合
 │       └── gitlab.py           # GitLab 占位实现，方法抛 NotImplementedError
 └── tests/
     ├── concurrency.py          # 测试共享并发计量器

@@ -3,7 +3,7 @@
 搁置原因：当前无 GitLab 对接需求，仅保留扩展点。`RepoProvider` Protocol
 （base.py）即唯一随宿主变化的接口，本文件展示 GitLab 侧的实现落点。
 
-后续对接要点（按 docs/05 映射表，参照 gitea.py 范本）：
+后续对接要点（按 docs/05 映射表，参照 providers/gitea/ 子包范本）：
 - API 前缀：``/api/v4/projects/{owner%2Frepo}``（项目 id 需整体 URL 编码，
   safe=""，因为 owner/repo 中的 "/" 是数据不是分隔符）；
 - 分支列表：``GET /repository/branches``（keyset 分页 per_page=100，空页终止）；

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from ..committer.base import RemoteTreeEntry, RepoSnapshot
-from ..config import HubConfig
-from .gitea import GiteaProvider
-from .gitea_commit import GiteaCommitBackend
+from ...committer.base import RemoteTreeEntry, RepoSnapshot
+from ...config import HubConfig
+from .commit import GiteaCommitBackend
+from .provider import GiteaProvider
 
 
 class GiteaBackend(GiteaProvider):
