@@ -39,6 +39,8 @@
 
 ### 工程化
 
+- 新增版本化 [AI 与维护者工程开发规范](docs/dev/engineering-guidelines.md)：固化审批边界、目录/组合根职责、反过度设计、
+  Python/类型/测试/验证门禁、错误/日志/凭证安全、文档与中文提交规则；同步填充 `.trellis/spec/` 与 `AGENTS.md` 强制入口。
 - GitLab 适配器骨架：`providers/gitlab/` 预留 `GitLabProvider`、`GitLabCommitBackend`、
   `GitLabBackend` 三个占位类，所有方法直接抛 `NotImplementedError`，不访问网络或配置；
   不加入 `providers` 公共导出，当前仍只有 Gitea 可用。
