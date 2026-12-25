@@ -85,15 +85,19 @@ DEFAULT_CHUNK_SIZE = 262144  # 流式读写块大小（256 KiB）
 DEFAULT_MAX_WORKERS = 4  # 文件级并发度
 DEFAULT_LFS_BATCH_SIZE = 50  # LFS Batch 协议单批对象数
 DEFAULT_DOWNLOAD_LOCK_TIMEOUT = 60.0  # 等待同目录下载锁的默认秒数
+# 重试默认值的单一来源；retry.RetryPolicy 复用这组私有常量。
+_DEFAULT_MAX_RETRIES = 5
+_DEFAULT_BACKOFF_BASE = 0.5
+_DEFAULT_BACKOFF_CAP = 8.0
 
 _DEFAULTS: dict[str, object] = {
     'max_workers': DEFAULT_MAX_WORKERS,
     'connect_timeout': 10.0,
     'read_timeout': 60.0,
     'download_lock_timeout': DEFAULT_DOWNLOAD_LOCK_TIMEOUT,
-    'max_retries': 5,
-    'backoff_base': 0.5,
-    'backoff_cap': 8.0,
+    'max_retries': _DEFAULT_MAX_RETRIES,
+    'backoff_base': _DEFAULT_BACKOFF_BASE,
+    'backoff_cap': _DEFAULT_BACKOFF_CAP,
     'chunk_size': DEFAULT_CHUNK_SIZE,
     'lfs_batch_size': DEFAULT_LFS_BATCH_SIZE,
     'lfs_threshold': DEFAULT_LFS_THRESHOLD,

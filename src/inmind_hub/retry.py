@@ -7,7 +7,7 @@ INMIND_HUB_RETRY_EXHAUSTED 自身不可重试（防止嵌套包装）。
 耗尽时抛 InmindHubRetryExhausted(cause=原始异常)，自动继承 code/path/status_code。
 
 RetryPolicy 是传输层（下载/上传共用）的重试参数快照：from_config() 从
-HubConfig 取 max_retries/backoff_base/backoff_cap，None 字段回落模块默认。
+HubConfig 取 max_retries/backoff_base/backoff_cap，None 字段回落共享默认常量。
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import TypeVar
 
-from .config import HubConfig
+from .config import _DEFAULT_BACKOFF_BASE, _DEFAULT_BACKOFF_CAP, _DEFAULT_MAX_RETRIES, HubConfig
 from .errors import InmindHubError, InmindHubRetryExhausted
 
 T = TypeVar('T')
@@ -56,20 +56,20 @@ class RetryPolicy:
 
     max_retries 为初始尝试之后的最大重试次数；base/cap 为指数退避的
     起步秒数与封顶秒数。from_config() 从 HubConfig 取值，None 字段回落
-    本模块默认（与 HubConfig 的默认值保持一致）。
+    与 HubConfig 共用的默认常量。
     """
 
-    max_retries: int = 5
-    base: float = 0.5
-    cap: float = 8.0
+    max_retries: int = _DEFAULT_MAX_RETRIES
+    base: float = _DEFAULT_BACKOFF_BASE
+    cap: float = _DEFAULT_BACKOFF_CAP
 
     @classmethod
     def from_config(cls, config: HubConfig) -> RetryPolicy:
-        """config 中未显式指定的字段回落模块默认。"""
+        """config 中未显式指定的字段回落共享默认常量。"""
         return cls(
-            max_retries=config.max_retries if config.max_retries is not None else 5,
-            base=config.backoff_base if config.backoff_base is not None else 0.5,
-            cap=config.backoff_cap if config.backoff_cap is not None else 8.0,
+            max_retries=config.max_retries if config.max_retries is not None else _DEFAULT_MAX_RETRIES,
+            base=config.backoff_base if config.backoff_base is not None else _DEFAULT_BACKOFF_BASE,
+            cap=config.backoff_cap if config.backoff_cap is not None else _DEFAULT_BACKOFF_CAP,
         )
 
 
