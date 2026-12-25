@@ -131,7 +131,7 @@ class GiteaProvider:
         return f'{self._base}/{quote(repo, safe="/")}.git/info/lfs/objects/batch'
 
     def lfs_auth_headers(self) -> dict[str, str]:
-        return {'Authorization': f'token {self._token}'} if self._token else {}
+        return self._headers()
 
     def git_transport(self, repo: str) -> tuple[Any, str]:
         from ..git_transport import create_git_transport

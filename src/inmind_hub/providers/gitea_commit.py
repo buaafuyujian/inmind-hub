@@ -137,11 +137,13 @@ class GiteaCommitBackend:
 
     # ---- REST 小工具 ----
 
+    def _auth_headers(self) -> dict[str, str]:
+        return {'Authorization': f'token {self._token}'} if self._token else {}
+
     def _request(self, method: str, path: str, *, params: dict | None = None) -> httpx.Response:
-        headers = {'Authorization': f'token {self._token}'} if self._token else {}
         with create_sync_client(self._config) as client:
             # 完整 URL = base + 路径；REST 地址固定，path 由调用方拼装
-            return client.request(method, f'{self._base}{path}', headers=headers, params=params)
+            return client.request(method, f'{self._base}{path}', headers=self._auth_headers(), params=params)
 
     def _get_json(self, path: str, *, params: dict | None = None) -> dict:
         resp = self._request('GET', path, params=params)
@@ -172,27 +174,27 @@ class GiteaCommitBackend:
             raise InvalidProviderResponse
         return head
 
-    async def head_equals(self, repo: str, branch: str, sha: str) -> bool | None:
-        quoted = quote(repo, safe='/')
-        headers = {'Authorization': f'token {self._token}'} if self._token else {}
+    async def _probe_json(self, path: str) -> object | None:
+        """单次异步 GET；网络、非 200 或 JSON 失败均返回 None，不重试也不猜测。"""
         try:
             async with create_async_client(self._config) as client:
-                response = await client.get(
-                    f'{self._base}/api/v1/repos/{quoted}/branches/{quote(branch, safe="")}',
-                    headers=headers,
-                )
+                response = await client.get(f'{self._base}{path}', headers=self._auth_headers())
         except httpx.HTTPError:
-            # 网络失败与“确定是其他 HEAD”必须区分，防止重复提交。
+            # 网络失败与确定结果必须区分，防止重复提交。
             return None
         try:
             if response.status_code != 200:
                 # 404 也可能隐藏权限问题；所有非 200 都无法安全确认。
                 return None
-            data = response.json()
+            return response.json()
         except ValueError:
             return None
         finally:
             await response.aclose()
+
+    async def head_equals(self, repo: str, branch: str, sha: str) -> bool | None:
+        quoted = quote(repo, safe='/')
+        data = await self._probe_json(f'/api/v1/repos/{quoted}/branches/{quote(branch, safe="")}')
         head = data.get('commit', {}).get('id') if isinstance(data, dict) else None
         if not isinstance(head, str) or not valid_commit(head):
             return None
@@ -200,23 +202,7 @@ class GiteaCommitBackend:
 
     async def commit_parent(self, repo: str, sha: str) -> str | None:
         quoted = quote(repo, safe='/')
-        headers = {'Authorization': f'token {self._token}'} if self._token else {}
-        try:
-            async with create_async_client(self._config) as client:
-                response = await client.get(
-                    f'{self._base}/api/v1/repos/{quoted}/git/commits/{quote(sha, safe="")}',
-                    headers=headers,
-                )
-        except httpx.HTTPError:
-            return None
-        try:
-            if response.status_code != 200:
-                return None
-            data = response.json()
-        except ValueError:
-            return None
-        finally:
-            await response.aclose()
+        data = await self._probe_json(f'/api/v1/repos/{quoted}/git/commits/{quote(sha, safe="")}')
         parents = data.get('parents') if isinstance(data, dict) else None
         if isinstance(parents, list) and parents and isinstance(parents[0], dict):
             parent = parents[0].get('sha')
