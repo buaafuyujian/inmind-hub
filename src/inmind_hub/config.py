@@ -12,6 +12,7 @@ import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, fields, replace
+from enum import Enum
 from pathlib import Path
 
 from .gitattributes import is_lfs_path as is_lfs_path
@@ -90,6 +91,19 @@ _DEFAULT_MAX_RETRIES = 5
 _DEFAULT_BACKOFF_BASE = 0.5
 _DEFAULT_BACKOFF_CAP = 8.0
 
+
+class RemoteVerifyLevel(Enum):
+    """上传后远端核验深度；默认关闭，True 兼容映射到 METADATA。"""
+
+    OFF = 'off'
+    METADATA = 'metadata'
+    BLOB_CONTENT = 'blob_content'
+    FULL = 'full'
+
+    def __bool__(self) -> bool:
+        return self is not RemoteVerifyLevel.OFF
+
+
 _DEFAULTS: dict[str, object] = {
     'max_workers': DEFAULT_MAX_WORKERS,
     'connect_timeout': 10.0,
@@ -108,14 +122,14 @@ _DEFAULTS: dict[str, object] = {
     'max_redirect_hops': 5,
     # 内建脱敏 HTTP 日志 filter（filters.py）：默认关闭，开启后走 logging DEBUG 级
     'http_log': False,
-    'verify_remote': False,
+    'verify_remote': RemoteVerifyLevel.OFF,
     'cache_dir': None,
     'hosts': {},
 }
 
 _INT_FIELDS = {'max_workers', 'max_retries', 'chunk_size', 'lfs_batch_size', 'lfs_threshold', 'max_redirect_hops'}
 _FLOAT_FIELDS = {'connect_timeout', 'read_timeout', 'download_lock_timeout', 'backoff_base', 'backoff_cap'}
-_BOOL_FIELDS = {'lfs_follow_redirects', 'http_log', 'verify_remote'}
+_BOOL_FIELDS = {'lfs_follow_redirects', 'http_log'}
 
 # 凭证字段也有环境变量默认值（D7 修订）：显式参数 > env > None，空白 env 视为未设置
 _ENV_VARS: dict[str, str] = {
@@ -189,7 +203,7 @@ class HubConfig:
     lfs_follow_redirects: bool | None = None  # C18：None=默认跟随
     max_redirect_hops: int | None = None  # C18：None=默认 5 跳
     http_log: bool | None = None  # 内建脱敏 HTTP 日志 filter，None=默认关闭
-    verify_remote: bool | None = None  # 上传后核对 HEAD 与 candidate 远端树，None=默认关闭
+    verify_remote: bool | RemoteVerifyLevel | None = None  # None=默认 OFF；True 兼容映射 METADATA
     cache_dir: str | Path | None = None  # 可选 LFS 共享缓存目录，None=禁用
     hosts: Mapping[str, str] | None = None  # 域名 -> 内网 IP；命中后不查询、不回退系统 DNS
 
@@ -219,6 +233,8 @@ class HubConfig:
                     value = _parse_env(_ENV_VARS[name], raw, name)
             if value is None:
                 value = _DEFAULTS.get(name)
+            if name == 'verify_remote':
+                value = _normalize_remote_verify(value)
             if value is not None and (name in _MIN_VALUES or name in _NONEMPTY_FIELDS):
                 _validate(name, value)
             if name == 'hosts':
@@ -232,6 +248,16 @@ class HubConfig:
 def _parse_env(var: str, raw: str, name: str) -> object:
     text = raw.strip()
     try:
+        if name == 'verify_remote':
+            lowered = text.lower()
+            if lowered in ('1', 'true', 'yes', 'on'):
+                return RemoteVerifyLevel.METADATA
+            if lowered in ('0', 'false', 'no'):
+                return RemoteVerifyLevel.OFF
+            try:
+                return RemoteVerifyLevel(lowered)
+            except ValueError:
+                raise ValueError(f'{var} 的值无效: {raw!r}') from None
         if name in _INT_FIELDS:
             return int(text)
         if name in _FLOAT_FIELDS:
@@ -247,6 +273,14 @@ def _parse_env(var: str, raw: str, name: str) -> object:
         return text
     except ValueError:
         raise ValueError(f'{var} 的值无效: {raw!r}') from None
+
+
+def _normalize_remote_verify(value: object) -> RemoteVerifyLevel:
+    if isinstance(value, RemoteVerifyLevel):
+        return value
+    if type(value) is bool:
+        return RemoteVerifyLevel.METADATA if value else RemoteVerifyLevel.OFF
+    raise ValueError('verify_remote 必须是布尔值或 RemoteVerifyLevel')
 
 
 def _validate(name: str, value: object) -> None:

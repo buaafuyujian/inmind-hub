@@ -122,8 +122,9 @@ LFS PUT 会同步统计实际交给 HTTP 传输层的字节数和 SHA-256，并�
 不一致时停止后续 verify 和 Git 提交；上传期间应保持本地文件不变。对象存储已经接收的孤立
 对象不由 SDK 回滚。
 
-需要更强的交付确认时可设置 `verify_remote=True`：SDK 会在正常推送或 candidate 恢复后核对目标
-HEAD，并比较构树时冻结的路径/blob SHA 与 candidate 的完整远端树。默认关闭，不重新下载 LFS 实体。
+需要交付确认时可设置 `verify_remote`：`METADATA` 核对候选提交已进入目标分支历史且远端树元数据
+一致；`BLOB_CONTENT` 再读取候选提交的真实 Git blob；`FULL` 再回读本次清单的全部唯一 LFS 实体。
+默认 `OFF`；兼容 `True`（等同 `METADATA`）。后续提交不否定已发布候选提交。
 
 ### 更简洁的 Client 与目录上传
 

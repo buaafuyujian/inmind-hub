@@ -10,7 +10,7 @@ from .async_client import AsyncClient
 from .builders import DownloadBuilder, UploadBuilder
 from .client import Client
 from .committer import GitattributesPolicy
-from .config import HubConfig
+from .config import HubConfig, RemoteVerifyLevel
 from .downloader import DownloadedFile
 from .errors import (
     BranchNotFound,
@@ -53,6 +53,7 @@ __all__ = [
     'LfsUploadError',
     'PublishResultUnknown',
     'RemoteVerificationError',
+    'RemoteVerifyLevel',
     'RepositoryAuthenticationError',
     'RepositoryError',
     'RepositoryFileNotFound',

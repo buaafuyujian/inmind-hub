@@ -39,7 +39,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .._composition import create_backend, create_committer, is_builtin_committer
+from .._composition import (
+    create_backend,
+    create_committer,
+    create_landing_resolver,
+    create_remote_verifier,
+    is_builtin_committer,
+)
 from ..committer.base import (
     CommitMode,
     CommitOutcome,
@@ -49,11 +55,9 @@ from ..committer.base import (
     GitattributesPolicy,
     TreeFile,
     require_merge_api,
-    require_remote_tree_api,
 )
-from ..config import DEFAULT_LFS_THRESHOLD, DEFAULT_MAX_WORKERS, HubConfig
+from ..config import DEFAULT_LFS_THRESHOLD, DEFAULT_MAX_WORKERS, HubConfig, RemoteVerifyLevel
 from ..errors import (
-    BranchChanged,
     InmindHubError,
     PublishResultUnknown,
     PublishTimeout,
@@ -64,6 +68,14 @@ from ..progress import TransferHandle
 from ..providers.base import HubBackend
 from .core import LfsUploader, UploadArtifact
 from .scanning import normalize_files, scan_artifacts, threshold_literal_patterns
+from .verification import (
+    CandidateState,
+    ExpectedFile,
+    ExpectedLfsObject,
+    RemoteVerifier,
+    VerificationContext,
+)
+from .verification.landing import LandingResolver
 
 if TYPE_CHECKING:
     from ..providers.gitea.backend import GiteaBackend
@@ -126,11 +138,12 @@ async def _upload_files_impl(
     active_committer = committer if committer is not None else create_committer(config, backend=backend)
     builtin_committer = is_builtin_committer(active_committer)
     _require_committer_mode(active_committer, mode)
-    if config.verify_remote:
-        # 核验能力必须在任何 LFS 写入或 Git 推送之前确定。
-        if not builtin_committer:
-            raise ValueError('当前 Committer 不支持 verify_remote 远端核验')
-        require_remote_tree_api(backend)
+    active_probe = probe if probe is not None else backend
+    landing = create_landing_resolver(backend=backend, probe=probe)
+    verifier: RemoteVerifier = create_remote_verifier(config, backend=backend, probe=probe)
+    level = config.verify_remote
+    if not isinstance(level, RemoteVerifyLevel):
+        raise ValueError('配置必须先 resolve 为 RemoteVerifyLevel')
     if mode == 'merge' and builtin_committer:
         # 只有内置 merge 需要 Gitea 风格只读接口；自定义提交器自行声明其能力。
         require_merge_api(backend)
@@ -165,10 +178,9 @@ async def _upload_files_impl(
         extra_lfs_patterns=extra_patterns,
         mode=mode,
     )
-    active_probe = probe if probe is not None else backend
-    outcome = await _commit_with_recovery(active_committer, request, active_probe)
-    if config.verify_remote:
-        await _verify_remote_commit(backend, active_probe, request, outcome)
+    outcome = await _commit_with_recovery(active_committer, request, active_probe, landing)
+    if level is not RemoteVerifyLevel.OFF:
+        await verifier.verify(_verification_context(repo, branch, outcome, artifacts))
     return UploadOutcome(
         commit_sha=outcome.commit_sha,
         base_commit=outcome.base_commit,
@@ -202,32 +214,41 @@ def _build_tree_file(item: UploadArtifact, *, defer_non_lfs: bool = False) -> Tr
 # ---------------------------------------------------------------------------
 
 
-async def _verify_remote_commit(
-    backend: HubBackend,
-    probe: CommitProbe,
-    request: CommitRequest,
+def _verification_context(
+    repo: str,
+    branch: str,
     outcome: CommitOutcome,
-) -> None:
-    """核对 candidate HEAD 及构树时冻结的完整远端叶子树。"""
-    landed = await probe.head_equals(request.repo, request.branch, outcome.commit_sha)
-    if landed is None:
-        raise PublishResultUnknown(
-            candidate_commit=outcome.commit_sha,
-            expected_blobs=outcome.expected_blobs,
-        )
-    if landed is False:
-        raise BranchChanged
-    remote = require_remote_tree_api(backend)
-    entries = await asyncio.to_thread(remote.remote_tree, request.repo, outcome.commit_sha)
-    actual = tuple(sorted((entry.path, entry.sha) for entry in entries))
-    if actual != outcome.expected_blobs:
-        raise RemoteVerificationError
+    artifacts: Iterable[UploadArtifact],
+) -> VerificationContext:
+    """从本次上传产物与冻结树身份构造脱敏上下文；不携带本地路径或凭证。"""
+    expected_tree = tuple(ExpectedFile(path, sha) for path, sha in outcome.expected_blobs)
+    by_path = {item.path: item.git_blob_sha for item in expected_tree}
+    expected_files: list[ExpectedFile] = []
+    lfs_objects: dict[str, int] = {}
+    for artifact in artifacts:
+        expected_sha = by_path.get(artifact.path)
+        if expected_sha is None:
+            raise RemoteVerificationError
+        expected_files.append(ExpectedFile(artifact.path, expected_sha))
+        if artifact.lfs and artifact.size > 0:
+            previous = lfs_objects.setdefault(artifact.sha256, artifact.size)
+            if previous != artifact.size:
+                raise RemoteVerificationError
+    return VerificationContext(
+        repo=repo,
+        branch=branch,
+        candidate_commit=outcome.commit_sha,
+        expected_tree=expected_tree,
+        expected_files=tuple(expected_files),
+        lfs_objects=tuple(ExpectedLfsObject(oid, size) for oid, size in lfs_objects.items()),
+    )
 
 
 async def _commit_with_recovery(
     committer: Committer,
     request: CommitRequest,
     probe: CommitProbe,
+    landing: LandingResolver,
 ) -> CommitOutcome:
     """结果未知时先核对 candidate；仅确定未落地才重试（至多 _COMMIT_ATTEMPTS 次）。
 
@@ -244,8 +265,8 @@ async def _commit_with_recovery(
             candidate = exc.candidate_commit
             if not candidate:
                 raise
-            landed = await probe.head_equals(request.repo, request.branch, candidate)
-            if landed is True:
+            state = await landing.resolve(request.repo, request.branch, candidate)
+            if state is CandidateState.LANDED:
                 # 应答丢失但提交已落地：以服务端为准直接成功。
                 parent = await probe.commit_parent(request.repo, candidate)
                 return CommitOutcome(
@@ -254,9 +275,9 @@ async def _commit_with_recovery(
                     created=False,
                     expected_blobs=getattr(exc, 'expected_blobs', ()),
                 )
-            if landed is None:
+            if state is CandidateState.UNKNOWN:
                 raise
-            # 只有有效且不同的 HEAD 才能确定未落地；探测失败不能盲目重试。
+            # 只有完整证据确定未落地才重试；无法判断不能盲目重试。
     assert last is not None
     raise last
 

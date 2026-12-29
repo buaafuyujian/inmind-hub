@@ -91,13 +91,22 @@
 
 ## 可选远端核验
 
-- `verify_remote=False` 为默认，不增加远端请求；`INMIND_HUB_VERIFY_REMOTE` 使用统一布尔解析。
-- 开启后，正常推送和 candidate 恢复都会先核对目标 HEAD，再读取 candidate 的完整远端树。
-- Dulwich 在构树后、推送前冻结路径/blob SHA；结果未知异常在内部携带同一元数据，恢复后不重读本地
-  源文件，异常 `to_dict()` 不输出该树。远端缺失、额外路径或 SHA 不符均抛 `RemoteVerificationError`。
-- HEAD 无法确认时保持 `PublishResultUnknown`，HEAD 已变化时抛 `BranchChanged`；暂不自动接受 descendant。
-- 当前仅内置 DulwichCommitter 和具备完整 `remote_tree` 的后端支持；能力缺失在 LFS 上传及推送前失败。
-  核验不重新下载 LFS 实体。
+- `verify_remote` 默认 `OFF`，可选 `METADATA`、`BLOB_CONTENT`、`FULL`；旧布尔值
+  `True→METADATA`、`False→OFF`。`resolve()` 后为 `RemoteVerifyLevel` 枚举，`OFF` 为假值。
+  环境变量兼容旧布尔文本，并接受 `off/metadata/blob_content/full`。
+- 成功只针对本次不可变候选提交 `C`：目标分支当前 HEAD 等于 `C` 或真实提交图证明 `C` 是其后代
+  即算落地；后来提交修改或删除文件不否定 `C`。目标分支改写掉 `C` 时最终核验抛 `BranchChanged`。
+- 推送结果未知后的恢复与最终核验共用可达性判定：已落地不重复提交，确定未落地才按原规则重试，
+  无法判断保持 `PublishResultUnknown`。`OFF` 正常路径无额外请求，只在结果未知时查询。
+- `OFF` 不核验；`METADATA` 核对 `C` 的完整远端树元数据；`BLOB_CONTENT` 浅取 `C` 的树并读取
+  本次清单文件的真实 Git blob（普通文件按实际字节核对，LFS 只核对 pointer）；`FULL` 再按本次
+  上传清单的全部唯一 LFS OID 回读实体并核对大小、SHA-256（包括服务端已有、零 PUT 的对象），
+  推送后只做一次，不复用共享缓存。
+- 已确认落地后的树元数据、真实 blob、pointer 或 LFS 读取/一致性失败统一抛
+  `RemoteVerificationError`，不可重试且不携带底层敏感文本；取消照常传播。
+- 核验层只依赖公开可选后端能力 `CommitGraphProvider`、`GitObjectProvider`、
+  `LfsObjectProvider`，不绑定 Gitea 或具体提交器。请求非 OFF 时在写入前检查所需能力，
+  缺失明确拒绝；内置 Gitea 后端实现全部三项，其他后端可按需实现。`UploadOutcome` 不变。
 
 ## 服务端去重（协议原生支持）
 

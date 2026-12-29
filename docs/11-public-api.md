@@ -86,11 +86,12 @@ resolved = config.resolve()
 | `lfs_follow_redirects` | `bool \| None` | `True` | `INMIND_HUB_LFS_FOLLOW_REDIRECTS` | 是否允许 LFS 实体下载按安全规则跟随重定向；上传 PUT 始终禁止跟随 |
 | `max_redirect_hops` | `int \| None` | `5` | `INMIND_HUB_MAX_REDIRECT_HOPS` | LFS 下载最多跟随的重定向跳数，范围 `1` 到 `10` |
 | `http_log` | `bool \| None` | `False` | `INMIND_HUB_HTTP_LOG` | 是否启用 DEBUG 级脱敏 HTTP 日志；不会记录 token 或敏感请求头 |
-| `verify_remote` | `bool \| None` | `False` | `INMIND_HUB_VERIFY_REMOTE` | 上传后核对 HEAD 与 candidate 完整远端树；不重新下载 LFS 实体 |
+| `verify_remote` | `bool \| RemoteVerifyLevel \| None` | `OFF` | `INMIND_HUB_VERIFY_REMOTE` | 上传后核验深度；`resolve()` 后为枚举，旧 `True→METADATA`、`False→OFF` |
 | `cache_dir` | `str \| Path \| None` | `None` | `INMIND_HUB_CACHE_DIR` | 可选 LFS 内容寻址共享缓存目录；None=禁用，不自动清理 |
 | `lfs_patterns` | `tuple[str, ...] \| None` | `None` | 无 | 追加的 Git LFS 路径模式；`None` 只用内置模板，提供元组时追加在内置模板之后 |
 
-布尔环境变量接受 `1/true/yes/on` 和 `0/false/no/off`，不区分大小写。空白环境变量视为未设置。
+布尔环境变量接受 `1/true/yes/on` 和 `0/false/no/off`，不区分大小写。`INMIND_HUB_VERIFY_REMOTE`
+另接受 `metadata/blob_content/full`，旧 `true` 映射 `METADATA`、`false` 映射 `OFF`；空白视为未设置。
 
 ### 2.3 配置相关属性
 
@@ -848,7 +849,7 @@ handle.forget()
 | `LfsUploadError` | LFS 实体上传失败，包括扫描后实际 PUT 内容与 OID 不一致 |
 | `InmindHubRetryExhausted` | 自动重试预算耗尽 |
 | `PublishResultUnknown` | 上传提交结果无法确认，可能已经成功；携带 `candidate_commit` 供核对 |
-| `RemoteVerificationError` | candidate 远端树与构树时冻结的路径/blob SHA 不一致 |
+| `RemoteVerificationError` | 已确认候选提交落地后，远端树、真实 blob、pointer 或 LFS 实体回读/校验失败；不可重试，统一固定脱敏消息 |
 | `InmindExportResultUnknown` | `PublishResultUnknown` 的兼容别名 |
 
 ```python
@@ -940,8 +941,31 @@ LFS 上传前失败，避免旧实现静默删除未选择的远端文件。自�
 
 ### 13.5 verify_remote 的能力边界
 
-`RemoteTreeRepoApi` 只声明完整 `remote_tree(repo, commit)`，与 merge 所需的 `remote_file` 解耦。当前可选
-远端核验仅支持内置 DulwichCommitter；自定义 Committer 开启该配置会在任何 LFS 上传或 Git 推送前失败。
+`RemoteVerifyLevel` 与 `HubConfig` 同处 `inmind_hub.config` 并从包根导出：
+
+| 等级 | 额外请求/保证 |
+| --- | --- |
+| `OFF` | 正常路径无额外核验；只在推送结果未知时用真实提交关系恢复，避免重复提交 |
+| `METADATA` | 候选提交已落地（当前 HEAD 等于或为其后代），再核对候选完整远端树元数据 |
+| `BLOB_CONTENT` | 同上落地判定，并读取候选的真实 Git blob；普通文件核对实际字节，LFS 只核对 pointer |
+| `FULL` | 在 `BLOB_CONTENT` 上，对本次上传清单的全部唯一 LFS OID 回读一次实体并核对大小/SHA-256；含服务端已有、零 PUT 的对象 |
+
+成功只针对不可变候选提交 `C`，后来提交修改或删除文件不影响。无法判断落地抛 `PublishResultUnknown`，
+确认不可达抛 `BranchChanged`，已落地后的核验失败统一抛 `RemoteVerificationError`。`UploadOutcome`
+结构不变。
+
+后端的 `HubBackend` 基础契约不变，新增以下公开可选 Protocol（`inmind_hub.providers` 导出），
+核验层只依赖这些能力，不绑定 Gitea 或具体 Committer：
+
+- `CommitGraphProvider.commit_is_reachable(repo, branch, candidate)`：True/False/None 分别表示可达、完整图确认不可达、无法判断。
+- `GitObjectProvider.read_commit_blobs(repo, commit, paths)`：读取不可变提交的真实常规文件 blob 原文。
+- `LfsObjectProvider.verify_lfs_object(repo, oid, size)`：重新取回并校验一个唯一 LFS 对象，不复用共享缓存。
+
+`METADATA` 需要 `CommitGraphProvider` 与完整 `remote_tree`；`BLOB_CONTENT` 需要前两项中的图与对象能力；
+`FULL` 还需要 `LfsObjectProvider`。能力缺失在 LFS 上传或推送前明确拒绝。内置 Gitea 实现全部能力；
+其他后端可按需实现，未实现时 `OFF` 仍可使用。自定义 Committer 不再因类型被拒绝，但须遵守既有
+`CommitOutcome.candidate_commit/expected_blobs` 契约。`OFF` 遇结果未知时，若后端具备真实提交图能力
+则接受后代提交，否则保留显式 probe/旧精确探测边界。
 
 ## 14. 同步与异步选择
 

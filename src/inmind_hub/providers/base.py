@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
@@ -87,3 +88,30 @@ class HubBackend(RepoBackend, Protocol):
     async def head_equals(self, repo: str, branch: str, sha: str) -> bool | None: ...
 
     async def commit_parent(self, repo: str, sha: str) -> str | None: ...
+
+
+@runtime_checkable
+class CommitGraphProvider(Protocol):
+    """可选：从真实远端提交图判断候选是否已进入目标分支历史。"""
+
+    async def commit_is_reachable(self, repo: str, branch: str, candidate: str) -> bool | None:
+        """True=等于 HEAD 或其后代；False=完整图证明不可达；None=暂时无法判断。"""
+        ...
+
+
+@runtime_checkable
+class GitObjectProvider(Protocol):
+    """可选：按不可变提交读取远端真实 Git blob 字节。"""
+
+    async def read_commit_blobs(self, repo: str, commit: str, paths: Sequence[str]) -> Mapping[str, bytes]:
+        """返回存在的路径原文；缺失路径不放入映射，读取故障抛领域错误。"""
+        ...
+
+
+@runtime_checkable
+class LfsObjectProvider(Protocol):
+    """可选：重新从远端取回并校验一个 LFS 实体，不复用本地共享缓存。"""
+
+    async def verify_lfs_object(self, repo: str, oid: str, size: int) -> None:
+        """实体不存在、大小或 SHA-256 不符、网络失败时必须抛领域错误。"""
+        ...

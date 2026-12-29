@@ -209,3 +209,42 @@ class GiteaCommitBackend:
             if isinstance(parent, str) and valid_commit(parent):
                 return parent
         return None
+
+    def commit_is_reachable(self, repo: str, branch: str, candidate: str) -> bool | None:
+        """分页遍历目标分支可达提交；找到候选为 True，完整耗尽为 False，读取异常为 None。"""
+        if not valid_commit(candidate):
+            raise ValueError('candidate 必须是完整提交哈希')
+        quoted_repo = quote(repo, safe='/')
+        seen: set[str] = set()
+        wanted = candidate.lower()
+        page = 1
+        while True:
+            try:
+                response = self._request(
+                    'GET',
+                    f'/api/v1/repos/{quoted_repo}/commits',
+                    params={'sha': branch, 'limit': 50, 'page': page},
+                )
+                if response.status_code != 200:
+                    return None
+                rows = response.json()
+            except (httpx.HTTPError, ValueError, TypeError, KeyError):
+                return None
+            if not isinstance(rows, list):
+                return None
+            if not rows:
+                return False
+            for row in rows:
+                if not isinstance(row, dict):
+                    return None
+                sha = row.get('sha')
+                if not isinstance(sha, str) or not valid_commit(sha):
+                    return None
+                normalized = sha.lower()
+                if normalized == wanted:
+                    return True
+                if normalized in seen:
+                    # 分页可能因服务端忽略 page 或历史移动而重复，不能据此断言遍历完整。
+                    return None
+                seen.add(normalized)
+            page += 1

@@ -221,7 +221,7 @@ class TestFieldRegistrationInvariant:
     def test_type_buckets_disjoint_and_complete(self):
         from inmind_hub import config as config_mod
 
-        typed = config_mod._INT_FIELDS | config_mod._FLOAT_FIELDS | config_mod._BOOL_FIELDS
+        typed = config_mod._INT_FIELDS | config_mod._FLOAT_FIELDS | config_mod._BOOL_FIELDS | {'verify_remote'}
         assert config_mod._INT_FIELDS.isdisjoint(config_mod._FLOAT_FIELDS)
         assert config_mod._INT_FIELDS.isdisjoint(config_mod._BOOL_FIELDS)
         assert config_mod._FLOAT_FIELDS.isdisjoint(config_mod._BOOL_FIELDS)
@@ -232,9 +232,33 @@ class TestFieldRegistrationInvariant:
 
 
 def test_verify_remote_config_precedence_and_validation():
-    assert HubConfig().resolve(env={}).verify_remote is False
-    assert HubConfig().resolve(env={'INMIND_HUB_VERIFY_REMOTE': 'true'}).verify_remote is True
-    assert HubConfig(verify_remote=False).resolve(env={'INMIND_HUB_VERIFY_REMOTE': '1'}).verify_remote is False
+    from inmind_hub import RemoteVerifyLevel
+
+    assert HubConfig().resolve(env={}).verify_remote is RemoteVerifyLevel.OFF
+    assert not RemoteVerifyLevel.OFF
+    assert RemoteVerifyLevel.METADATA
+    assert HubConfig().resolve(env={'INMIND_HUB_VERIFY_REMOTE': 'true'}).verify_remote is RemoteVerifyLevel.METADATA
+    assert (
+        HubConfig(verify_remote=False).resolve(env={'INMIND_HUB_VERIFY_REMOTE': '1'}).verify_remote
+        is RemoteVerifyLevel.OFF
+    )
+    for raw, expected in (
+        ('on', RemoteVerifyLevel.METADATA),
+        ('metadata', RemoteVerifyLevel.METADATA),
+        ('blob_content', RemoteVerifyLevel.BLOB_CONTENT),
+        ('FULL', RemoteVerifyLevel.FULL),
+        ('off', RemoteVerifyLevel.OFF),
+        ('0', RemoteVerifyLevel.OFF),
+    ):
+        assert HubConfig().resolve(env={'INMIND_HUB_VERIFY_REMOTE': raw}).verify_remote is expected
+    for value in (True, False, RemoteVerifyLevel.BLOB_CONTENT, RemoteVerifyLevel.FULL):
+        assert HubConfig(verify_remote=value).resolve(env={}).verify_remote is (
+            value
+            if isinstance(value, RemoteVerifyLevel)
+            else (RemoteVerifyLevel.METADATA if value else RemoteVerifyLevel.OFF)
+        )
+    with pytest.raises(ValueError, match='verify_remote'):
+        HubConfig(verify_remote='full').resolve(env={})  # type: ignore[arg-type]
     with pytest.raises(ValueError, match='INMIND_HUB_VERIFY_REMOTE'):
         HubConfig().resolve(env={'INMIND_HUB_VERIFY_REMOTE': 'invalid'})
 

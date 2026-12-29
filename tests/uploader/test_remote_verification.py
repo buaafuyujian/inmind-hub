@@ -52,6 +52,9 @@ class FakeBackend:
         self.tree_calls.append((repo, commit))
         return tuple(RemoteTreeEntry(path=path, mode=0o100644, sha=sha) for path, sha in self.entries)
 
+    async def commit_is_reachable(self, repo, branch, candidate):
+        return True
+
 
 class FakeProbe:
     def __init__(self, landed=True):
@@ -199,7 +202,7 @@ async def test_remote_tree_differences_are_rejected(httpserver, tmp_path, entrie
         )
 
 
-async def test_unsupported_custom_committer_fails_before_commit(httpserver, tmp_path):
+async def test_custom_committer_with_capable_backend_is_supported(httpserver, tmp_path):
     class CustomCommitter:
         def __init__(self):
             self.calls = 0
@@ -212,19 +215,19 @@ async def test_unsupported_custom_committer_fails_before_commit(httpserver, tmp_
             return _outcome()
 
     committer = CustomCommitter()
-    with pytest.raises(ValueError, match='verify_remote'):
-        await _upload(
-            httpserver,
-            tmp_path,
-            committer=committer,
-            backend=FakeBackend(),
-            probe=FakeProbe(),
-        )
-    assert committer.calls == 0
+    outcome = await _upload(
+        httpserver,
+        tmp_path,
+        committer=committer,
+        backend=FakeBackend(),
+        probe=FakeProbe(),
+    )
+    assert committer.calls == 1
+    assert outcome.commit_sha == CANDIDATE
 
 
-async def test_backend_without_remote_tree_fails_before_commit(httpserver, tmp_path):
+async def test_backend_without_verification_capability_fails_before_commit(httpserver, tmp_path):
     committer = FakeDulwichCommitter([_outcome()])
-    with pytest.raises(ValueError, match='remote_tree'):
+    with pytest.raises(ValueError, match='CommitGraphProvider'):
         await _upload(httpserver, tmp_path, committer=committer, backend=object(), probe=FakeProbe())
     assert committer.calls == 0

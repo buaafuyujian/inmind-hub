@@ -59,10 +59,11 @@ inmind_hub/
 │   ├── sync.py                 # 旧同步导入路径的兼容 shim
 │   ├── config.py               # HubConfig、环境变量加载与 LFS pattern 配置
 │   ├── gitattributes.py        # gitattributes 子集匹配与 LFS 字面模式生成
+│   ├── git_object_reader.py    # 厂商无关 Dulwich 真实远端提交/树/blob 只读读取
 │   ├── errors.py               # 异常与错误码体系
 │   ├── retry.py                # 异步指数退避
 │   ├── http.py                 # httpx Client 工厂：trust_env=False、UA、超时
-│   ├── _composition.py         # 私有组合根：默认 Backend/Committer/RepoApi 装配与内置判断
+│   ├── _composition.py         # 私有组合根：默认 Backend/Committer/RepoApi、核验策略与能力装配
 │   ├── _http_rules.py          # 私有 HTTP 语法/安全原语：同源、URL/请求头校验、媒体类型
 │   ├── git_transport.py        # Dulwich 传输工厂：认证、连接/读取超时
 │   ├── filters.py              # 观察型 HTTP 过滤链与内建脱敏日志
@@ -97,7 +98,15 @@ inmind_hub/
 │   │   ├── core.py             # LFS 实体去重、分批与并发上传
 │   │   ├── transfer.py         # 单对象 PUT 与 verify
 │   │   ├── batch.py            # 上传方向 LFS Batch 协议
-│   │   └── rules.py            # 上传输入、URL、请求头与动作安全规则
+│   │   ├── rules.py            # 上传输入、URL、请求头与动作安全规则
+│   │   └── verification/       # 包内私有远端核验
+│   │       ├── base.py         # RemoteVerifier 抽象类、VerificationContext、期望文件模型
+│   │       ├── off.py          # OffVerifier：无额外核验
+│   │       ├── metadata.py     # MetadataVerifier：落地 + 候选树元数据
+│   │       ├── blob_content.py # BlobContentVerifier：真实 Git blob/pointer 字节
+│   │       ├── full.py         # FullVerifier：组合真实 Git 内容与 LFS 实体回读
+│   │       ├── landing.py      # 公共可达性判定/错误归类，恢复与核验共用
+│   │       └── lfs_reader.py   # FULL 专用 LFS 实体回读编排
 │   ├── committer/
 │   │   ├── __init__.py         # 提交器公开导出
 │   │   ├── base.py             # 提交请求/结果、RepoApi/MergeRepoApi/CommitProbe/Committer 协议
@@ -105,12 +114,12 @@ inmind_hub/
 │   │   └── dulwich_git.py      # 纯 Python git 树构造、提交与推送
 │   └── providers/
 │       ├── __init__.py         # Provider 公开导出
-│       ├── base.py             # RepoProvider/TransportProvider/HubBackend 协议
+│       ├── base.py             # RepoProvider/TransportProvider/HubBackend + 可选核验能力协议
 │       ├── gitea/
 │       │   ├── __init__.py     # 重导出 GiteaProvider / GiteaCommitBackend / GiteaBackend
 │       │   ├── provider.py     # Gitea 下载元数据 REST 适配
-│       │   ├── commit.py       # Gitea 仓库快照与提交结果核对后端
-│       │   └── backend.py      # Gitea 完整后端组合
+│       │   ├── commit.py       # Gitea 仓库快照、可达提交分页与提交结果核对
+│       │   └── backend.py      # Gitea 完整后端组合 + 真实对象/LFS 回读能力
 │       └── gitlab/
 │           ├── __init__.py     # 骨架类型重导出（不加入 providers 公开导出）
 │           ├── provider.py     # GitLabProvider 占位，方法直接抛 NotImplementedError

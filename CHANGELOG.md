@@ -9,6 +9,11 @@
 
 ### 新增
 
+- **远端核验分级**：`verify_remote` 新增 `RemoteVerifyLevel` 枚举
+  `OFF/METADATA/BLOB_CONTENT/FULL`，兼容旧布尔输入。恢复和最终核验统一按真实提交可达性判断，
+  后续提交不再误判已发布候选提交；`BLOB_CONTENT` 实际读取 Git blob，`FULL` 对本次上传清单的
+  全部唯一 LFS OID 做一次推送后回读校验。新增公开可选后端能力协议
+  `CommitGraphProvider`、`GitObjectProvider`、`LfsObjectProvider`，内置 Gitea 实现全部能力。
 - **双方向 API**：`upload` / `download`（同步外观）与 `upload_async` / `download_async`
   （异步核心），均支持位置参数与请求对象（`DownloadRequest` / `UploadRequest`）两种形态。
 - **标准协议传输**：git smart HTTP（dulwich 纯 Python 提交，零系统二进制依赖）+
