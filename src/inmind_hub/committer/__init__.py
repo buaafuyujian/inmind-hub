@@ -1,7 +1,7 @@
 """提交器子包：无 git 二进制的纯 Python 提交（dulwich，docs/08 方案 A）。
 
 对应上传链路的最后一步：LFS 实体由 ``uploader`` 包就绪后，pointer 文本、
-普通小文件与根 .gitattributes 由本包写成新提交；replace 整树替换，merge
+普通小文件与最终 .gitattributes 由本包写成新提交；replace 整树替换，merge
 保留未冲突的旧树条目。已存在分支保留目标父提交，新分支创建无父根提交。
 宿主不需要安装 git。
 
@@ -11,6 +11,8 @@
   GitattributesPolicy 三策略 / RepoApi、MergeRepoApi、CommitProbe 与 Committer 协议；
 - ``dulwich_git`` —— 实现：树/提交构造、显式对象清单收集、底层 send_pack
   推送（绕过 porcelain.push 的缺父下钻，C13 spike A2c 路线）。
+- ``gitattributes_overrides`` —— 包内私有 AUTO 属性校正：按实际 pointer/普通
+  存储形态，整理已有属性文件并追加精确规则，不创建目录级属性文件。
 """
 
 from .base import (

@@ -101,6 +101,7 @@ inmind_hub/
 │   ├── committer/
 │   │   ├── __init__.py         # 提交器公开导出
 │   │   ├── base.py             # 提交请求/结果、RepoApi/MergeRepoApi/CommitProbe/Committer 协议
+│   │   ├── gitattributes_overrides.py  # 包内私有 AUTO 属性校正：最终值解析、精确覆盖与旧规则整理
 │   │   └── dulwich_git.py      # 纯 Python git 树构造、提交与推送
 │   └── providers/
 │       ├── __init__.py         # Provider 公开导出
@@ -133,6 +134,7 @@ inmind_hub/
     ├── test_smoke.py           # 公开面冒烟测试
     ├── test_sync_api.py        # 同步 API
     ├── committer/
+    │   ├── test_gitattributes_overrides.py  # 上传属性校正、规则整理与保守边界
     │   └── test_dulwich_git.py # git 提交与推送契约
     ├── downloader/
     │   ├── support.py          # 下载测试辅助

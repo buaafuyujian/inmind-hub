@@ -153,6 +153,18 @@ class FakeMergeApi(FakeApi):
         return self.attributes
 
 
+class MappingMergeApi(FakeMergeApi):
+    """按路径返回基础树属性；不存在的属性文件返回 None。"""
+
+    def __init__(self, snapshot, entries, attributes):
+        super().__init__(snapshot, entries, None)
+        self.attributes = attributes
+
+    def remote_file(self, repo, commit, path):
+        self.file_calls.append((repo, commit, path))
+        return self.attributes.get(path)
+
+
 def _flatten_tree(store, tree_id, prefix=''):
     """展开测试 tree，便于核对旧 SHA、模式位和新 blob。"""
     result = {}
@@ -579,6 +591,67 @@ def test_merge_custom_overrides_and_none_keeps():
 
     no_ga = _merge_gitattributes(_request(policy=GitattributesPolicy.NONE), ('*.bin',))
     assert '.gitattributes' not in [p for p, _c, _m in no_ga]
+
+
+def test_auto_merge_reconciles_nested_lfs_pointer_without_creating_attribute():
+    old = b'*.bin -filter -diff -merge -text\n'
+    pointer = b'version https://git-lfs.github.com/spec/v1\n' + b'oid sha256:' + b'a' * 64 + b'\nsize 123\n'
+    entries = (
+        RemoteTreeEntry('keep.txt', 0o100644, '1' * 40),
+        RemoteTreeEntry('sub/.gitattributes', 0o100644, '2' * 40),
+    )
+    api = MappingMergeApi(_snapshot_existing(), entries, {'.gitattributes': None, 'sub/.gitattributes': old})
+    transport = FakeTransport(result=_ok_result(), advertised={REF: OLD_HEAD.encode()})
+    committer = DulwichCommitter(_config(), api=api, transport_factory=lambda repo: (transport, f'/{repo}'))
+    request = _request(mode='merge', files=(TreeFile('sub/big.bin', pointer),))
+
+    outcome = committer.commit(request)
+    expected_attribute = old + b'"/big.bin" filter=lfs diff=lfs merge=lfs -text\n'
+
+    assert dict(outcome.expected_blobs)['sub/big.bin'] == Blob.from_string(pointer).id.decode()
+    assert dict(outcome.expected_blobs)['sub/.gitattributes'] == Blob.from_string(expected_attribute).id.decode()
+    assert (
+        dict(outcome.expected_blobs)['.gitattributes']
+        == Blob.from_string(_render_gitattributes(_config().effective_lfs_patterns)).id.decode()
+    )
+    assert api.file_calls == [
+        ('fyjuser/fyj-test', OLD_HEAD, '.gitattributes'),
+        ('fyjuser/fyj-test', OLD_HEAD, 'sub/.gitattributes'),
+    ]
+    assert set(dict(outcome.expected_blobs)) == {'keep.txt', '.gitattributes', 'sub/big.bin', 'sub/.gitattributes'}
+
+
+def test_auto_merge_adds_negative_only_to_existing_root_attribute(tmp_path):
+    local = tmp_path / 'a.custom'
+    local.write_bytes(b'plain bytes')
+    old = b'*.custom filter=lfs diff=lfs merge=lfs -text\n'
+    entries = (RemoteTreeEntry('keep.txt', 0o100644, '1' * 40),)
+    api = MappingMergeApi(_snapshot_existing(), entries, {'.gitattributes': old})
+    transport = FakeTransport(result=_ok_result(), advertised={REF: OLD_HEAD.encode()})
+    committer = DulwichCommitter(_config(), api=api, transport_factory=lambda repo: (transport, f'/{repo}'))
+    request = _request(mode='merge', files=(TreeFile('data/a.custom', local),))
+
+    outcome = committer.commit(request)
+    generated_root = _merge_gitattributes(request, _config().effective_lfs_patterns, base_content=old)[-1][1]
+    assert isinstance(generated_root, bytes)
+    expected_root = generated_root + b'"/data/a.custom" -filter -diff -merge -text\n'
+
+    assert dict(outcome.expected_blobs)['.gitattributes'] == Blob.from_string(expected_root).id.decode()
+    assert api.file_calls == [('fyjuser/fyj-test', OLD_HEAD, '.gitattributes')]
+    assert 'data/.gitattributes' not in dict(outcome.expected_blobs)
+
+
+def test_auto_replace_does_not_treat_pointer_shaped_plain_bytes_as_lfs():
+    pointer_shaped_text = b'version https://git-lfs.github.com/spec/v1\n' + b'oid sha256:' + b'a' * 64 + b'\nsize 123\n'
+    transport = FakeTransport(result=_ok_result())
+    request = _request(files=(TreeFile('docs/example.txt', pointer_shaped_text),))
+
+    outcome = _committer(_snapshot_new(), transport).commit(request)
+
+    expected_root = _render_gitattributes(_config().effective_lfs_patterns)
+    assert dict(outcome.expected_blobs)['.gitattributes'] == Blob.from_string(expected_root).id.decode()
+    assert dict(outcome.expected_blobs)['docs/example.txt'] == Blob.from_string(pointer_shaped_text).id.decode()
+    assert set(dict(outcome.expected_blobs)) == {'.gitattributes', 'docs/example.txt'}
 
 
 def test_auto_policy_end_to_end_in_tree():

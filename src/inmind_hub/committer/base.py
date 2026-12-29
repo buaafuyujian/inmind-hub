@@ -16,7 +16,8 @@ pointer、.gitattributes）写成一棵新提交树；replace 整树替换，mer
   ``PublishResultUnknown(candidate_commit=<新提交 SHA>)``，
   调用方凭该 SHA 向服务端核对提交是否实际落地；
 - **.gitattributes 三策略**（调用方按参数显式选择）：
-  ``AUTO``   提交器按 config 的内置 LFS pattern 模板生成；
+  ``AUTO``   提交器按 config 的内置 LFS pattern 模板生成根文件，并在构树前按本次
+             实际 pointer/普通存储形态校正已有根/目录属性（不创建目录级文件）；
   ``CUSTOM`` 使用调用方给定的内容（``gitattributes_content``）；
   ``NONE``   不注入，调用方 files 里自带则原样保留；
   AUTO / CUSTOM 模式下提交器生成的 .gitattributes 覆盖 files 中的同名条目
@@ -80,9 +81,10 @@ class CommitRequest:
     extra_lfs_patterns 是阈值兜底的产物：编排层把"大小达到 lfs_threshold
     但未命中任何内置/自定义 pattern"的文件转成根锚定字面模式（
     ``config.literal_lfs_pattern``）放在这里；AUTO 策略渲染 .gitattributes
-    时追加在内置模板之后，保证"判定为 LFS"与"声明为 LFS"一致——否则
-    pointer 进了树而 .gitattributes 没有声明，git clone 会拉到 pointer
-    文本本身。CUSTOM / NONE 策略下声明完全由调用方负责，该字段被忽略。
+    时追加在内置模板之后，提交器再按最终生效属性校正已有根/目录规则，保证
+    "判定为 LFS"与"声明为 LFS"一致——否则 pointer 进了树而 .gitattributes
+    没有声明，git clone 会拉到 pointer 文本本身。CUSTOM / NONE 策略下声明
+    完全由调用方负责，该字段被忽略。
     """
 
     repo: str

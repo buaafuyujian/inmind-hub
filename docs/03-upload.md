@@ -10,7 +10,7 @@
   → LFS 对象按 oid 去重 → Batch(upload) 分组 50 个
   → 服务端已存在的对象（无 upload action）跳过 PUT
   → 并发 PUT 实体，同时核对实际字节数/SHA-256 与扫描 size/OID + 可选 verify
-  → Committer 提交（pointer 文件 + 普通文件 + 根 .gitattributes）
+  → Committer 提交（pointer 文件 + 普通文件 + 最终属性校正后的 .gitattributes）
      默认 Dulwich 提交器在写各 blob 前按需读取普通文件，避免预读整棵树
      已存在分支：父提交 = target HEAD；新分支/空仓库：无父根提交
      默认完整替换目标分支文件树；merge 时改为基于目标 HEAD base tree 合并
@@ -25,8 +25,8 @@
   服务端截断递归 tree 时明确失败，避免静默丢失旧文件。自定义后端需提供 `remote_tree` 与
   `remote_file`，不支持时在 LFS 上传前报错。自定义 Committer 必须通过
   `supports_mode('merge')` 明确声明支持；未声明时按仅支持 replace 处理，防止静默整树替换。
-- AUTO 属性策略保留旧 `.gitattributes` 的完整行，并追加当前模板中缺失的规则；CUSTOM 仍按
-  调用方内容覆盖根文件，NONE 不额外注入。
+- AUTO 属性策略保留旧根 `.gitattributes` 的完整行，追加当前模板中缺失的规则，并在构树前
+  按本次实际存储形态校正最终生效属性；CUSTOM 仍按调用方内容覆盖根文件，NONE 不额外注入。
 
 按需读取意味着提交及重试时会重新读取普通文件，上传期间应保持本地文件不变。
 自定义 Committer 仍由编排层预读并接收完整 bytes，既有输入契约不变。
@@ -53,6 +53,27 @@
 以 Hugging Face Hub 模型仓库默认 .gitattributes 模板为基线，对照 ModelScope 默认 LFS 列表取并集，形成 SDK 内置模板；HubConfig 允许追加自定义 pattern。实现 M0 时把最终清单列入代码评审，沿用现有"路径模式、不按后缀简化"的语义。
 
 阈值兜底声明（任务 A）：未命中任何 pattern 但因大小 >= lfs_threshold 被判 LFS 的文件，上传编排会为每个路径生成根锚定字面模式（`/` 前缀 + glob 元字符反斜杠转义 + C 风格引号包裹，`config.literal_lfs_pattern`），随 CommitRequest.extra_lfs_patterns 交给提交器追加进 AUTO 策略渲染的根 .gitattributes。这保证"判定为 LFS"与"声明为 LFS"始终一致，git clone 不会拉到 pointer 文本。
+
+## AUTO 最终属性校正
+
+根模板之外，Dulwich 提交器在构树前按每个本次写入的非属性文件校准最终
+`filter/diff/merge/text`；实现位于私有 `committer/gitattributes_overrides.py`，纯 Python，不调用系统 Git。
+
+- 本次路径命中有效 `lfs_patterns` 且写成合法 LFS pointer，最终必须得到
+  `filter=lfs diff=lfs merge=lfs -text`；仅有指针形状但路径未被判定为 LFS 的普通 bytes
+  仍按普通 blob 处理。普通 blob 若继承到任一受管声明（包括只写 `-filter` 等部分 unset），
+  则补齐四项精确取消；完全无声明或已完整显式取消四项是规范终态，不重复添加。
+- 只修改最终树中已经存在的 `.gitattributes`，不新建目录级属性文件。目标路径的祖先链上
+  选最深的已有属性文件（根文件始终由 AUTO 生成），规则写在末尾并使用相对该目录的根锚定
+  字面路径。没有目录级旧规则时仍在根文件处理。
+- 规则来源包括 AUTO 合并后的根文件、本次上传携带的嵌套属性，以及 `merge` 基础树已有常规
+  属性文件；不读取未上传的工作区内容，不把符号链接属性当普通规则。
+- 被编辑文件中，能明确识别为同一目标文件的直接受管精确规则先安全整理：仅涉及四项时删除
+  或只移除这些 token，其他属性、通配规则和无法确定的旧写法保留。整理后重新计算最终值，
+  需要时只追加一条规范精确规则；已正确声明的宽泛规则不重复覆盖。
+- 支持引号/转义、Git C 引号、Set/Unset/Unspecified/Value、`[attr]` 宏与内置 `binary`。
+  不能可靠解释且可能触及四项的规则只触发保守的末尾覆盖，不触发删除。
+- `CUSTOM`、`NONE` 不执行校正；扫描判定、LFS 传输、提交恢复与远端核验流程保持不变。
 
 ## M2 新增：并发 PUT
 

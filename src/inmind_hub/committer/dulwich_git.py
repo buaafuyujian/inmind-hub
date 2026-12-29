@@ -57,12 +57,14 @@ from .base import (
     CommitOutcome,
     CommitRequest,
     GitattributesPolicy,
+    MergeRepoApi,
     RemoteTreeEntry,
     RepoApi,
     RepoSnapshot,
     TreeFile,
     require_merge_api,
 )
+from .gitattributes_overrides import apply_auto_gitattributes
 
 logger = logging.getLogger(__name__)
 
@@ -383,17 +385,32 @@ class DulwichCommitter:
         merge_existing = request.mode == 'merge' and snapshot.target_exists
         base_entries: tuple[RemoteTreeEntry, ...] = ()
         base_attributes: bytes | None = None
+        base_file_reader: Callable[[str], bytes | None] | None = None
         if merge_existing:
-            remote = require_merge_api(self._api)
+            remote: MergeRepoApi = require_merge_api(self._api)
             assert snapshot.target_head is not None
-            base_entries = remote.remote_tree(request.repo, snapshot.target_head)
+            remote_head = snapshot.target_head
+            base_entries = remote.remote_tree(request.repo, remote_head)
             if request.policy is GitattributesPolicy.AUTO:
-                base_attributes = remote.remote_file(request.repo, snapshot.target_head, '.gitattributes')
+                base_attributes = remote.remote_file(request.repo, remote_head, '.gitattributes')
+
+            def _read_base_file(path: str) -> bytes | None:
+                return remote.remote_file(request.repo, remote_head, path)
+
+            base_file_reader = _read_base_file
         files = _merge_gitattributes(
             request,
             self._config.effective_lfs_patterns,
             base_content=base_attributes,
         )
+        if request.policy is GitattributesPolicy.AUTO:
+            files = apply_auto_gitattributes(
+                request,
+                files,
+                lfs_patterns=(*self._config.effective_lfs_patterns, *request.extra_lfs_patterns),
+                base_entries=base_entries if merge_existing else (),
+                read_base_file=base_file_reader,
+            )
         ref = f'refs/heads/{request.branch}'
         commit_id, expected_blobs = self._build_and_push(request, snapshot, files, ref, base_entries=base_entries)
         return CommitOutcome(

@@ -5,8 +5,9 @@
 1. 扫描：``scanning`` 把本地文件清单 → UploadArtifact（仅 LFS 实体流式算 SHA-256；
    按内置 LFS pattern 或超过 lfs_threshold 判定）；阈值兜底命中的文件
    额外生成根锚定字面模式（``scanning.threshold_literal_patterns``），随
-   CommitRequest.extra_lfs_patterns 交给提交器追加进 AUTO 渲染的
-   .gitattributes——保证"判定为 LFS"与"声明为 LFS"始终一致；
+   CommitRequest.extra_lfs_patterns 交给提交器追加进 AUTO 渲染的根
+   .gitattributes；提交器随后按最终生效属性校正已有根/目录规则，保证
+   "判定为 LFS"与"声明为 LFS"始终一致；
 2. 实体：``core.LfsUploader.upload()`` 去重 + 并发/重试上传全部 LFS
    实体（服务端已有对象零流量跳过）；
 3. 建树：LFS 实体写 pointer 文本（``lfs.build_pointer``，零字节即空

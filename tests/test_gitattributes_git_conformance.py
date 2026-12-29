@@ -14,9 +14,11 @@ from pathlib import Path
 
 import pytest
 
-from inmind_hub.committer.base import CommitRequest, GitattributesPolicy, TreeFile
+from inmind_hub.committer.base import CommitRequest, GitattributesPolicy, RemoteTreeEntry, TreeFile
 from inmind_hub.committer.dulwich_git import _merge_gitattributes
+from inmind_hub.committer.gitattributes_overrides import apply_auto_gitattributes
 from inmind_hub.config import DEFAULT_LFS_PATTERNS
+from inmind_hub.lfs import build_pointer
 from inmind_hub.uploader.core import UploadArtifact
 from inmind_hub.uploader.scanning import scan_file, threshold_literal_patterns
 
@@ -97,8 +99,15 @@ def _git_env() -> dict[str, str]:
     return env
 
 
-def _git_filters(root: Path, attributes: bytes, paths: list[str]) -> dict[str, str]:
-    """把 A 的产出放进真实 Git index，只让 Git 报告每个路径的 filter 属性。"""
+def _git_filters(
+    root: Path,
+    attributes: bytes,
+    paths: list[str],
+    *,
+    nested: dict[str, bytes] | None = None,
+    attribute: str = 'filter',
+) -> dict[str, str]:
+    """把属性文件放进真实 Git index，让 Git 独立报告指定属性。"""
     git = GIT
     assert git is not None
     env = _git_env()
@@ -119,7 +128,13 @@ def _git_filters(root: Path, attributes: bytes, paths: list[str]) -> dict[str, s
 
     run('init', '-q', '--template=' + str(template), str(repo))
     (repo / '.gitattributes').write_bytes(attributes)
-    run('-C', str(repo), '-c', 'core.autocrlf=false', 'add', '--', '.gitattributes')
+    added = ['.gitattributes']
+    for relative, content in (nested or {}).items():
+        target = repo / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+        added.append(relative)
+    run('-C', str(repo), '-c', 'core.autocrlf=false', 'add', '--', *added)
     stdout = run(
         '-C',
         str(repo),
@@ -129,7 +144,7 @@ def _git_filters(root: Path, attributes: bytes, paths: list[str]) -> dict[str, s
         '--cached',
         '-z',
         '--stdin',
-        'filter',
+        attribute,
         input=b''.join(path.encode('utf-8') + b'\0' for path in paths),
     )
     fields = stdout.split(b'\0')
@@ -139,7 +154,7 @@ def _git_filters(root: Path, attributes: bytes, paths: list[str]) -> dict[str, s
     filters: dict[str, str] = {}
     for offset in range(0, len(fields), 3):
         path = fields[offset].decode('utf-8')
-        assert fields[offset + 1] == b'filter'
+        assert fields[offset + 1] == attribute.encode('ascii')
         assert path not in filters
         filters[path] = fields[offset + 2].decode('ascii')
     assert set(filters) == set(paths)
@@ -191,3 +206,85 @@ def test_real_git_agrees_with_upload_lfs_classification(tmp_path):
     empty = by_path['images/empty.png']
     assert empty.lfs is False
     assert filters['images/empty.png'] == 'lfs'
+
+
+def test_real_git_nested_pointer_override_only_changes_target_path(tmp_path):
+    root = b'*.bin filter=lfs diff=lfs merge=lfs -text\n'
+    old = b'*.dat -filter -diff -merge -text\n'
+    pointer = build_pointer('a' * 64, 123)
+    files = (('.gitattributes', root, 0o100644), ('sub/big.dat', pointer, 0o100644))
+    request = CommitRequest(
+        repo='owner/repo',
+        branch='main',
+        files=tuple(TreeFile(path, content) for path, content, _mode in files),
+        message='nested override',
+        author_name='conformance',
+        author_email='conformance@example.invalid',
+    )
+    entries = apply_auto_gitattributes(
+        request,
+        files,
+        lfs_patterns=('*',),
+        base_entries=(RemoteTreeEntry('sub/.gitattributes', 0o100644, '1' * 40),),
+        read_base_file={'sub/.gitattributes': old}.get,
+    )
+    updated = {path: content for path, content, _mode in entries if isinstance(content, bytes)}
+
+    filters = _git_filters(
+        tmp_path,
+        updated['.gitattributes'],
+        ['sub/big.dat', 'sub/other.dat'],
+        nested={'sub/.gitattributes': updated['sub/.gitattributes']},
+    )
+
+    assert filters == {'sub/big.dat': 'lfs', 'sub/other.dat': 'unset'}
+    assert updated['sub/.gitattributes'] == old + b'"/big.dat" filter=lfs diff=lfs merge=lfs -text\n'
+
+
+def test_real_git_root_negative_override_only_disables_lfs_on_target(tmp_path):
+    root = b'*.custom filter=lfs diff=lfs merge=lfs -text\n'
+    files = (
+        ('.gitattributes', root, 0o100644),
+        ('data/small.custom', b'plain', 0o100644),
+    )
+    request = CommitRequest(
+        repo='owner/repo',
+        branch='main',
+        files=tuple(TreeFile(path, content) for path, content, _mode in files),
+        message='plain override',
+        author_name='conformance',
+        author_email='conformance@example.invalid',
+    )
+    entries = apply_auto_gitattributes(request, files, lfs_patterns=('*',))
+    updated = {path: content for path, content, _mode in entries if isinstance(content, bytes)}
+
+    filter_root = tmp_path / 'filter'
+    filter_root.mkdir()
+    filters = _git_filters(filter_root, updated['.gitattributes'], ['data/small.custom', 'data/other.custom'])
+    diff_root = tmp_path / 'diff'
+    diff_root.mkdir()
+    diff = _git_filters(diff_root, updated['.gitattributes'], ['data/small.custom'], attribute='diff')
+
+    assert filters == {'data/small.custom': 'unset', 'data/other.custom': 'lfs'}
+    assert diff == {'data/small.custom': 'unset'}
+
+
+def test_real_git_non_boundary_double_star_needs_explicit_pointer_rule(tmp_path):
+    old = b'a/**b.dat filter=lfs diff=lfs merge=lfs -text\n'
+    pointer = build_pointer('a' * 64, 123)
+    files = (('.gitattributes', old, 0o100644), ('a/x/y/b.dat', pointer, 0o100644))
+    request = CommitRequest(
+        repo='owner/repo',
+        branch='main',
+        files=tuple(TreeFile(path, content) for path, content, _mode in files),
+        message='double star semantics',
+        author_name='conformance',
+        author_email='conformance@example.invalid',
+    )
+    entries = apply_auto_gitattributes(request, files, lfs_patterns=('*',))
+    updated = {path: content for path, content, _mode in entries if isinstance(content, bytes)}
+
+    filters = _git_filters(tmp_path, updated['.gitattributes'], ['a/x/y/b.dat', 'a/xb.dat'])
+
+    assert updated['.gitattributes'] == old + b'"/a/x/y/b.dat" filter=lfs diff=lfs merge=lfs -text\n'
+    assert filters == {'a/x/y/b.dat': 'lfs', 'a/xb.dat': 'lfs'}
