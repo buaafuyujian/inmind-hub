@@ -52,10 +52,26 @@ def test_download_builder_requires_fields(tmp_path: Path):
         inmind_hub.DownloadBuilder().repo('owner/dataset').branch('main').directory(tmp_path).build()
     with pytest.raises(TypeError, match='repo'):
         inmind_hub.DownloadBuilder(config()).branch('main').directory(tmp_path).build()
-    with pytest.raises(TypeError, match='branch'):
-        inmind_hub.DownloadBuilder(config()).repo('owner/dataset').directory(tmp_path).build()
+    default_request = inmind_hub.DownloadBuilder(config()).repo('owner/dataset').directory(tmp_path).build()
+    assert default_request.branch is None and default_request.commit is None
     with pytest.raises(TypeError, match='directory'):
         inmind_hub.DownloadBuilder(config()).repo('owner/dataset').branch('main').build()
+
+
+def test_download_builder_commit_alternative_and_exclusivity(tmp_path: Path):
+    sha = 'A' * 40
+    request = inmind_hub.DownloadBuilder(config()).repo('owner/dataset').commit(sha).directory(tmp_path).build()
+    assert request.branch is None and request.commit == sha
+    assert request.directory == tmp_path
+    with pytest.raises(ValueError, match='只能指定一个'):
+        (
+            inmind_hub.DownloadBuilder(config())
+            .repo('owner/dataset')
+            .branch('main')
+            .commit(sha)
+            .directory(tmp_path)
+            .build()
+        )
 
 
 def test_upload_builder_builds_files_request(tmp_path: Path):

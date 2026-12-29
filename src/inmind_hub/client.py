@@ -30,12 +30,19 @@ class Client:
         progress: TransferHandle | None = None,
         *,
         provider: RepoBackend | None = None,
+        commit: str | None = None,
     ) -> list[DownloadedFile]:
         if isinstance(repo, DownloadRequest):
             return api.download(
-                repo, branch=branch, directory=directory, paths=paths, progress=progress, provider=provider
+                repo,
+                branch=branch,
+                directory=directory,
+                paths=paths,
+                progress=progress,
+                provider=provider,
+                commit=commit,
             )
-        return api.download(self.config, repo, branch, directory, paths, progress, provider=provider)
+        return api.download(self.config, repo, branch, directory, paths, progress, provider=provider, commit=commit)
 
     async def download_async(
         self,
@@ -46,12 +53,21 @@ class Client:
         progress: TransferHandle | None = None,
         *,
         provider: RepoBackend | None = None,
+        commit: str | None = None,
     ) -> list[DownloadedFile]:
         if isinstance(repo, DownloadRequest):
             return await aio.download_async(
-                repo, branch=branch, directory=directory, paths=paths, progress=progress, provider=provider
+                repo,
+                branch=branch,
+                directory=directory,
+                paths=paths,
+                progress=progress,
+                provider=provider,
+                commit=commit,
             )
-        return await aio.download_async(self.config, repo, branch, directory, paths, progress, provider=provider)
+        return await aio.download_async(
+            self.config, repo, branch, directory, paths, progress, provider=provider, commit=commit
+        )
 
     def upload(
         self,

@@ -151,6 +151,32 @@ class GiteaProvider:
             raise InvalidProviderResponse()
         return info
 
+    async def get_default_branch(self, repo: str) -> BranchInfo:
+        """从仓库元数据读取默认分支，再固定该分支当前完整提交。"""
+        payload = await self._get_json(self._repo_path(repo))
+        default_branch = payload.get('default_branch') if isinstance(payload, dict) else None
+        if not isinstance(default_branch, str) or not valid_branch_name(default_branch):
+            raise InvalidProviderResponse()
+        return await self.get_branch(repo, default_branch)
+
+    async def get_commit(self, repo: str, commit: str) -> str:
+        """按完整提交查询；服务端明确 404 映射 CommitNotFound，其他故障保持未知/仓库错误。"""
+        from ...errors import CommitNotFound
+
+        if not valid_commit(commit):
+            raise ValueError('commit 必须是完整提交哈希')
+        try:
+            payload = await self._get_json(
+                f'{self._repo_path(repo)}/git/commits/{quote(commit, safe="")}',
+                not_found=CommitNotFound,
+            )
+        except CommitNotFound:
+            raise CommitNotFound(path=commit) from None
+        resolved = payload.get('sha') if isinstance(payload, dict) else None
+        if not isinstance(resolved, str) or not valid_commit(resolved) or resolved.lower() != commit.lower():
+            raise InvalidProviderResponse()
+        return resolved.lower()
+
     async def list_branches(self, repo: str) -> list[BranchInfo]:
         """读取全部分支分页，返回供调用方选择并固定目录版本的 name、commit。"""
         repo_path = self._repo_path(repo)

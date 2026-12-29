@@ -81,13 +81,36 @@ def test_coerce_download_request_object_rejects_extras(httpserver, tmp_path):
     ('repo', 'branch', 'directory', 'missing'),
     [
         (None, 'main', 'dest', 'repo'),
-        ('owner/repo', None, 'dest', 'branch'),
         ('owner/repo', 'main', None, 'directory'),
+        ('owner/repo', None, None, 'directory'),
     ],
 )
 def test_coerce_download_requires_fields(httpserver, repo, branch, directory, missing):
     with pytest.raises(TypeError, match=f'缺少必填参数: {missing}'):
         coerce_download_request(make_config(httpserver), repo, branch, directory, None, None, None)
+
+
+def test_coerce_download_allows_default_branch_or_direct_commit(httpserver, tmp_path):
+    cfg = make_config(httpserver)
+    default = coerce_download_request(cfg, 'owner/repo', None, tmp_path, None, None, None)
+    assert default.branch is None and default.commit is None
+    sha = 'A' * 40
+    direct = coerce_download_request(cfg, 'owner/repo', directory=tmp_path, commit=sha)
+    assert direct.branch is None and direct.commit == sha.lower()
+    request = DownloadRequest(config=cfg, repo='owner/repo', directory=tmp_path, commit=sha)
+    normalized = coerce_download_request(request, None, None, None, None, None, None)
+    assert normalized is not request and normalized.commit == sha.lower()
+
+
+@pytest.mark.parametrize('commit', ['abc123', 'g' * 40, 'a' * 39, 'a' * 41, ''])
+def test_coerce_download_rejects_nonfull_or_nonhex_commit(httpserver, tmp_path, commit):
+    with pytest.raises(ValueError, match='commit'):
+        coerce_download_request(make_config(httpserver), 'owner/repo', directory=tmp_path, commit=commit)
+
+
+def test_coerce_download_rejects_branch_and_commit_together(httpserver, tmp_path):
+    with pytest.raises(ValueError, match='只能指定一个'):
+        coerce_download_request(make_config(httpserver), 'owner/repo', 'main', tmp_path, None, None, None, 'a' * 40)
 
 
 def coerce_upload(config, files, mode='replace', **kwargs):

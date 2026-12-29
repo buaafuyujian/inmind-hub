@@ -75,6 +75,24 @@ class TransportProvider(Protocol):
 
 
 @runtime_checkable
+class DefaultBranchProvider(Protocol):
+    """可选：解析仓库默认分支并固定到其当前完整提交。"""
+
+    async def get_default_branch(self, repo: str) -> BranchInfo:
+        """返回默认分支名与固定提交；空仓库或无法确定时抛领域错误。"""
+        ...
+
+
+@runtime_checkable
+class CommitLookupProvider(Protocol):
+    """可选：校验完整提交并在不存在时抛 CommitNotFound。"""
+
+    async def get_commit(self, repo: str, commit: str) -> str:
+        """返回规范化完整提交 SHA；网络/权限等无法确认的错误不得伪装为不存在。"""
+        ...
+
+
+@runtime_checkable
 class RepoBackend(RepoProvider, TransportProvider, Protocol):
     """下载方向完整后端；上传方向还需实现 RepoApi 与 CommitProbe。"""
 

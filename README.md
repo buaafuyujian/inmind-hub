@@ -129,6 +129,9 @@ LFS PUT 会同步统计实际交给 HTTP 传输层的字节数和 SHA-256，并�
 需要幂等发布时可设 `reuse_identical_commit=True`：最终树与已有 HEAD 完全相同时直接返回该 HEAD
 （`commit_sha == base_commit`），不创建提交、不推送、不核验；默认关闭。
 
+下载可按分支（原行为）、完整提交 SHA（`commit=...`）或省略两者使用仓库默认分支；显式提交须为
+完整的 40/64 位十六进制，分支与提交互斥。不存在的历史提交抛 `CommitNotFound`。
+
 ### 更简洁的 Client 与目录上传
 
 ```python

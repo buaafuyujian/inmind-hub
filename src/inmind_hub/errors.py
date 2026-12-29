@@ -113,6 +113,14 @@ class BranchNotFound(RepositoryError):
     message = '所选分支不存在'
 
 
+class CommitNotFound(RepositoryError):
+    """完整提交格式合法，但目标仓库中不存在或不可见。"""
+
+    status_code = 404
+    code = 'INMIND_COMMIT_NOT_FOUND'
+    message = '所选提交不存在'
+
+
 class RepositoryFileNotFound(RepositoryError):
     status_code = 404
     code = 'GITEA_FILE_NOT_FOUND'

@@ -34,10 +34,13 @@ def download(
     progress: TransferHandle | None = None,
     *,
     provider: RepoBackend | None = None,
+    commit: str | None = None,
 ) -> list[DownloadedFile]:
-    """同步下载指定分支；paths 为 None 时下载完整文件树。"""
+    """同步下载分支/提交/默认分支；paths 为 None 时下载完整文件树。"""
     _ensure_no_running_loop()
-    return asyncio.run(download_async(config, repo, branch, directory, paths, progress, provider=provider))
+    return asyncio.run(
+        download_async(config, repo, branch, directory, paths, progress, provider=provider, commit=commit)
+    )
 
 
 def upload(

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 
 from .committer import Committer, GitattributesPolicy
 from .config import HubConfig
+from .paths import valid_commit
 from .progress import TransferHandle
 from .providers import HubBackend, RepoBackend
 
@@ -35,11 +36,12 @@ class DownloadRequest:
 
     config: HubConfig
     repo: str
-    branch: str
-    directory: str | Path
+    branch: str | None = None
+    directory: str | Path | None = None
     paths: Iterable[str] | None = None
     progress: TransferHandle | None = None
     provider: RepoBackend | None = None
+    commit: str | None = None
 
 
 @dataclass(frozen=True)
@@ -76,11 +78,12 @@ def _require(kind: str, required: dict[str, object]) -> None:
 def coerce_download_request(
     config: HubConfig | DownloadRequest,
     repo: str | None,
-    branch: str | None,
-    directory: str | Path | None,
-    paths: Iterable[str] | None,
-    progress: TransferHandle | None,
-    provider: RepoBackend | None,
+    branch: str | None = None,
+    directory: str | Path | None = None,
+    paths: Iterable[str] | None = None,
+    progress: TransferHandle | None = None,
+    provider: RepoBackend | None = None,
+    commit: str | None = None,
 ) -> DownloadRequest:
     """把下载的两种调用形态归一化为请求对象。"""
     if isinstance(config, DownloadRequest):
@@ -93,20 +96,30 @@ def coerce_download_request(
                 'paths': paths,
                 'progress': progress,
                 'provider': provider,
+                'commit': commit,
             },
         )
-        return config
-    _require('download', {'repo': repo, 'branch': branch, 'directory': directory})
-    assert repo is not None and branch is not None and directory is not None
-    return DownloadRequest(
-        config=config,
-        repo=repo,
-        branch=branch,
-        directory=directory,
-        paths=paths,
-        progress=progress,
-        provider=provider,
-    )
+        request = config
+    else:
+        _require('download', {'repo': repo, 'directory': directory})
+        assert repo is not None and directory is not None
+        request = DownloadRequest(
+            config=config,
+            repo=repo,
+            branch=branch,
+            directory=directory,
+            paths=paths,
+            progress=progress,
+            provider=provider,
+            commit=commit,
+        )
+    if request.branch is not None and request.commit is not None:
+        raise ValueError('branch 与 commit 只能指定一个')
+    if request.commit is not None:
+        if not valid_commit(request.commit):
+            raise ValueError('commit 必须是完整的 40 位或 64 位十六进制 Git 提交哈希')
+        request = replace(request, commit=request.commit.lower())
+    return request
 
 
 def coerce_upload_request(

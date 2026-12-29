@@ -36,6 +36,8 @@ class RepoProvider(Protocol):
 | `providers.base.CommitGraphProvider` | 异步、可选 | 真实提交图判断候选是否等于/祖先于目标分支头 | `GiteaBackend` |
 | `providers.base.GitObjectProvider` | 异步、可选 | 按不可变提交读取真实 Git 常规文件 blob | `GiteaBackend` + 通用 Dulwich 读取器 |
 | `providers.base.LfsObjectProvider` | 异步、可选 | 对唯一 OID/size 重新取回并校验 LFS 实体 | `GiteaBackend` + 通用 LFS 回读 |
+| `providers.base.DefaultBranchProvider` | 异步、可选 | 读取仓库默认分支并固定当前完整提交；省略 branch/commit 的下载需要 | `GiteaProvider` / `GiteaBackend` |
+| `providers.base.CommitLookupProvider` | 异步、可选 | 验证完整提交存在并规范化为小写；不存在抛 `CommitNotFound` | `GiteaProvider` / `GiteaBackend` |
 
 `GiteaBackend` 组合元数据、传输端点及后两个上传契约；`GiteaCommitBackend` 仅负责 Gitea REST 提交核对。其他后端若要覆盖完整上传，需同时实现 `TransportProvider`；GitLab 还
 除下载 Provider 外还需提供仓库快照和提交结果核对后端；若复用内置 Dulwich merge，还需实现

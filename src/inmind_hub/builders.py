@@ -35,6 +35,7 @@ class DownloadBuilder:
         self._config = config
         self._repo: str | None = None
         self._branch: str | None = None
+        self._commit: str | None = None
         self._directory: str | Path | None = None
         self._paths: Iterable[str] | None = None
         self._progress: TransferHandle | None = None
@@ -50,6 +51,10 @@ class DownloadBuilder:
 
     def branch(self, branch: str) -> DownloadBuilder:
         self._branch = branch
+        return self
+
+    def commit(self, commit: str) -> DownloadBuilder:
+        self._commit = commit
         return self
 
     def directory(self, directory: str | Path) -> DownloadBuilder:
@@ -71,14 +76,17 @@ class DownloadBuilder:
     def build(self) -> DownloadRequest:
         _require_fields(
             'download',
-            {'config': self._config, 'repo': self._repo, 'branch': self._branch, 'directory': self._directory},
+            {'config': self._config, 'repo': self._repo, 'directory': self._directory},
         )
+        if self._branch is not None and self._commit is not None:
+            raise ValueError('branch 与 commit 只能指定一个')
         assert self._config is not None and self._repo is not None
-        assert self._branch is not None and self._directory is not None
+        assert self._directory is not None
         return DownloadRequest(
             config=self._config,
             repo=self._repo,
             branch=self._branch,
+            commit=self._commit,
             directory=self._directory,
             paths=self._paths,
             progress=self._progress,

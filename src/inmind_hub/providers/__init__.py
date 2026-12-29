@@ -3,6 +3,8 @@
 from .base import (
     BranchInfo,
     CommitGraphProvider,
+    CommitLookupProvider,
+    DefaultBranchProvider,
     FileEntry,
     GitObjectProvider,
     HubBackend,
@@ -16,6 +18,8 @@ from .gitea import GiteaBackend, GiteaCommitBackend, GiteaProvider
 __all__ = [
     'BranchInfo',
     'CommitGraphProvider',
+    'CommitLookupProvider',
+    'DefaultBranchProvider',
     'FileEntry',
     'GiteaBackend',
     'GiteaCommitBackend',

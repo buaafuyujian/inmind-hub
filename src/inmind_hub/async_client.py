@@ -65,11 +65,18 @@ class AsyncClient:
         progress: TransferHandle | None = None,
         *,
         provider: RepoBackend | None = None,
+        commit: str | None = None,
     ) -> list[DownloadedFile]:
         self._ensure_open()
         if isinstance(repo, DownloadRequest):
             return await aio.download_async(
-                repo, branch=branch, directory=directory, paths=paths, progress=progress, provider=provider
+                repo,
+                branch=branch,
+                directory=directory,
+                paths=paths,
+                progress=progress,
+                provider=provider,
+                commit=commit,
             )
         return await aio.download_async(
             self.config,
@@ -79,6 +86,7 @@ class AsyncClient:
             paths,
             progress,
             provider=provider if provider is not None else self._get_backend(),
+            commit=commit,
         )
 
     async def upload_async(

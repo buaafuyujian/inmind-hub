@@ -14,6 +14,7 @@ from .config import HubConfig, RemoteVerifyLevel
 from .downloader import DownloadedFile
 from .errors import (
     BranchNotFound,
+    CommitNotFound,
     DownloadError,
     DownloadLockTimeout,
     InmindExportResultUnknown,
@@ -38,6 +39,7 @@ __all__ = [
     'AsyncClient',
     'BranchNotFound',
     'Client',
+    'CommitNotFound',
     'DownloadBuilder',
     'DownloadRequest',
     'DownloadedFile',

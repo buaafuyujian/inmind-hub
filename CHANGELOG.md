@@ -9,6 +9,10 @@
 
 ### 新增
 
+- **下载版本选择**：下载 API、请求对象与 Builder 新增可选 `commit`（完整 Git SHA），可直接下载
+  历史不可变提交；`branch` 与 `commit` 均省略时通过新增公开可选协议 `DefaultBranchProvider`
+  解析默认分支并固定 HEAD。新增 `CommitLookupProvider` 和 `CommitNotFound` 错误，分支下载原
+  行为、缓存/核验/返回结构不变。
 - **普通文件共享缓存**：新增 `cache_lfs_dir`（`INMIND_HUB_CACHE_LFS_DIR`）与
   `cache_size_threshold`（`INMIND_HUB_CACHE_SIZE_THRESHOLD`，默认 1 MiB）。`cache_lfs_dir`
   可单独开启 LFS 缓存；`cache_dir` 是普通大文件缓存目录并保留 LFS 旧回退。仅严格大于阈值的

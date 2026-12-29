@@ -846,6 +846,7 @@ handle.forget()
 | `RepositoryPermissionDenied` | 仓库权限不足 |
 | `RepositoryNotFound` | 仓库不存在或不可见 |
 | `BranchNotFound` | 分支不存在 |
+| `CommitNotFound` | 完整提交号格式合法，但目标仓库中不存在或不可见；错误码 `INMIND_COMMIT_NOT_FOUND` |
 | `RepositoryFileNotFound` | 仓库文件不存在 |
 | `DownloadError` | 下载失败基类 |
 | `DownloadHashMismatch` | 普通文件 Git blob 哈希校验失败；位于 `inmind_hub.errors`，兼容别名为 `GiteaDownloadHashMismatch` |
@@ -925,6 +926,14 @@ await backend.aclose()
 | `remote_file(repo, commit, path)` | 仅内置 Dulwich merge 需要：读取必要的远端文本；replace 不要求 |
 | `head_equals(repo, branch, sha)` | 核对分支 HEAD 是否等于指定提交 |
 | `commit_parent(repo, sha)` | 查询指定提交的父提交 |
+
+下载方向还提供两个独立可选协议（`inmind_hub.providers` 导出，Gitea 已实现）：
+`DefaultBranchProvider.get_default_branch(repo) -> BranchInfo` 读取仓库默认分支并固定完整提交；
+`CommitLookupProvider.get_commit(repo, commit) -> str` 验证完整提交存在。缺少默认分支能力的旧
+Provider 在 `branch`、`commit` 均未提供时明确报 `ValueError`，不会猜测常见分支名。
+
+下载版本选择：`download(config, repo, directory=..., commit=完整SHA)` 或异步/Client/Builder 的
+同名关键字；只传 `branch` 保持原语义；两者都不传使用默认分支；两者同时给报 `ValueError`。
 
 下载的 `provider` 参数只要求下载相关的 `RepoBackend` 能力；上传的 `backend` 参数要求完整
 `HubBackend` 能力。Provider 的详细分层设计见 [01-architecture.md](01-architecture.md)。

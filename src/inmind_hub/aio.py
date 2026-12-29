@@ -12,8 +12,8 @@ from .config import HubConfig
 from .directory import collect_directory_files
 from .downloader import DownloadedFile, Downloader
 from .downloader.policy import ExactSyncPolicy, IncrementalSyncPolicy
-from .errors import BranchNotFound, RepositoryFileNotFound
-from .paths import valid_relative_path
+from .errors import BranchNotFound, CommitNotFound, InvalidProviderResponse, RepositoryFileNotFound
+from .paths import valid_commit, valid_relative_path
 from .progress import TransferHandle
 from .providers import FileEntry, HubBackend, RepoBackend, RepoProvider
 from .requests import (
@@ -40,6 +40,37 @@ async def _resolve_branch(provider: RepoProvider, repo: str, branch: str) -> str
         if candidate.name == branch:
             return candidate.commit
     raise BranchNotFound(path=branch)
+
+
+async def _resolve_default_branch(provider: RepoProvider, repo: str) -> str:
+    """只调用可选默认分支能力，不从分支列表猜测。"""
+    get_default = getattr(provider, 'get_default_branch', None)
+    if not callable(get_default):
+        raise ValueError('当前 Provider 不支持读取默认分支，请显式指定 branch 或 commit')
+    info = await get_default(repo)
+    if not isinstance(getattr(info, 'commit', None), str) or not valid_commit(info.commit):
+        raise InvalidProviderResponse()
+    return info.commit
+
+
+async def _ensure_commit_available(provider: RepoProvider, repo: str, commit: str) -> None:
+    """按该仓库可读的树元数据确认完整提交存在，缺失统一映射 CommitNotFound。"""
+    lookup = getattr(provider, 'get_commit', None)
+    if callable(lookup):
+        resolved = await lookup(repo, commit)
+        if not isinstance(resolved, str) or not valid_commit(resolved) or resolved.lower() != commit:
+            raise InvalidProviderResponse()
+        return
+    # 旧自定义 Provider 无提交查询能力时，以根树读取作为兼容探测。
+    recursive = getattr(provider, 'list_files_recursive', None)
+    try:
+        if callable(recursive):
+            listed = await recursive(repo, commit)
+            if listed is not None:
+                return
+        await provider.list_files(repo, commit, '')
+    except RepositoryFileNotFound:
+        raise CommitNotFound(path=commit) from None
 
 
 async def _walk_files(provider: RepoProvider, repo: str, commit: str, path: str = '') -> list[FileEntry]:
@@ -94,9 +125,11 @@ async def download_async(
     progress: TransferHandle | None = None,
     *,
     provider: RepoBackend | None = None,
+    commit: str | None = None,
 ) -> list[DownloadedFile]:
-    """下载分支当前文件树；paths 可只选择部分仓库相对路径。"""
-    request = coerce_download_request(config, repo, branch, directory, paths, progress, provider)
+    """按提交、分支或默认分支下载固定版本；paths 可只选择部分仓库相对路径。"""
+    request = coerce_download_request(config, repo, branch, directory, paths, progress, provider, commit)
+    assert request.directory is not None
     cfg = request.config.resolve()
     provider = request.provider
     owned: GiteaBackend | None = None
@@ -104,17 +137,23 @@ async def download_async(
         owned = create_backend(cfg)
         provider = owned
     try:
-        commit = await _resolve_branch(provider, request.repo, request.branch)
-        if request.paths is None:
-            entries = await _walk_files(provider, request.repo, commit)
+        if request.commit is not None:
+            resolved_commit = request.commit
+            await _ensure_commit_available(provider, request.repo, resolved_commit)
+        elif request.branch is not None:
+            resolved_commit = await _resolve_branch(provider, request.repo, request.branch)
         else:
-            entries = await _entries_for_paths(provider, request.repo, commit, request.paths)
+            resolved_commit = await _resolve_default_branch(provider, request.repo)
+        if request.paths is None:
+            entries = await _walk_files(provider, request.repo, resolved_commit)
+        else:
+            entries = await _entries_for_paths(provider, request.repo, resolved_commit, request.paths)
         policy = ExactSyncPolicy() if request.paths is None else IncrementalSyncPolicy()
         async with Downloader(
             cfg,
             provider,
             request.repo,
-            commit,
+            resolved_commit,
             request.directory,
             progress=request.progress,
         ) as downloader:

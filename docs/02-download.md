@@ -2,6 +2,13 @@
 
 基线：Label Studio `data_import/inmind/downloader.py` 现有实现（串行、无重试、无续传）。本文档定义 M1 完成后的目标形态。实现技术栈按 D4 修订：httpx 异步核心 + 同步外观（见 01 文档）。
 
+## 版本选择
+
+- `branch` 保持原逻辑：解析分支当前 HEAD 为完整提交，并在本次下载固定。`branch` 与新增关键字参数 `commit` 互斥，同时提供抛 `ValueError`。
+- `commit` 只接受完整 40/64 位十六进制提交号（大小写不敏感，规范化为小写）；直接按该不可变提交读树/raw，不查询分支，不存在的提交抛 `CommitNotFound`（`INMIND_COMMIT_NOT_FOUND`）。后端可选 `CommitLookupProvider.get_commit` 用于明确区分“提交不存在”与网络故障，旧 Provider 回退根树读取。
+- `branch`、`commit` 都不填时调用可选 `DefaultBranchProvider.get_default_branch(repo)`：读取仓库默认分支并固定当前 HEAD。无此能力的旧自定义 Provider 明确抛 `ValueError`，不从分支列表猜测。
+- 同步/异步包级 API、`Client`/`AsyncClient`、`DownloadRequest` 与 `DownloadBuilder.commit(sha)` 支持同样语义；参数、返回结构、缓存/核验/同步策略不变。默认分支或完整提交在进入 `Downloader` 前均固定为完整 SHA。
+
 ## 单文件流程
 
 ```
