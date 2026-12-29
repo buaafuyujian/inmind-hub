@@ -263,6 +263,28 @@ def test_verify_remote_config_precedence_and_validation():
         HubConfig().resolve(env={'INMIND_HUB_VERIFY_REMOTE': 'invalid'})
 
 
+def test_reuse_identical_commit_default_false_env_and_explicit_precedence():
+    assert HubConfig().resolve(env={}).reuse_identical_commit is False
+    for raw in ('1', 'true', 'yes', 'on', 'TRUE'):
+        assert HubConfig().resolve(env={'INMIND_HUB_REUSE_IDENTICAL_COMMIT': raw}).reuse_identical_commit is True
+    for raw in ('0', 'false', 'no', 'off'):
+        assert HubConfig().resolve(env={'INMIND_HUB_REUSE_IDENTICAL_COMMIT': raw}).reuse_identical_commit is False
+    assert (
+        HubConfig(reuse_identical_commit=False)
+        .resolve(env={'INMIND_HUB_REUSE_IDENTICAL_COMMIT': 'true'})
+        .reuse_identical_commit
+        is False
+    )
+    assert (
+        HubConfig(reuse_identical_commit=True)
+        .resolve(env={'INMIND_HUB_REUSE_IDENTICAL_COMMIT': 'false'})
+        .reuse_identical_commit
+        is True
+    )
+    with pytest.raises(ValueError, match='INMIND_HUB_REUSE_IDENTICAL_COMMIT'):
+        HubConfig().resolve(env={'INMIND_HUB_REUSE_IDENTICAL_COMMIT': 'invalid'})
+
+
 def test_cache_dir_defaults_and_environment(tmp_path):
     assert HubConfig().resolve(env={}).cache_dir is None
     assert HubConfig().resolve(env={'INMIND_HUB_CACHE_DIR': 'cache/objects'}).cache_dir == 'cache/objects'

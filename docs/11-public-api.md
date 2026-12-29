@@ -87,6 +87,7 @@ resolved = config.resolve()
 | `max_redirect_hops` | `int \| None` | `5` | `INMIND_HUB_MAX_REDIRECT_HOPS` | LFS 下载最多跟随的重定向跳数，范围 `1` 到 `10` |
 | `http_log` | `bool \| None` | `False` | `INMIND_HUB_HTTP_LOG` | 是否启用 DEBUG 级脱敏 HTTP 日志；不会记录 token 或敏感请求头 |
 | `verify_remote` | `bool \| RemoteVerifyLevel \| None` | `OFF` | `INMIND_HUB_VERIFY_REMOTE` | 上传后核验深度；`resolve()` 后为枚举，旧 `True→METADATA`、`False→OFF` |
+| `reuse_identical_commit` | `bool \| None` | `False` | `INMIND_HUB_REUSE_IDENTICAL_COMMIT` | 开启后，内置提交器发现最终完整树与目标 HEAD 相同则复用已有提交，不建提交/不推送/不核验 |
 | `cache_dir` | `str \| Path \| None` | `None` | `INMIND_HUB_CACHE_DIR` | 可选 LFS 内容寻址共享缓存目录；None=禁用，不自动清理 |
 | `lfs_patterns` | `tuple[str, ...] \| None` | `None` | 无 | 追加的 Git LFS 路径模式；`None` 只用内置模板，提供元组时追加在内置模板之后 |
 
@@ -966,6 +967,14 @@ LFS 上传前失败，避免旧实现静默删除未选择的远端文件。自�
 其他后端可按需实现，未实现时 `OFF` 仍可使用。自定义 Committer 不再因类型被拒绝，但须遵守既有
 `CommitOutcome.candidate_commit/expected_blobs` 契约。`OFF` 遇结果未知时，若后端具备真实提交图能力
 则接受后代提交，否则保留显式 probe/旧精确探测边界。
+
+### 13.6 `reuse_identical_commit`
+
+默认关闭。仅内置 DulwichCommitter 支持，开启时须后端具备完整 `remote_tree`；自定义 Committer
+或缺少能力会在任何上传写入前被拒绝。开启后树完全相同（含内容、模式、子模块和最终属性）时返回
+`commit_sha == base_commit == 已有 HEAD`、`branch_created=False`，不创建/推送提交，并完全跳过
+`verify_remote`；树有差异或新分支照常提交及核验。扫描、LFS 上传顺序不变，`UploadOutcome`
+没有新增字段；正常新提交 SHA 不可能等于父提交，因此非空且两字段相等即复用。
 
 ## 14. 同步与异步选择
 

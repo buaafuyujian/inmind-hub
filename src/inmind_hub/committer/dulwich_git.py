@@ -63,6 +63,7 @@ from .base import (
     RepoSnapshot,
     TreeFile,
     require_merge_api,
+    require_remote_tree_api,
 )
 from .gitattributes_overrides import apply_auto_gitattributes
 
@@ -379,6 +380,8 @@ class DulwichCommitter:
         - 目标分支推送前被他人改动 → BranchChanged（调用方决定如何处理）；
         - 服务端拒绝（分支保护等） → PushRejected（固定文案，服务端原文只进 debug 日志）；
         - 网络异常、推送结果未知   → PublishResultUnknown(candidate_commit=...)。
+        - 开启 reuse_identical_commit 且最终树与目标 HEAD 相同时，返回已有 HEAD，
+          commit_sha == base_commit，不创建提交也不推送。
         """
         _validate_request(request)
         snapshot = self._api.snapshot(request.repo, request.branch)
@@ -386,6 +389,7 @@ class DulwichCommitter:
         base_entries: tuple[RemoteTreeEntry, ...] = ()
         base_attributes: bytes | None = None
         base_file_reader: Callable[[str], bytes | None] | None = None
+        reuse_identical = self._config.reuse_identical_commit is True and snapshot.target_exists
         if merge_existing:
             remote: MergeRepoApi = require_merge_api(self._api)
             assert snapshot.target_head is not None
@@ -398,6 +402,11 @@ class DulwichCommitter:
                 return remote.remote_file(request.repo, remote_head, path)
 
             base_file_reader = _read_base_file
+        elif reuse_identical:
+            # replace 的复用判定需要完整基础树叶来重建并比较树身份，不读取旧 blob。
+            remote_tree = require_remote_tree_api(self._api)
+            assert snapshot.target_head is not None
+            base_entries = remote_tree.remote_tree(request.repo, snapshot.target_head)
         files = _merge_gitattributes(
             request,
             self._config.effective_lfs_patterns,
@@ -412,7 +421,22 @@ class DulwichCommitter:
                 read_base_file=base_file_reader,
             )
         ref = f'refs/heads/{request.branch}'
-        commit_id, expected_blobs = self._build_and_push(request, snapshot, files, ref, base_entries=base_entries)
+        commit_id, expected_blobs = self._build_and_push(
+            request,
+            snapshot,
+            files,
+            ref,
+            base_entries=base_entries,
+            reuse_identical=reuse_identical,
+        )
+        if commit_id is None:
+            assert snapshot.target_head is not None
+            return CommitOutcome(
+                commit_sha=snapshot.target_head,
+                base_commit=snapshot.target_head,
+                created=False,
+                expected_blobs=expected_blobs,
+            )
         return CommitOutcome(
             # dulwich 1.x 的对象 id 是 40 字节 ASCII hex（bytes），decode 为 40 位字符串
             commit_sha=commit_id.decode(),
@@ -431,7 +455,8 @@ class DulwichCommitter:
         ref: str,
         *,
         base_entries: Sequence[RemoteTreeEntry] = (),
-    ) -> tuple[bytes, tuple[tuple[str, str], ...]]:
+        reuse_identical: bool = False,
+    ) -> tuple[bytes | None, tuple[tuple[str, str], ...]]:
         """本地临时仓库构造对象树并推送；返回新提交 SHA 与冻结的 blob 身份。
 
         临时仓库用后即弃（push 只发对象，不留下本地克隆），但对象必须
@@ -449,8 +474,11 @@ class DulwichCommitter:
             repo = Repo.init(tmp)
             try:
                 tree_id = build_tree(repo.object_store, files, base_entries=base_entries)
-                commit_id = build_commit(repo.object_store, tree_id, parents, request.message, author)
                 expected_blobs = collect_blob_identities(repo.object_store, tree_id)
+                if reuse_identical and build_tree(repo.object_store, (), base_entries=base_entries) == tree_id:
+                    # 完整树身份一致：不构造提交对象、不调用推送，返回已有 HEAD 即可。
+                    return None, expected_blobs
+                commit_id = build_commit(repo.object_store, tree_id, parents, request.message, author)
                 objects = collect_local_objects(repo.object_store, commit_id)
                 self._push(
                     request.repo,

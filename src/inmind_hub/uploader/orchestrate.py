@@ -55,6 +55,7 @@ from ..committer.base import (
     GitattributesPolicy,
     TreeFile,
     require_merge_api,
+    require_remote_tree_api,
 )
 from ..config import DEFAULT_LFS_THRESHOLD, DEFAULT_MAX_WORKERS, HubConfig, RemoteVerifyLevel
 from ..errors import (
@@ -87,6 +88,8 @@ class UploadOutcome:
 
     branch_created 经 candidate_commit 核对恢复的路径恒为 False——
     推送前分支是否存在已不可回溯；直接成功返回时该字段准确。
+    开启 reuse_identical_commit 且命中时 commit_sha == base_commit（二者非空），
+    表示复用了已有提交且未执行本次核验。
     """
 
     commit_sha: str
@@ -138,6 +141,10 @@ async def _upload_files_impl(
     active_committer = committer if committer is not None else create_committer(config, backend=backend)
     builtin_committer = is_builtin_committer(active_committer)
     _require_committer_mode(active_committer, mode)
+    if config.reuse_identical_commit:
+        if not builtin_committer:
+            raise ValueError('当前 Committer 不支持 reuse_identical_commit 提交复用')
+        require_remote_tree_api(backend)
     active_probe = probe if probe is not None else backend
     landing = create_landing_resolver(backend=backend, probe=probe)
     verifier: RemoteVerifier = create_remote_verifier(config, backend=backend, probe=probe)
@@ -179,7 +186,12 @@ async def _upload_files_impl(
         mode=mode,
     )
     outcome = await _commit_with_recovery(active_committer, request, active_probe, landing)
-    if level is not RemoteVerifyLevel.OFF:
+    reused_existing = (
+        config.reuse_identical_commit is True
+        and outcome.base_commit is not None
+        and outcome.commit_sha == outcome.base_commit
+    )
+    if level is not RemoteVerifyLevel.OFF and not reused_existing:
         await verifier.verify(_verification_context(repo, branch, outcome, artifacts))
     return UploadOutcome(
         commit_sha=outcome.commit_sha,

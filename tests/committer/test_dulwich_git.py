@@ -107,8 +107,8 @@ def _snapshot_existing() -> RepoSnapshot:
     return RepoSnapshot(default_branch='main', base_commit=MAIN_HEAD, target_exists=True, target_head=OLD_HEAD)
 
 
-def _config(base_url: str = 'http://gitea.local') -> HubConfig:
-    return HubConfig(base_url=base_url, token='tk', connect_timeout=1.0, read_timeout=1.0)
+def _config(base_url: str = 'http://gitea.local', **kwargs) -> HubConfig:
+    return HubConfig(base_url=base_url, token='tk', connect_timeout=1.0, read_timeout=1.0, **kwargs)
 
 
 def _committer(
@@ -764,3 +764,106 @@ def test_result_unknown_carries_frozen_blob_identities(error):
     identities = dict(info.value.expected_blobs)
     assert identities['data/labels.json'] == Blob.from_string(b'{"ok": true}\n').id.decode()
     assert 'expected_blobs' not in info.value.to_dict()
+
+
+# ---------------------------------------------------------------------------
+# 相同最终树复用已有提交（显式 opt-in）
+# ---------------------------------------------------------------------------
+
+
+def _existing_blob_entry(path: str, content: bytes, mode: int = 0o100644) -> RemoteTreeEntry:
+    return RemoteTreeEntry(path, mode, Blob.from_string(content).id.decode())
+
+
+def test_reuse_identical_replace_returns_existing_head_without_creating_or_pushing():
+    content = b'stable tree\n'
+    api = FakeMergeApi(_snapshot_existing(), (_existing_blob_entry('note.txt', content),), None)
+    transport = FakeTransport(result=_ok_result(), advertised={REF: OLD_HEAD.encode()})
+    committer = DulwichCommitter(
+        _config(reuse_identical_commit=True), api=api, transport_factory=lambda repo: (transport, f'/{repo}')
+    )
+    request = _request(
+        files=(TreeFile('note.txt', content),),
+        policy=GitattributesPolicy.NONE,
+    )
+
+    outcome = committer.commit(request)
+
+    assert outcome.commit_sha == outcome.base_commit == OLD_HEAD
+    assert outcome.created is False
+    assert dict(outcome.expected_blobs) == {'note.txt': Blob.from_string(content).id.decode()}
+    assert transport.pack_calls == []
+    assert api.tree_calls == [('fyjuser/fyj-test', OLD_HEAD)]
+
+
+@pytest.mark.parametrize(
+    ('old_content', 'old_mode', 'new_content', 'new_mode'),
+    [
+        (b'same length\n', 0o100644, b'different!\n', 0o100644),
+        (b'mode only\n', 0o100644, b'mode only\n', 0o100755),
+    ],
+)
+def test_reuse_creates_commit_when_content_or_mode_differs(old_content, old_mode, new_content, new_mode):
+    api = FakeMergeApi(_snapshot_existing(), (_existing_blob_entry('note.txt', old_content, old_mode),), None)
+    transport = FakeTransport(result=_ok_result(), advertised={REF: OLD_HEAD.encode()})
+    committer = DulwichCommitter(
+        _config(reuse_identical_commit=True), api=api, transport_factory=lambda repo: (transport, f'/{repo}')
+    )
+    request = _request(
+        files=(TreeFile('note.txt', new_content, mode=new_mode),),
+        policy=GitattributesPolicy.NONE,
+    )
+
+    outcome = committer.commit(request)
+
+    assert outcome.commit_sha != OLD_HEAD
+    assert outcome.base_commit == OLD_HEAD
+    assert len(transport.pack_calls) == 1
+
+
+def test_reuse_identical_merge_also_returns_existing_head():
+    content = b'merged same\n'
+    entries = (_existing_blob_entry('note.txt', content), _existing_blob_entry('keep.txt', b'old'))
+    api = FakeMergeApi(_snapshot_existing(), entries, None)
+    transport = FakeTransport(result=_ok_result(), advertised={REF: OLD_HEAD.encode()})
+    committer = DulwichCommitter(
+        _config(reuse_identical_commit=True), api=api, transport_factory=lambda repo: (transport, f'/{repo}')
+    )
+    request = _request(
+        files=(TreeFile('note.txt', content),),
+        policy=GitattributesPolicy.NONE,
+        mode='merge',
+    )
+
+    outcome = committer.commit(request)
+
+    assert outcome.commit_sha == outcome.base_commit == OLD_HEAD
+    assert transport.pack_calls == []
+
+
+def test_reuse_disabled_by_default_still_creates_new_commit_for_same_tree():
+    content = b'stable tree\n'
+    api = FakeMergeApi(_snapshot_existing(), (_existing_blob_entry('note.txt', content),), None)
+    transport = FakeTransport(result=_ok_result(), advertised={REF: OLD_HEAD.encode()})
+    committer = DulwichCommitter(_config(), api=api, transport_factory=lambda repo: (transport, f'/{repo}'))
+    request = _request(files=(TreeFile('note.txt', content),), policy=GitattributesPolicy.NONE)
+
+    outcome = committer.commit(request)
+
+    assert outcome.commit_sha != OLD_HEAD
+    assert outcome.base_commit == OLD_HEAD
+    assert len(transport.pack_calls) == 1
+    assert api.tree_calls == []  # 默认关闭不为复用额外读取基础树
+
+
+def test_reuse_enabled_new_branch_has_no_existing_commit_to_reuse():
+    transport = FakeTransport(result=_ok_result(), advertised={REF: None})
+    committer = DulwichCommitter(
+        _config(reuse_identical_commit=True),
+        api=FakeApi(_snapshot_new()),
+        transport_factory=lambda repo: (transport, f'/{repo}'),
+    )
+    outcome = committer.commit(_request(policy=GitattributesPolicy.NONE))
+    assert outcome.base_commit is None
+    assert outcome.created is True
+    assert len(transport.pack_calls) == 1

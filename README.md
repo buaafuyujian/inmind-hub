@@ -126,6 +126,9 @@ LFS PUT 会同步统计实际交给 HTTP 传输层的字节数和 SHA-256，并�
 一致；`BLOB_CONTENT` 再读取候选提交的真实 Git blob；`FULL` 再回读本次清单的全部唯一 LFS 实体。
 默认 `OFF`；兼容 `True`（等同 `METADATA`）。后续提交不否定已发布候选提交。
 
+需要幂等发布时可设 `reuse_identical_commit=True`：最终树与已有 HEAD 完全相同时直接返回该 HEAD
+（`commit_sha == base_commit`），不创建提交、不推送、不核验；默认关闭。
+
 ### 更简洁的 Client 与目录上传
 
 ```python
@@ -258,7 +261,8 @@ files = inmind_hub.download(config, repo, 'main', './dataset')
 | `INMIND_HUB_LFS_FOLLOW_REDIRECTS` | lfs_follow_redirects | `true`（仅影响 LFS 实体下载；上传 PUT 禁跳是安全不变量，不可配置） |
 | `INMIND_HUB_MAX_REDIRECT_HOPS` | max_redirect_hops | 5（上限 10） |
 | `INMIND_HUB_HTTP_LOG` | http_log | `false`（开启内建脱敏 HTTP 日志：请求/响应 filter + 传输异常中间件，DEBUG 级） |
-| `INMIND_HUB_VERIFY_REMOTE` | verify_remote | `false`（上传后核对 HEAD 与 candidate 完整远端树） |
+| `INMIND_HUB_VERIFY_REMOTE` | verify_remote | `off`（可选 `metadata/blob_content/full`；旧 `true→metadata`） |
+| `INMIND_HUB_REUSE_IDENTICAL_COMMIT` | reuse_identical_commit | `false`（相同最终树复用已有 HEAD，不建提交/不推送/不核验） |
 | `INMIND_HUB_CACHE_DIR` | cache_dir | 无（可选 LFS 共享缓存目录，None=禁用） |
 | `INMIND_HUB_HOSTS` | hosts | 无（格式：`域名=IP,...`） |
 

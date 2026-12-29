@@ -6,6 +6,7 @@ import pytest
 
 from inmind_hub._composition import create_remote_verifier
 from inmind_hub.committer.base import CommitOutcome
+from inmind_hub.committer.dulwich_git import DulwichCommitter
 from inmind_hub.config import HubConfig, RemoteVerifyLevel
 from inmind_hub.errors import PublishResultUnknown, RemoteVerificationError
 from inmind_hub.uploader import upload_files
@@ -54,11 +55,12 @@ CANDIDATE = 'c' * 40
 EXPECTED = (('note.txt', 'a' * 40),)
 
 
-async def _upload(tmp_path, backend, committer):
+async def _upload(tmp_path, backend, committer, config=None):
     local = tmp_path / 'note.txt'
     local.write_bytes(b'note')
     return await upload_files(
-        HubConfig(base_url='http://unused.invalid', token='tk', connect_timeout=1, read_timeout=1).resolve(env={}),
+        config
+        or HubConfig(base_url='http://unused.invalid', token='tk', connect_timeout=1, read_timeout=1).resolve(env={}),
         'owner/repo',
         'out',
         'publish',
@@ -182,3 +184,85 @@ def test_full_requires_lfs_capability():
 
     with pytest.raises(ValueError, match='LfsObjectProvider'):
         create_remote_verifier(config, backend=GraphAndGit())  # type: ignore[arg-type]
+
+
+class ReuseCommitter(DulwichCommitter):
+    """内置类型替身：直接返回与 HEAD 相同的复用结果，不访问真实后端。"""
+
+    def __init__(self, outcome):
+        self.outcome = outcome
+        self.calls = 0
+
+    def commit(self, request):
+        self.calls += 1
+        return self.outcome
+
+
+class ReuseBackend(CapabilityBackend):
+    def __init__(self):
+        super().__init__()
+        self.calls: list[str] = []
+
+    async def commit_is_reachable(self, repo, branch, candidate):
+        self.calls.append('graph')
+        raise AssertionError('复用命中后不应调用提交图核验')
+
+    async def read_commit_blobs(self, repo, commit, paths):
+        self.calls.append('blobs')
+        raise AssertionError('复用命中后不应读取 blob')
+
+    async def verify_lfs_object(self, repo, oid, size):
+        self.calls.append('lfs')
+        raise AssertionError('复用命中后不应回读 LFS')
+
+
+async def test_reused_existing_commit_skips_all_verification_even_full(tmp_path):
+    config = HubConfig(
+        base_url='http://unused.invalid',
+        token='tk',
+        connect_timeout=1,
+        read_timeout=1,
+        reuse_identical_commit=True,
+        verify_remote=RemoteVerifyLevel.FULL,
+    ).resolve(env={})
+    backend = ReuseBackend()
+    committer = ReuseCommitter(CommitOutcome(CANDIDATE, CANDIDATE, created=False, expected_blobs=EXPECTED))
+
+    outcome = await _upload(tmp_path, backend, committer, config)
+
+    assert outcome.commit_sha == outcome.base_commit == CANDIDATE
+    assert outcome.branch_created is False
+    assert committer.calls == 1
+    assert backend.calls == []
+
+
+async def test_custom_committer_rejected_before_writes_when_reuse_requested(tmp_path):
+    config = HubConfig(
+        base_url='http://unused.invalid',
+        token='tk',
+        connect_timeout=1,
+        read_timeout=1,
+        reuse_identical_commit=True,
+    ).resolve(env={})
+    committer = ScriptedCommitter([CommitOutcome(CANDIDATE, CANDIDATE, created=False, expected_blobs=EXPECTED)])
+    backend = CapabilityBackend()
+
+    with pytest.raises(ValueError, match='reuse_identical_commit'):
+        await _upload(tmp_path, backend, committer, config)
+    assert committer.calls == 0
+
+
+async def test_builtin_reuse_requires_backend_remote_tree_before_writes(tmp_path):
+    config = HubConfig(
+        base_url='http://unused.invalid',
+        token='tk',
+        connect_timeout=1,
+        read_timeout=1,
+        reuse_identical_commit=True,
+    ).resolve(env={})
+    committer = ReuseCommitter(CommitOutcome(CANDIDATE, CANDIDATE, created=False, expected_blobs=EXPECTED))
+    backend = GraphBackend()
+
+    with pytest.raises(ValueError, match='remote_tree'):
+        await _upload(tmp_path, backend, committer, config)  # type: ignore[arg-type]
+    assert committer.calls == 0

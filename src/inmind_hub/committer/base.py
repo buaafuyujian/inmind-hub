@@ -105,7 +105,9 @@ class CommitOutcome:
 
     commit_sha 是新提交 SHA，也是 candidate_commit 契约的同值；
     base_commit 是父提交（推送前一刻的默认分支头）；
-    created 为 True 表示目标分支原本不存在、本次新建。
+    created 为 True 表示目标分支原本不存在、本次新建；
+    开启 reuse_identical_commit 且树相同时 commit_sha == base_commit == 已有 HEAD，
+    created=False，不创建提交也不推送。
     """
 
     commit_sha: str

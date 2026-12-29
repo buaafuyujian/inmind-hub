@@ -9,6 +9,10 @@
 
 ### 新增
 
+- **相同最终树复用提交**：新增 `HubConfig.reuse_identical_commit`（默认 `False`，
+  `INMIND_HUB_REUSE_IDENTICAL_COMMIT`）。内置提交器开启后比较完整树身份，与目标 HEAD 相同则返回
+  `commit_sha == base_commit` 的已有提交，不创建提交、不推送并跳过核验；内容/模式/属性不同或
+  新分支照常提交。仅内置 Dulwich 支持，自定义提交器开启会在写入前被拒绝，返回结构不变。
 - **远端核验分级**：`verify_remote` 新增 `RemoteVerifyLevel` 枚举
   `OFF/METADATA/BLOB_CONTENT/FULL`，兼容旧布尔输入。恢复和最终核验统一按真实提交可达性判断，
   后续提交不再误判已发布候选提交；`BLOB_CONTENT` 实际读取 Git blob，`FULL` 对本次上传清单的

@@ -31,6 +31,20 @@
 按需读取意味着提交及重试时会重新读取普通文件，上传期间应保持本地文件不变。
 自定义 Committer 仍由编排层预读并接收完整 bytes，既有输入契约不变。
 
+## 相同最终树复用已有提交（可选）
+
+- `HubConfig.reuse_identical_commit` 默认关闭，环境变量 `INMIND_HUB_REUSE_IDENTICAL_COMMIT`
+  沿用宽松布尔解析。仅内置 Dulwich 提交器支持；自定义 Committer 开启配置或内置后端缺少
+  `remote_tree` 时，在任何上传写入前明确拒绝。
+- 开启后，对已存在目标分支按 `replace`/`merge` 与属性策略得到完整最终树，再从基础树叶在
+  临时对象库重建基础树身份，仅比较树 ID。内容、模式、子目录、子模块或最终 `.gitattributes`
+  任一不同都会正常创建新提交并推送；新分支/空仓库没有可复用提交。
+- 完全一致时不构造 commit 对象、不调用 Git 推送；`UploadOutcome` 返回
+  `commit_sha == base_commit == 已有 HEAD`、`branch_created=False`。正常新建提交的 SHA
+  不会等于父提交，因此非空且相等即表示复用了已有提交；提交说明、作者不同不影响复用。
+- 命中复用后完全跳过 `verify_remote` 核验；未命中时新提交仍按配置核验。扫描与 LFS
+  上传/服务端去重仍按原顺序发生，本模式只省新提交与 push，不改变 `UploadOutcome` 结构。
+
 ## 扫描并发
 
 - 扫描复用 `max_workers` 上限，单 worker 保留原串行路径；结果按下标保序。
