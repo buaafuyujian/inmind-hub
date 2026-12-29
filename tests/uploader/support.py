@@ -44,8 +44,8 @@ def make_uploader(
     return LfsUploader(cfg, REPO, BRANCH, progress=progress)
 
 
-def upload_row(*, href, headers=None, verify_href=None):
+def upload_row(*, href, headers=None, verify_href=None, verify_headers=None):
     actions = {'upload': {'href': href, 'header': headers or {}}}
     if verify_href is not None:
-        actions['verify'] = {'href': verify_href}
+        actions['verify'] = {'href': verify_href, 'header': verify_headers or {}}
     return {'oid': OID, 'size': SIZE, 'actions': actions}

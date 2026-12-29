@@ -41,6 +41,8 @@
 
 - LFS 扫描阶段记录 size 和 SHA-256；PUT 流式读取时同步统计实际交给 HTTP 传输层的字节数并
   计算 SHA-256，请求结束后与扫描值比较，不在上传后重新读取原路径。
+- LFS action 显式提供的 `Content-Type` 保留原值，以兼容把请求类型纳入签名的对象存储；
+  action 未指定时，PUT 使用 `application/octet-stream`，verify 使用 `application/vnd.git-lfs+json`。
 - 不一致时抛出 `GITEA_LFS_UPLOAD_ERROR` 并标记为不可重试，后续 verify 和 Git 提交不会执行。
 - 该检查证明请求体没有在扫描后被本地改写，不替代服务端的接收确认。对象存储若已接收错误
   内容，可能留下孤立对象，SDK 不回滚这些对象，但会阻止分支引用它们。

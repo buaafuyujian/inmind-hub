@@ -90,7 +90,7 @@ def decide_action(
 ) -> ActionPlan:
     """把服务端给的 action 变成一次可执行请求。
 
-    决策顺序固定：结构 → URL → 请求头 → 凭证 → UA/Content-Type。
+    决策顺序固定：结构 → URL → 请求头 → 凭证 → UA/缺省 Content-Type。
     凭证决策（S2 核心）：action 自带 Authorization 就用它；否则仅当 href
     与 Gitea 同源才回退 token 头；跨源对象存储一律匿名——签名 URL 场景下
     Gitea Token 泄漏给对象存储是越权，绝不允许。
@@ -105,5 +105,6 @@ def decide_action(
         fallback = auth_headers if auth_headers is not None else ({'authorization': f'token {token}'} if token else {})
         for key, value in fallback.items():
             headers.setdefault(key.lower(), value)
-    headers['content-type'] = 'application/vnd.git-lfs+json' if verify else 'application/octet-stream'
+    # 对象存储可能把 Content-Type 纳入签名，显式值不能被默认值覆盖。
+    headers.setdefault('content-type', 'application/vnd.git-lfs+json' if verify else 'application/octet-stream')
     return ActionPlan(url=url, headers=headers)

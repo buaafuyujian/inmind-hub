@@ -131,6 +131,52 @@ async def test_upload_verify_credentials_boundary(httpserver, tmp_path, object_s
     assert seen_verify['body'] == {'oid': OID, 'size': SIZE}
 
 
+async def test_action_content_types_are_preserved(httpserver, tmp_path, object_server):
+    """显式 Content-Type 参与对象存储签名时，PUT 与 verify 都不能被默认值覆盖。"""
+    upload_type = 'image/png'
+    verify_type = 'application/vnd.example.verify+json'
+    seen_put: dict = {}
+    seen_verify: dict = {}
+
+    def batch_handler(request: Request) -> Response:
+        return Response(
+            response=json.dumps(
+                {
+                    'objects': [
+                        upload_row(
+                            href=object_server.url_for('/obj'),
+                            headers={'Content-Type': upload_type},
+                            verify_href=httpserver.url_for(VERIFY_URI),
+                            verify_headers={'content-type': verify_type},
+                        )
+                    ]
+                }
+            ),
+            content_type='application/vnd.git-lfs+json',
+        )
+
+    def put_handler(request: Request) -> Response:
+        seen_put['content_type'] = request.headers.get('Content-Type')
+        seen_put['body'] = request.data
+        return Response(status=200)
+
+    def verify_handler(request: Request) -> Response:
+        seen_verify['content_type'] = request.headers.get('Content-Type')
+        seen_verify['body'] = request.json
+        return Response(status=200)
+
+    httpserver.expect_oneshot_request(re.compile(BATCH_URI)).respond_with_handler(batch_handler)
+    httpserver.expect_oneshot_request(VERIFY_URI).respond_with_handler(verify_handler)
+    object_server.expect_oneshot_request('/obj').respond_with_handler(put_handler)
+
+    async with make_uploader(httpserver) as uploader:
+        result = await uploader.upload([make_artifact(tmp_path)])
+
+    assert result == UploadResult(uploaded=1, skipped=0, bytes_sent=SIZE)
+    assert seen_put == {'content_type': upload_type, 'body': DATA}
+    assert seen_verify == {'content_type': verify_type, 'body': {'oid': OID, 'size': SIZE}}
+
+
 async def test_cross_origin_put_never_carries_token(httpserver, tmp_path, object_server):
     """PUT 到跨源对象存储：action 有签名 Authorization 时用它，且绝不带 Gitea Token。"""
 
