@@ -28,6 +28,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from .cleanup import remove_local_path
+
 EMPTY_PREFIX_SHA256 = hashlib.sha256(b'').hexdigest()
 _SHA256_RE = re.compile(r'[0-9a-f]{64}')
 
@@ -142,5 +144,5 @@ def write_resume_state(partial: Path, state: ResumeState) -> None:
 
 def clear_resume_state(partial: Path) -> None:
     """删除正式及临时 sidecar；成功收尾和损坏清理都不得留下元数据。"""
-    meta_path(partial).unlink(missing_ok=True)
-    _meta_temporary_path(partial).unlink(missing_ok=True)
+    remove_local_path(meta_path(partial))
+    remove_local_path(_meta_temporary_path(partial))

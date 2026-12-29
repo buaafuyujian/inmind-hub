@@ -59,6 +59,7 @@ from ..errors import (
     RepositoryPermissionDenied,
 )
 from ..retry import RetryPolicy, parse_retry_after, with_retry
+from .cleanup import remove_local_path
 from .hashes import new_git_blob_digest
 from .resume import (
     EMPTY_PREFIX_SHA256,
@@ -227,7 +228,7 @@ async def _stream_once(
             )
         except ValueError:
             # 前缀与检查点不符时不得续传；清理后按全量响应重建现场。
-            partial.unlink(missing_ok=True)
+            remove_local_path(partial)
             clear_resume_state(partial)
             state = None
             downloaded = 0
@@ -377,7 +378,7 @@ async def _stream_once(
                     }
                     break
                 # 内容损坏（大小/哈希/续传范围不符）：碎片不可信，删除后下次全量重下
-                partial.unlink(missing_ok=True)
+                remove_local_path(partial)
                 clear_resume_state(partial)
                 raise
             except httpx.HTTPError:
@@ -415,7 +416,7 @@ def _prepare_resume(
         or actual_size < downloaded
     )
     if garbage:
-        partial.unlink(missing_ok=True)
+        remove_local_path(partial)
         clear_resume_state(partial)
         return None, 0
     # 实际文件可能包含上次崩溃后多写的尾部，调用方校验前缀后再截断。

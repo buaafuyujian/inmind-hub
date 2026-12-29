@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -257,3 +258,43 @@ def test_journal_never_contains_credentials_or_absolute_paths(tmp_path):
     transaction._complete = real_complete  # type: ignore[method-assign]
     PublicationTransaction.recover(root)
     assert load_manifest(root, COMMIT) == {'a.txt': record_value}
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows 只读属性实机测试')
+def test_windows_full_publication_replaces_and_prunes_readonly_entries(tmp_path):
+    root = tmp_path / 'target'
+    nested = root / 'obsolete'
+    nested.mkdir(parents=True)
+    old_file = root / 'replace.txt'
+    old_file.write_bytes(b'old')
+    conflict_file = root / 'file-to-dir'
+    conflict_file.write_bytes(b'old file')
+    conflict_dir = root / 'dir-to-file'
+    conflict_dir.mkdir()
+    nested_child = conflict_dir / 'child.bin'
+    nested_child.write_bytes(b'old directory')
+    stale = nested / 'stale.bin'
+    stale.write_bytes(b'stale')
+    for path in (old_file, conflict_file, nested_child, stale):
+        os.chmod(path, stat.S_IREAD)
+
+    transaction = PublicationTransaction(root)
+    staging = transaction.prepare()
+    records = {
+        'replace.txt': write_staged(staging, 'replace.txt', b'new'),
+        'file-to-dir/new.txt': write_staged(staging, 'file-to-dir/new.txt', b'nested'),
+        'dir-to-file': write_staged(staging, 'dir-to-file', b'now file'),
+    }
+    try:
+        transaction.commit(COMMIT, records)
+
+        assert (root / 'replace.txt').read_bytes() == b'new'
+        assert (root / 'file-to-dir' / 'new.txt').read_bytes() == b'nested'
+        assert (root / 'dir-to-file').read_bytes() == b'now file'
+        assert not (root / 'obsolete').exists()
+        assert load_manifest(root, COMMIT) == records
+        assert not (root / '.inmind_hub' / 'sync').exists()
+    finally:
+        if os.path.lexists(root):
+            for entry in [root, *root.rglob('*')]:
+                os.chmod(entry, stat.S_IWRITE)

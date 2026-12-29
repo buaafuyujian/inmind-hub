@@ -11,11 +11,10 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
-import stat
 from pathlib import Path
 
 from ..paths import valid_commit
+from .cleanup import is_link_entry, remove_local_path
 from .local_paths import plan_relative_paths, relative_destination
 from .manifest import (
     METADATA_DIRECTORY,
@@ -34,31 +33,6 @@ _JOURNAL_VERSION = 1
 _JOURNAL_KIND = 'exact-full'
 
 
-def _is_link(path: Path) -> bool:
-    is_junction = getattr(path, 'is_junction', None)
-    if path.is_symlink() or (callable(is_junction) and is_junction()):
-        return True
-    if os.name == 'nt':
-        try:
-            attributes = getattr(os.lstat(path), 'st_file_attributes', 0)
-        except OSError:
-            return False
-        return bool(attributes & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400))
-    return False
-
-
-def _remove_entry(path: Path) -> None:
-    if _is_link(path):
-        try:
-            path.unlink()
-        except OSError:
-            path.rmdir()
-    elif path.is_dir():
-        shutil.rmtree(path)
-    elif path.exists():
-        path.unlink()
-
-
 def _write_json(path: Path, payload: dict[str, object]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + '.tmp')
@@ -71,7 +45,7 @@ def regular_file(root: Path, relative: str) -> Path | None:
     current = root.resolve()
     for part in relative.split('/'):
         current = current / part
-        if _is_link(current):
+        if is_link_entry(current):
             return None
     return current if current.is_file() else None
 
@@ -102,10 +76,10 @@ class PublicationTransaction:
     @property
     def _sync_root(self) -> Path:
         metadata = self._metadata
-        if _is_link(metadata) or (metadata.exists() and not metadata.is_dir()):
+        if is_link_entry(metadata) or (metadata.exists() and not metadata.is_dir()):
             raise ValueError('下载元数据路径不是普通目录')
         sync_root = metadata / _SYNC_DIRECTORY
-        if _is_link(sync_root) or (sync_root.exists() and not sync_root.is_dir()):
+        if is_link_entry(sync_root) or (sync_root.exists() and not sync_root.is_dir()):
             raise ValueError('下载同步状态路径不是普通目录')
         return sync_root
 
@@ -116,8 +90,8 @@ class PublicationTransaction:
     def prepare(self) -> Path:
         """创建本次调用的空暂存区；调用前已由 ``recover`` 处理旧事务。"""
         staging = self._sync_root / _STAGING_NAME
-        if staging.exists() or _is_link(staging):
-            _remove_entry(staging)
+        if staging.exists() or is_link_entry(staging):
+            remove_local_path(staging, recursive=True)
         staging.mkdir(parents=True, exist_ok=True)
         return staging
 
@@ -125,10 +99,10 @@ class PublicationTransaction:
         """放弃尚未进入提交阶段的本次暂存；不得删除待恢复的发布日志。"""
         sync_root = self._sync_root
         journal = sync_root / _JOURNAL_NAME
-        if journal.exists() or _is_link(journal):
+        if journal.exists() or is_link_entry(journal):
             raise RuntimeError('发布日志已存在，不能放弃待恢复的同步事务')
         if sync_root.exists():
-            shutil.rmtree(sync_root)
+            remove_local_path(sync_root, recursive=True)
 
     def commit(self, commit: str, records: dict[str, ManifestEntry]) -> None:
         """持久化期望状态并向前完成发布；本方法同步、幂等且可重入恢复。"""
@@ -152,9 +126,9 @@ class PublicationTransaction:
             return
         journal = sync_root / _JOURNAL_NAME
         if not journal.exists():
-            shutil.rmtree(sync_root)
+            remove_local_path(sync_root, recursive=True)
             return
-        if _is_link(journal) or not journal.is_file():
+        if is_link_entry(journal) or not journal.is_file():
             raise RuntimeError('下载同步恢复日志无效')
         commit, records = transaction._read_journal()
         transaction._complete(commit, records)
@@ -197,7 +171,7 @@ class PublicationTransaction:
         write_manifest(self.root, commit, records)
         sync_root = self._sync_root
         if sync_root.exists():
-            shutil.rmtree(sync_root)
+            remove_local_path(sync_root, recursive=True)
 
     def _publish(self, staging: Path, records: dict[str, ManifestEntry]) -> None:
         """先验证所有待发布文件，再放置它们并清理非期望内容；可重复执行。"""
@@ -211,8 +185,8 @@ class PublicationTransaction:
             staged_files.append((staged, relative))
         for staged, relative in staged_files:
             final = self._ensure_parents(relative)
-            if _is_link(final) or final.exists():
-                _remove_entry(final)
+            if is_link_entry(final) or final.exists():
+                remove_local_path(final, recursive=True)
             staged.replace(final)
         self._prune(records)
 
@@ -220,8 +194,8 @@ class PublicationTransaction:
         current = self.root
         for part in relative.split('/')[:-1]:
             current = current / part
-            if _is_link(current) or (current.exists() and not current.is_dir()):
-                _remove_entry(current)
+            if is_link_entry(current) or (current.exists() and not current.is_dir()):
+                remove_local_path(current, recursive=True)
             if not current.exists():
                 current.mkdir()
         return current / relative.rsplit('/', 1)[-1]
@@ -236,12 +210,12 @@ class PublicationTransaction:
                 if not prefix and os.path.normcase(entry.name) == os.path.normcase(METADATA_DIRECTORY):
                     continue
                 if relative in desired_files:
-                    if _is_link(entry) or not entry.is_file():
+                    if is_link_entry(entry) or not entry.is_file():
                         raise RuntimeError(f'期望的普通文件缺失，拒绝完成同步: {relative}')
                     continue
-                if relative in desired_directories and entry.is_dir() and not _is_link(entry):
+                if relative in desired_directories and entry.is_dir() and not is_link_entry(entry):
                     visit(entry, relative)
                 else:
-                    _remove_entry(entry)
+                    remove_local_path(entry, recursive=True)
 
         visit(self.root, '')

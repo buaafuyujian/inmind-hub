@@ -10,6 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from ..errors import LfsHashMismatch
+from .cleanup import remove_local_path
 from .directory_lock import async_file_lock
 from .manifest import file_sha256
 
@@ -48,7 +49,7 @@ class LfsCache:
         if not path.is_file():
             return None
         if path.stat().st_size != size or file_sha256(path) != oid:
-            path.unlink(missing_ok=True)
+            remove_local_path(path)
             return None
         return path
 
@@ -62,4 +63,4 @@ class LfsCache:
                 raise LfsHashMismatch('缓存复制后的文件校验失败', path=path)
             temporary.replace(destination)
         finally:
-            temporary.unlink(missing_ok=True)
+            remove_local_path(temporary)

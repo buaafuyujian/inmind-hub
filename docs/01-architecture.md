@@ -82,6 +82,7 @@ inmind_hub/
 │   │   ├── core.py             # Downloader：只负责下载、核验、并发与 LFS 去重
 │   │   ├── policy.py           # DownloadSyncPolicy 接口、共享缺失文件流水线与增量/强制全量实现
 │   │   ├── publication.py      # 全量暂存目录事务、幂等发布与恢复，不接触网络
+│   │   ├── cleanup.py          # 本地路径统一删除：Windows 只读/短暂占用恢复，POSIX 保持权限语义
 │   │   ├── manifest.py         # 版本 3 清单与元数据目录名/保留路径谓词
 │   │   ├── transfer.py         # raw/LFS 单文件传输、重定向与原子落盘
 │   │   ├── batch.py            # 下载方向 LFS Batch 协议
