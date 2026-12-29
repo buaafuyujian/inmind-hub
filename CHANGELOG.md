@@ -9,6 +9,11 @@
 
 ### 新增
 
+- **普通文件共享缓存**：新增 `cache_lfs_dir`（`INMIND_HUB_CACHE_LFS_DIR`）与
+  `cache_size_threshold`（`INMIND_HUB_CACHE_SIZE_THRESHOLD`，默认 1 MiB）。`cache_lfs_dir`
+  可单独开启 LFS 缓存；`cache_dir` 是普通大文件缓存目录并保留 LFS 旧回退。仅严格大于阈值的
+  非 LFS 普通文件按 Git blob 身份逐文件缓存，跨任务/提交复用，命中及复制后复核；缓存布局为
+  原 `objects/`、`locks/` 继续专供 LFS，普通缓存隔离在 `regular/` 下。
 - **相同最终树复用提交**：新增 `HubConfig.reuse_identical_commit`（默认 `False`，
   `INMIND_HUB_REUSE_IDENTICAL_COMMIT`）。内置提交器开启后比较完整树身份，与目标 HEAD 相同则返回
   `commit_sha == base_commit` 的已有提交，不创建提交、不推送并跳过核验；内容/模式/属性不同或

@@ -125,15 +125,23 @@ file_download_url (Provider)
   不能证明物化实体与仓库树项对应，因此两种旧清单均不会继续复用。升级后首次运行会重新
   校验或下载一次，再写出当前版本。
 
-## 可选 LFS 共享缓存
+## 可选共享缓存
 
-- `cache_dir` 默认 None；配置后按 `objects/<OID 前两位>/<OID>` 复用已经校验的实体，锁文件单独放在
-  `locks/` 下。缓存键不含仓库、URL 或凭证，预签名 URL 轮换不影响命中。
+- `cache_dir` 是共享缓存根，也是普通大文件缓存目录；未显式指定 `cache_lfs_dir` 时继续作为
+  LFS 缓存的兼容回退。只填写 `cache_lfs_dir` 时仅开启 LFS 缓存，不启用普通文件缓存。
+- LFS 按 `objects/<OID 前两位>/<OID>` 复用已经校验的实体，锁文件单独放在根 `locks/` 下；
+  这两个既有位置保留为 LFS 专用命名空间。缓存键不含仓库、URL 或凭证，预签名 URL 轮换不影响命中。
 - 同一 OID 的缓存读取和填充由跨进程锁互斥，获得锁后再次检查；目录锁先于 OID 锁，等待复用
   `download_lock_timeout`。
 - 命中时复核大小和 SHA-256，损坏对象删除重下；未命中复用现有流式下载、Range、检查点和最终 OID 校验。
 - 目标文件使用唯一临时文件复制、复核后原子替换，不使用硬链接。manifest 命中优先于共享缓存，
   缓存命中按零实体流量上报进度。缓存不会自动收缩，容量由调用方管理。
+- 普通文件使用 `cache_size_threshold`（默认 1 MiB，严格 `size > threshold`，`0` 缓存所有非空
+  普通文件）。仅最终确认非 LFS 的普通 blob 才按不可变 Git blob 身份逐文件缓存，放在
+  `regular/files/<sha1|sha256>/<SHA前两位>/<Git blob SHA>`，锁放 `regular/locks/` 对应层级。
+  下载前可凭树元数据中的 Git blob SHA/大小命中；命中仍核对大小与真实 Git blob 哈希，复制到
+  目标临时文件后再复核并原子替换。完整下载且确认不是 pointer 后才在锁内填充缓存，失败/取消/
+  校验不符不发布正式条目。LFS pointer 与实体都不进普通命名空间，损坏只清理对应 `regular/` 项。
 
 ## M1 新增：重试
 

@@ -88,7 +88,9 @@ resolved = config.resolve()
 | `http_log` | `bool \| None` | `False` | `INMIND_HUB_HTTP_LOG` | 是否启用 DEBUG 级脱敏 HTTP 日志；不会记录 token 或敏感请求头 |
 | `verify_remote` | `bool \| RemoteVerifyLevel \| None` | `OFF` | `INMIND_HUB_VERIFY_REMOTE` | 上传后核验深度；`resolve()` 后为枚举，旧 `True→METADATA`、`False→OFF` |
 | `reuse_identical_commit` | `bool \| None` | `False` | `INMIND_HUB_REUSE_IDENTICAL_COMMIT` | 开启后，内置提交器发现最终完整树与目标 HEAD 相同则复用已有提交，不建提交/不推送/不核验 |
-| `cache_dir` | `str \| Path \| None` | `None` | `INMIND_HUB_CACHE_DIR` | 可选 LFS 内容寻址共享缓存目录；None=禁用，不自动清理 |
+| `cache_dir` | `str \| Path \| None` | `None` | `INMIND_HUB_CACHE_DIR` | 共享缓存根：普通大文件目录；也是 `cache_lfs_dir` 未设置时的 LFS 兼容回退目录。None=两类共享缓存均不启用（仅设 `cache_lfs_dir` 时只开 LFS） |
+| `cache_lfs_dir` | `str \| Path \| None` | `None` | `INMIND_HUB_CACHE_LFS_DIR` | 显式 LFS 对象缓存目录；只填写它不启用普通文件缓存 |
+| `cache_size_threshold` | `int \| None` | `1048576` | `INMIND_HUB_CACHE_SIZE_THRESHOLD` | 普通非 LFS 文件的缓存阈值（字节），严格 `size > threshold`；`0` 缓存所有非空普通文件。显式设置非默认值但无 `cache_dir` 报错 |
 | `lfs_patterns` | `tuple[str, ...] \| None` | `None` | 无 | 追加的 Git LFS 路径模式；`None` 只用内置模板，提供元组时追加在内置模板之后 |
 
 布尔环境变量接受 `1/true/yes/on` 和 `0/false/no/off`，不区分大小写。`INMIND_HUB_VERIFY_REMOTE`

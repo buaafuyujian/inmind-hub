@@ -9,9 +9,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
 
-from ..errors import LfsHashMismatch
+from ..errors import DownloadHashMismatch, LfsHashMismatch
 from .cleanup import remove_local_path
 from .directory_lock import async_file_lock
+from .hashes import file_git_blob_sha
 from .manifest import file_sha256
 
 _OID_RE = re.compile(r'[0-9a-f]{64}')
@@ -61,6 +62,61 @@ class LfsCache:
             shutil.copyfile(source, temporary)
             if temporary.stat().st_size != size or file_sha256(temporary) != oid:
                 raise LfsHashMismatch('缓存复制后的文件校验失败', path=path)
+            temporary.replace(destination)
+        finally:
+            remove_local_path(temporary)
+
+
+_GIT_BLOB_SHA_RE = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})')
+
+
+class RegularFileCache:
+    """普通 Git blob 的逐文件共享缓存；只使用 cache_dir/regular，不接触 LFS 命名空间。"""
+
+    def __init__(self, root: Path, threshold: int, lock_timeout: float) -> None:
+        self.root = root.expanduser().resolve() / 'regular'
+        self.threshold = threshold
+        self.lock_timeout = lock_timeout
+
+    @staticmethod
+    def _algorithm(git_sha: str) -> str:
+        if not _GIT_BLOB_SHA_RE.fullmatch(git_sha):
+            raise ValueError('普通文件缓存身份必须是 40 位或 64 位小写十六进制 Git blob SHA')
+        return 'sha1' if len(git_sha) == 40 else 'sha256'
+
+    def cacheable(self, size: int, git_sha: str | None) -> bool:
+        return isinstance(git_sha, str) and bool(_GIT_BLOB_SHA_RE.fullmatch(git_sha)) and size > self.threshold
+
+    def object_path(self, git_sha: str) -> Path:
+        algorithm = self._algorithm(git_sha)
+        return self.root / 'files' / algorithm / git_sha[:2] / git_sha
+
+    def lock_path(self, git_sha: str) -> Path:
+        algorithm = self._algorithm(git_sha)
+        return self.root / 'locks' / algorithm / git_sha[:2] / f'{git_sha}.lock'
+
+    @asynccontextmanager
+    async def lock(self, git_sha: str) -> AsyncIterator[None]:
+        async with async_file_lock(self.lock_path(git_sha), self.lock_timeout):
+            yield
+
+    def valid_object(self, git_sha: str, size: int) -> Path | None:
+        path = self.object_path(git_sha)
+        if not path.is_file():
+            return None
+        if path.stat().st_size != size or file_git_blob_sha(path, git_sha) != git_sha:
+            remove_local_path(path)
+            return None
+        return path
+
+    def copy_verified(self, source: Path, destination: Path, *, size: int, git_sha: str, path: str) -> None:
+        """复制到目标同目录临时文件，复核大小和真实 Git blob 身份后原子替换。"""
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temporary = destination.with_name(f'.{destination.name}.{uuid4().hex}.tmp')
+        try:
+            shutil.copyfile(source, temporary)
+            if temporary.stat().st_size != size or file_git_blob_sha(temporary, git_sha) != git_sha:
+                raise DownloadHashMismatch(path=path)
             temporary.replace(destination)
         finally:
             remove_local_path(temporary)

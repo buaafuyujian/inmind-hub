@@ -263,7 +263,9 @@ files = inmind_hub.download(config, repo, 'main', './dataset')
 | `INMIND_HUB_HTTP_LOG` | http_log | `false`（开启内建脱敏 HTTP 日志：请求/响应 filter + 传输异常中间件，DEBUG 级） |
 | `INMIND_HUB_VERIFY_REMOTE` | verify_remote | `off`（可选 `metadata/blob_content/full`；旧 `true→metadata`） |
 | `INMIND_HUB_REUSE_IDENTICAL_COMMIT` | reuse_identical_commit | `false`（相同最终树复用已有 HEAD，不建提交/不推送/不核验） |
-| `INMIND_HUB_CACHE_DIR` | cache_dir | 无（可选 LFS 共享缓存目录，None=禁用） |
+| `INMIND_HUB_CACHE_DIR` | cache_dir | 无（共享缓存根：普通大文件目录，也是未指定 LFS 目录时的兼容回退） |
+| `INMIND_HUB_CACHE_LFS_DIR` | cache_lfs_dir | 无（显式 LFS 对象缓存目录；只填写它时仅开启 LFS 缓存） |
+| `INMIND_HUB_CACHE_SIZE_THRESHOLD` | cache_size_threshold | 1048576（1 MiB；只缓存严格大于该值的普通非 LFS 文件，须有 cache_dir） |
 | `INMIND_HUB_HOSTS` | hosts | 无（格式：`域名=IP,...`） |
 
 布尔环境变量接受 `1/true/yes/on` 与 `0/false/no/off`（大小写不敏感），其余取值报错；空白值视为未设置。

@@ -86,6 +86,7 @@ DEFAULT_CHUNK_SIZE = 262144  # 流式读写块大小（256 KiB）
 DEFAULT_MAX_WORKERS = 4  # 文件级并发度
 DEFAULT_LFS_BATCH_SIZE = 50  # LFS Batch 协议单批对象数
 DEFAULT_DOWNLOAD_LOCK_TIMEOUT = 60.0  # 等待同目录下载锁的默认秒数
+DEFAULT_CACHE_SIZE_THRESHOLD = 1024 * 1024  # 普通文件缓存默认阈值 1 MiB
 # 重试默认值的单一来源；retry.RetryPolicy 复用这组私有常量。
 _DEFAULT_MAX_RETRIES = 5
 _DEFAULT_BACKOFF_BASE = 0.5
@@ -125,10 +126,20 @@ _DEFAULTS: dict[str, object] = {
     'verify_remote': RemoteVerifyLevel.OFF,
     'reuse_identical_commit': False,
     'cache_dir': None,
+    'cache_lfs_dir': None,
+    'cache_size_threshold': DEFAULT_CACHE_SIZE_THRESHOLD,
     'hosts': {},
 }
 
-_INT_FIELDS = {'max_workers', 'max_retries', 'chunk_size', 'lfs_batch_size', 'lfs_threshold', 'max_redirect_hops'}
+_INT_FIELDS = {
+    'max_workers',
+    'max_retries',
+    'chunk_size',
+    'lfs_batch_size',
+    'lfs_threshold',
+    'max_redirect_hops',
+    'cache_size_threshold',
+}
 _FLOAT_FIELDS = {'connect_timeout', 'read_timeout', 'download_lock_timeout', 'backoff_base', 'backoff_cap'}
 _BOOL_FIELDS = {'lfs_follow_redirects', 'http_log', 'reuse_identical_commit'}
 
@@ -154,6 +165,8 @@ _ENV_VARS: dict[str, str] = {
     'verify_remote': 'INMIND_HUB_VERIFY_REMOTE',
     'reuse_identical_commit': 'INMIND_HUB_REUSE_IDENTICAL_COMMIT',
     'cache_dir': 'INMIND_HUB_CACHE_DIR',
+    'cache_lfs_dir': 'INMIND_HUB_CACHE_LFS_DIR',
+    'cache_size_threshold': 'INMIND_HUB_CACHE_SIZE_THRESHOLD',
     'hosts': 'INMIND_HUB_HOSTS',
 }
 
@@ -169,6 +182,7 @@ _MIN_VALUES = {
     'lfs_batch_size': 1,
     'lfs_threshold': 0,
     'max_redirect_hops': 1,
+    'cache_size_threshold': 0,
 }
 # 上界校验（C18）：重定向跳数防配置笔误造成无限跟随
 _MAX_VALUES = {
@@ -207,7 +221,9 @@ class HubConfig:
     http_log: bool | None = None  # 内建脱敏 HTTP 日志 filter，None=默认关闭
     verify_remote: bool | RemoteVerifyLevel | None = None  # None=默认 OFF；True 兼容映射 METADATA
     reuse_identical_commit: bool | None = None  # 最终树与目标 HEAD 相同时复用已有提交，None=默认关闭
-    cache_dir: str | Path | None = None  # 可选 LFS 共享缓存目录，None=禁用
+    cache_dir: str | Path | None = None  # 共享缓存根：普通大文件目录；也是 LFS 目录兼容回退
+    cache_lfs_dir: str | Path | None = None  # 可选显式 LFS 缓存目录；None 时回退 cache_dir
+    cache_size_threshold: int | None = None  # 普通文件缓存阈值（严格大于），None 解析为默认 1 MiB
     hosts: Mapping[str, str] | None = None  # 域名 -> 内网 IP；命中后不查询、不回退系统 DNS
 
     lfs_patterns: tuple[str, ...] | None = None
@@ -225,6 +241,7 @@ class HubConfig:
         """
         env = os.environ if env is None else env
         updates: dict[str, object] = {}
+        cache_threshold_explicit = False
         for f in fields(self):
             name = f.name
             if name == 'lfs_patterns':
@@ -234,6 +251,8 @@ class HubConfig:
                 raw = env.get(_ENV_VARS[name])
                 if raw is not None and raw.strip():
                     value = _parse_env(_ENV_VARS[name], raw, name)
+            if name == 'cache_size_threshold' and value is not None and value != DEFAULT_CACHE_SIZE_THRESHOLD:
+                cache_threshold_explicit = True
             if value is None:
                 value = _DEFAULTS.get(name)
             if name == 'verify_remote':
@@ -243,6 +262,8 @@ class HubConfig:
             if name == 'hosts':
                 value = parse_hosts(value)
             updates[name] = value
+        if cache_threshold_explicit and not updates.get('cache_dir'):
+            raise ValueError('显式设置 cache_size_threshold 时必须同时配置 cache_dir')
         # updates 的键取自 dataclass fields、值经 _parse_env/_DEFAULTS 按字段类型产出，
         # mypy 无法对 **kwargs 做逐字段类型校验，此处以 ignore 声明该不变量。
         return replace(self, **updates)  # type: ignore[arg-type]

@@ -32,6 +32,7 @@ from urllib.parse import quote
 import httpx
 
 from ..config import (
+    DEFAULT_CACHE_SIZE_THRESHOLD,
     DEFAULT_CHUNK_SIZE,
     DEFAULT_DOWNLOAD_LOCK_TIMEOUT,
     DEFAULT_LFS_USER_AGENT,
@@ -48,7 +49,7 @@ from ..providers.base import FileEntry, RepoBackend, TransportProvider
 from ..retry import RetryPolicy
 from .artifacts import DownloadedFile, FetchRequest, VerifiedArtifact
 from .batch import LfsBatchRequester
-from .cache import LfsCache
+from .cache import LfsCache, RegularFileCache
 from .manifest import ManifestEntry, file_sha256
 from .registry import OidRegistry
 from .rules import MAX_REDIRECT_HOPS
@@ -109,7 +110,14 @@ class Downloader:
         )
         # 重试策略快照（None 字段回落 retry 模块默认）；上传器 C15 复用同一策略
         self._retry = RetryPolicy.from_config(config)
-        self._cache = LfsCache(Path(config.cache_dir), self._download_lock_timeout) if config.cache_dir else None
+        lfs_cache_dir = config.cache_lfs_dir or config.cache_dir
+        self._cache = LfsCache(Path(lfs_cache_dir), self._download_lock_timeout) if lfs_cache_dir else None
+        self._regular_cache: RegularFileCache | None = None
+        if config.cache_dir:
+            threshold = (
+                config.cache_size_threshold if config.cache_size_threshold is not None else DEFAULT_CACHE_SIZE_THRESHOLD
+            )
+            self._regular_cache = RegularFileCache(Path(config.cache_dir), threshold, self._download_lock_timeout)
         # progress=None 时创建私有句柄（默认隔离，多下载器并发互不干扰）；
         # 显式传入同一句柄则是调用方主动要求的聚合视图。
         self.progress = progress if progress is not None else TransferHandle()
@@ -303,23 +311,58 @@ class Downloader:
         destination = request.destination
         self.progress.file_start(self._repo, path, size)
         try:
-            url, headers = self._provider.file_download_url(self._repo, self._commit, path)
-            await self._stream(
-                url,
-                destination,
-                path,
-                size,
-                headers={**headers, 'Accept-Encoding': 'identity'},
-                git_sha=entry.git_sha,
-                on_bytes=lambda count: self.progress.file_bytes(self._repo, path, count),
-                client=client,
-            )
+            regular_cache = self._regular_cache
+            git_sha = entry.git_sha
+            cacheable = regular_cache is not None and regular_cache.cacheable(size, git_sha)
+            cache_hit = False
+            if cacheable:
+                assert regular_cache is not None and isinstance(git_sha, str)
+                async with regular_cache.lock(git_sha):
+                    cached = await asyncio.to_thread(regular_cache.valid_object, git_sha, size)
+                    if cached is not None:
+                        await asyncio.to_thread(
+                            regular_cache.copy_verified,
+                            cached,
+                            destination,
+                            size=size,
+                            git_sha=git_sha,
+                            path=path,
+                        )
+                        cache_hit = True
+                if cache_hit:
+                    self.progress.file_skip(self._repo, path)
+            if not cache_hit:
+                url, headers = self._provider.file_download_url(self._repo, self._commit, path)
+                await self._stream(
+                    url,
+                    destination,
+                    path,
+                    size,
+                    headers={**headers, 'Accept-Encoding': 'identity'},
+                    git_sha=git_sha,
+                    on_bytes=lambda count: self.progress.file_bytes(self._repo, path, count),
+                    client=client,
+                )
             pointer, pointer_document = await read_pointer_document(destination, path=path)
             pointer_text: str | None = None
             if pointer:
                 assert pointer_document is not None
                 pointer_text = pointer_document.decode('ascii')
                 destination = await self._materialize_lfs(pointer, destination, registry, path, client)
+            elif cacheable and not cache_hit:
+                assert regular_cache is not None and isinstance(git_sha, str)
+                async with regular_cache.lock(git_sha):
+                    cached = await asyncio.to_thread(regular_cache.valid_object, git_sha, size)
+                    if cached is None:
+                        target = regular_cache.object_path(git_sha)
+                        await asyncio.to_thread(
+                            regular_cache.copy_verified,
+                            destination,
+                            target,
+                            size=size,
+                            git_sha=git_sha,
+                            path=path,
+                        )
             local_size = destination.stat().st_size
             digest = await asyncio.to_thread(file_sha256, destination)
             record: ManifestEntry = {

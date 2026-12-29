@@ -226,9 +226,15 @@ class TestFieldRegistrationInvariant:
         assert config_mod._INT_FIELDS.isdisjoint(config_mod._BOOL_FIELDS)
         assert config_mod._FLOAT_FIELDS.isdisjoint(config_mod._BOOL_FIELDS)
         strings = set(config_mod._ENV_VARS) - typed
-        assert strings == {'base_url', 'token', 'lfs_user_agent', 'raw_user_agent', 'hosts', 'cache_dir'}, (
-            '新增 string 字段请显式加入本断言集合（静默走 string 分支的护栏）'
-        )
+        assert strings == {
+            'base_url',
+            'token',
+            'lfs_user_agent',
+            'raw_user_agent',
+            'hosts',
+            'cache_dir',
+            'cache_lfs_dir',
+        }, '新增 string 字段请显式加入本断言集合（静默走 string 分支的护栏）'
 
 
 def test_verify_remote_config_precedence_and_validation():
@@ -289,3 +295,52 @@ def test_cache_dir_defaults_and_environment(tmp_path):
     assert HubConfig().resolve(env={}).cache_dir is None
     assert HubConfig().resolve(env={'INMIND_HUB_CACHE_DIR': 'cache/objects'}).cache_dir == 'cache/objects'
     assert HubConfig(cache_dir=tmp_path).resolve(env={'INMIND_HUB_CACHE_DIR': 'other'}).cache_dir == tmp_path
+
+
+def test_cache_lfs_dir_and_size_threshold_defaults_and_precedence(tmp_path):
+    from inmind_hub.config import DEFAULT_CACHE_SIZE_THRESHOLD
+
+    cfg = HubConfig().resolve(env={})
+    assert cfg.cache_dir is None and cfg.cache_lfs_dir is None
+    assert cfg.cache_size_threshold == DEFAULT_CACHE_SIZE_THRESHOLD == 1024 * 1024
+
+    # 只填新 LFS 目录：路径解析成功，默认阈值 1 MiB 不算显式设置，不要求 cache_dir。
+    lfs_only = HubConfig(cache_lfs_dir=tmp_path / 'lfs').resolve(env={})
+    assert lfs_only.cache_lfs_dir == tmp_path / 'lfs'
+    assert lfs_only.cache_dir is None
+    assert lfs_only.cache_size_threshold == DEFAULT_CACHE_SIZE_THRESHOLD
+
+    cfg = HubConfig(cache_dir=tmp_path / 'general').resolve(
+        env={
+            'INMIND_HUB_CACHE_LFS_DIR': str(tmp_path / 'lfs-env'),
+            'INMIND_HUB_CACHE_SIZE_THRESHOLD': '4096',
+        }
+    )
+    assert cfg.cache_dir == tmp_path / 'general'
+    assert cfg.cache_lfs_dir == str(tmp_path / 'lfs-env')
+    assert cfg.cache_size_threshold == 4096
+
+    cfg = HubConfig(
+        cache_dir=tmp_path / 'general',
+        cache_lfs_dir=tmp_path / 'explicit-lfs',
+        cache_size_threshold=0,
+    ).resolve(
+        env={
+            'INMIND_HUB_CACHE_LFS_DIR': str(tmp_path / 'ignored'),
+            'INMIND_HUB_CACHE_SIZE_THRESHOLD': '9999',
+        }
+    )
+    assert cfg.cache_lfs_dir == tmp_path / 'explicit-lfs'
+    assert cfg.cache_size_threshold == 0
+
+
+def test_explicit_nondefault_cache_threshold_requires_cache_dir_and_validation(tmp_path):
+    with pytest.raises(ValueError, match='cache_size_threshold.*cache_dir'):
+        HubConfig(cache_size_threshold=4096).resolve(env={})
+    with pytest.raises(ValueError, match='cache_size_threshold.*cache_dir'):
+        HubConfig(cache_lfs_dir=tmp_path / 'lfs').resolve(env={'INMIND_HUB_CACHE_SIZE_THRESHOLD': '4096'})
+    for invalid in ('-1', 'abc'):
+        with pytest.raises(ValueError, match=r'INMIND_HUB_CACHE_SIZE_THRESHOLD|cache_size_threshold'):
+            HubConfig(cache_dir=tmp_path / 'cache').resolve(env={'INMIND_HUB_CACHE_SIZE_THRESHOLD': invalid})
+    with pytest.raises(ValueError, match='cache_size_threshold'):
+        HubConfig(cache_dir=tmp_path / 'cache', cache_size_threshold=True).resolve(env={})  # type: ignore[arg-type]

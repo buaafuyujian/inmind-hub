@@ -81,6 +81,7 @@ inmind_hub/
 │   │   ├── __init__.py         # 下载器公开导出
 │   │   ├── artifacts.py        # 不可变传输请求、核验产物与下载结果模型
 │   │   ├── core.py             # Downloader：只负责下载、核验、并发与 LFS 去重
+│   │   ├── cache.py            # LFS OID 共享缓存 + regular/ 普通 Git blob 逐文件缓存
 │   │   ├── policy.py           # DownloadSyncPolicy 接口、共享缺失文件流水线与增量/强制全量实现
 │   │   ├── publication.py      # 全量暂存目录事务、幂等发布与恢复，不接触网络
 │   │   ├── cleanup.py          # 本地路径统一删除：Windows 只读/短暂占用恢复，POSIX 保持权限语义
