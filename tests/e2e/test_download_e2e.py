@@ -37,6 +37,7 @@ from inmind_hub.committer import (
     TreeFile,
 )
 from inmind_hub.config import HubConfig
+from inmind_hub.downloader.tree_cache import read_tree_cache, tree_cache_path
 from tests.e2e.support import delete_branch
 
 pytestmark = pytest.mark.e2e
@@ -321,3 +322,60 @@ def test_full_download_empty_remote_tree_clears_existing_payload(
     assert manifest['commit'] == empty.commit_sha
     assert manifest['files'] == {}
     assert not (target / '.inmind_hub' / 'sync').exists()
+
+
+def test_real_tree_cache_reused_for_immutable_commit_and_branch_move_uses_new_key(
+    config, repo, temp_branch, tmp_path, recorded_requests
+):
+    first_file = tmp_path / 'one.txt'
+    first_file.write_text('tree cache one\n', encoding='utf-8')
+    first = inmind_hub.upload(
+        config,
+        repo,
+        temp_branch,
+        {'data/one.txt': first_file},
+        message='tree cache e2e: first',
+        author_name=AUTHOR[0],
+        author_email=AUTHOR[1],
+    )
+    cached = HubConfig(base_url=config.base_url, token=config.token, cache_dir=tmp_path / 'cache').resolve(env={})
+    recorded_requests.clear()
+    inmind_hub.download(cached, repo, temp_branch, tmp_path / 'target-one')
+    first_tree_calls = [path for method, path in recorded_requests if method == 'GET' and '/git/trees/' in path]
+    assert len(first_tree_calls) == 1
+    cache_file = tree_cache_path(cached.cache_dir, base_url=cached.base_url, repo=repo, commit=first.commit_sha)
+    assert read_tree_cache(cache_file) is not None
+
+    recorded_requests.clear()
+    inmind_hub.download(cached, repo, directory=tmp_path / 'target-two', commit=first.commit_sha)
+    assert not [path for method, path in recorded_requests if '/git/trees/' in path or '/contents' in path]
+    assert set(_raw_paths(recorded_requests)) == {
+        f'/api/v1/repos/{repo}/raw/.gitattributes',
+        f'/api/v1/repos/{repo}/raw/data/one.txt',
+    }
+    assert (tmp_path / 'target-two' / 'data' / 'one.txt').read_text(encoding='utf-8') == 'tree cache one\n'
+
+    recorded_requests.clear()
+    inmind_hub.download(
+        cached, repo, directory=tmp_path / 'target-selected', commit=first.commit_sha, paths=['data/one.txt']
+    )
+    assert not [path for method, path in recorded_requests if '/git/trees/' in path or '/contents' in path]
+
+    second_file = tmp_path / 'two.txt'
+    second_file.write_text('tree cache two\n', encoding='utf-8')
+    second = inmind_hub.upload(
+        config,
+        repo,
+        temp_branch,
+        {'data/two.txt': second_file},
+        message='tree cache e2e: second',
+        author_name=AUTHOR[0],
+        author_email=AUTHOR[1],
+    )
+    recorded_requests.clear()
+    inmind_hub.download(cached, repo, temp_branch, tmp_path / 'target-three')
+    assert len([path for method, path in recorded_requests if '/git/trees/' in path]) == 1
+    second_cache = tree_cache_path(cached.cache_dir, base_url=cached.base_url, repo=repo, commit=second.commit_sha)
+    assert first.commit_sha != second.commit_sha
+    assert read_tree_cache(cache_file) is not None and read_tree_cache(second_cache) is not None
+    assert (tmp_path / 'target-three' / 'data' / 'two.txt').read_text(encoding='utf-8') == 'tree cache two\n'

@@ -184,4 +184,7 @@ def test_real_lfs_cache_dir_isolated_and_lfs_entity_hits_second_target(
     # 每个新目标仍需解析元数据/Batch 并取小 pointer，但不再 GET LFS 实体，直接命中独立 LFS 目录。
     assert any(method == 'GET' and path == raw_path for method, path in recorded)
     assert [path for method, path in recorded if method == 'GET' and not path.startswith('/api/v1/')] == []
-    assert not general_dir.exists()
+    # 树元数据缓存允许落在显式配置的 cache_dir；LFS 实体和普通对象缓存仍不得混入该目录。
+    assert not (general_dir / 'objects').exists()
+    assert not (general_dir / 'regular').exists()
+    assert (general_dir / 'trees').is_dir()

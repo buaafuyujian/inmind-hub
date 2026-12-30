@@ -9,6 +9,11 @@
 
 ### 新增
 
+- **不可变提交树元数据缓存**：显式配置 `cache_dir` 时自动启用，无新增公开配置或函数签名。
+  完整列树后按服务地址、仓库与 commit 隔离，将文件路径、大小、Git blob 身份原子写入
+  `trees/<隔离摘要>/<commit>.json`；同一 commit 的后续完整下载及已缓存时的显式 `paths` 下载复用元数据，
+  跳过远端列树／逐目录枚举，内容仍正常下载并校验。损坏、旧格式、越界条目或写入失败安全降级，不保存
+  内容、URL 或凭证；分支移动使用新键，未配置 `cache_dir` 行为不变。
 - **HF 风格分批检查点上传优化（可选，默认关闭）**：新增 `HubConfig.hf_checkpointed_upload_optimization`／
   `INMIND_HUB_HF_CHECKPOINTED_UPLOAD_OPTIMIZATION`，沿用宽松布尔解析。开启后所有上传入口经
   私有 `UploadWorkflow` 策略选择 `BatchedUpload`：有界批次依次扫描、上传 LFS 实体并直接提交到目标分支，

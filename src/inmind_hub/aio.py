@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -12,6 +13,7 @@ from .config import HubConfig
 from .directory import collect_directory_files
 from .downloader import DownloadedFile, Downloader
 from .downloader.policy import ExactSyncPolicy, IncrementalSyncPolicy
+from .downloader.tree_cache import read_tree_cache, tree_cache_path, write_tree_cache
 from .errors import BranchNotFound, CommitNotFound, InvalidProviderResponse, RepositoryFileNotFound
 from .paths import valid_commit, valid_relative_path
 from .progress import TransferHandle
@@ -116,6 +118,24 @@ async def _entries_for_paths(provider: RepoProvider, repo: str, commit: str, pat
     return selected
 
 
+def _entries_from_tree(tree: Iterable[FileEntry], paths: Iterable[str]) -> list[FileEntry]:
+    """从已缓存的完整文件树按请求顺序选路径；校验口径与远端逐目录查询一致。"""
+    by_path = {entry.path: entry for entry in tree}
+    selected: list[FileEntry] = []
+    seen: set[str] = set()
+    for path in paths:
+        if not isinstance(path, str) or not valid_relative_path(path):
+            raise ValueError(f'无效的仓库相对路径: {path!r}')
+        if path in seen:
+            continue
+        seen.add(path)
+        entry = by_path.get(path)
+        if entry is None or entry.is_directory:
+            raise RepositoryFileNotFound(path=path)
+        selected.append(entry)
+    return selected
+
+
 async def download_async(
     config: HubConfig | DownloadRequest,
     repo: str | None = None,
@@ -144,10 +164,24 @@ async def download_async(
             resolved_commit = await _resolve_branch(provider, request.repo, request.branch)
         else:
             resolved_commit = await _resolve_default_branch(provider, request.repo)
+        cache_file = (
+            tree_cache_path(cfg.cache_dir, base_url=cfg.base_url or '', repo=request.repo, commit=resolved_commit)
+            if cfg.cache_dir is not None
+            else None
+        )
+        cached_tree = await asyncio.to_thread(read_tree_cache, cache_file) if cache_file is not None else None
         if request.paths is None:
-            entries = await _walk_files(provider, request.repo, resolved_commit)
+            if cached_tree is not None:
+                entries = list(cached_tree)
+            else:
+                entries = await _walk_files(provider, request.repo, resolved_commit)
+                if cache_file is not None:
+                    await asyncio.to_thread(write_tree_cache, cache_file, tuple(entries))
         else:
-            entries = await _entries_for_paths(provider, request.repo, resolved_commit, request.paths)
+            if cached_tree is not None:
+                entries = _entries_from_tree(cached_tree, request.paths)
+            else:
+                entries = await _entries_for_paths(provider, request.repo, resolved_commit, request.paths)
         policy = ExactSyncPolicy() if request.paths is None else IncrementalSyncPolicy()
         async with Downloader(
             cfg,
