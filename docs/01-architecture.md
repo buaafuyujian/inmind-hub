@@ -82,6 +82,7 @@ inmind_hub/
 │   │   ├── artifacts.py        # 不可变传输请求、核验产物与下载结果模型
 │   │   ├── core.py             # Downloader：只负责下载、核验、并发与 LFS 去重
 │   │   ├── cache.py            # LFS OID 共享缓存 + regular/ 普通 Git blob 逐文件缓存
+│   │   ├── tree_cache.py       # 可选按不可变提交缓存完整文件树元数据（显式 cache_dir）
 │   │   ├── policy.py           # DownloadSyncPolicy 接口、共享缺失文件流水线与增量/强制全量实现
 │   │   ├── publication.py      # 全量暂存目录事务、幂等发布与恢复，不接触网络
 │   │   ├── cleanup.py          # 本地路径统一删除：Windows 只读/短暂占用恢复，POSIX 保持权限语义
@@ -94,6 +95,8 @@ inmind_hub/
 │   │   └── pool.py             # 包级 ClientPool 的兼容 re-export
 │   ├── uploader/
 │   │   ├── __init__.py         # 上传器公开导出
+│   │   ├── workflows.py        # 上传策略接口 UploadWorkflow、调用上下文与默认单提交实现
+│   │   ├── batched.py          # 可选 HF 风格分批检查点上传（内置提交器逐批直提交）
 │   │   ├── orchestrate.py      # 发布级编排（LFS、建树、提交、恢复与远端核验），扫描委托 scanning
 │   │   ├── scanning.py         # 包内私有本地扫描：清单规整、LFS 判定/哈希、有界并发与阈值字面模式
 │   │   ├── core.py             # LFS 实体去重、分批与并发上传，装配传输与进度回调
@@ -144,6 +147,7 @@ inmind_hub/
     ├── test_retry.py           # 重试策略
     ├── test_smoke.py           # 公开面冒烟测试
     ├── test_sync_api.py        # 同步 API
+    ├── test_tree_cache.py      # 不可变提交树缓存的原子读写、损坏回退与下载复用
     ├── committer/
     │   ├── test_gitattributes_overrides.py  # 上传属性校正、规则整理与保守边界
     │   └── test_dulwich_git.py # git 提交与推送契约
@@ -159,6 +163,7 @@ inmind_hub/
     │   ├── test_core.py        # LFS 上传核心与规则
     │   ├── test_orchestrate.py # 上传完整编排
     │   ├── test_concurrent.py  # 并发上传
+    │   ├── test_batched.py     # HF 风格分批上传的策略、预算、续传与失败恢复
     │   └── test_retry.py       # 上传重试
     ├── providers/
     │   ├── test_gitea.py       # Gitea 下载 Provider 契约
@@ -168,6 +173,8 @@ inmind_hub/
         ├── support.py            # 真实环境 e2e REST/清理辅助
         ├── test_committer_e2e.py # 真实 Gitea 提交联调
         ├── test_download_e2e.py  # 真实 Gitea 强制全量/增量/LFS 下载联调
+        ├── test_checkpointed_upload_e2e.py # 真实分批检查点上传、默认阈值与 LFS 验收
+        ├── test_progress_retry_e2e.py # 真实下载中断续期验收
         └── test_upload_e2e.py    # 真实 Gitea 上传联调
 ```
 
