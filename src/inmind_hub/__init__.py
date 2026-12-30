@@ -10,7 +10,7 @@ from .async_client import AsyncClient
 from .builders import DownloadBuilder, UploadBuilder
 from .client import Client
 from .committer import GitattributesPolicy
-from .config import HubConfig, RemoteVerifyLevel
+from .config import HubConfig, RemoteVerifyLevel, SingleFileDownloadMode
 from .downloader import DownloadedFile
 from .errors import (
     BranchNotFound,
@@ -61,6 +61,7 @@ __all__ = [
     'RepositoryFileNotFound',
     'RepositoryNotFound',
     'RepositoryPermissionDenied',
+    'SingleFileDownloadMode',
     'TransferHandle',
     'UploadBuilder',
     'UploadMode',

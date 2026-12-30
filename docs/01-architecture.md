@@ -87,7 +87,8 @@ inmind_hub/
 │   │   ├── publication.py      # 全量暂存目录事务、幂等发布与恢复，不接触网络
 │   │   ├── cleanup.py          # 本地路径统一删除：Windows 只读/短暂占用恢复，POSIX 保持权限语义
 │   │   ├── manifest.py         # 版本 3 清单与元数据目录名/保留路径谓词
-│   │   ├── transfer.py         # raw/LFS 单文件传输、重定向与原子落盘
+│   │   ├── transfer.py         # raw/LFS 单文件传输、重定向、固定/独享碎片选择与可靠落盘接入
+│   │   ├── replacement.py      # 单文件最终替换：直接原子替换失败时备份旧文件、切换与恢复
 │   │   ├── batch.py            # 下载方向 LFS Batch 协议
 │   │   ├── registry.py         # LFS oid 并发去重
 │   │   ├── resume.py           # .part 续传元数据
@@ -153,6 +154,8 @@ inmind_hub/
     │   └── test_dulwich_git.py # git 提交与推送契约
     ├── downloader/
     │   ├── support.py          # 下载测试辅助
+    │   ├── test_isolated.py    # 独享碎片并发、同调用续写、失败/取消清理与回退接线
+    │   ├── test_replacement.py # 单文件替换、备份恢复与清理告警
     │   ├── test_core.py        # 下载核心与安全规则
     │   ├── test_serial.py      # 串行下载
     │   ├── test_concurrent.py  # 并发下载

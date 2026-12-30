@@ -87,6 +87,7 @@ resolved = config.resolve()
 | `max_redirect_hops` | `int \| None` | `5` | `INMIND_HUB_MAX_REDIRECT_HOPS` | LFS 下载最多跟随的重定向跳数，范围 `1` 到 `10` |
 | `http_log` | `bool \| None` | `False` | `INMIND_HUB_HTTP_LOG` | 是否启用 DEBUG 级脱敏 HTTP 日志；不会记录 token 或敏感请求头 |
 | `verify_remote` | `bool \| RemoteVerifyLevel \| None` | `OFF` | `INMIND_HUB_VERIFY_REMOTE` | 上传后核验深度；`resolve()` 后为枚举，旧 `True→METADATA`、`False→OFF` |
+| `single_file_download_mode` | `SingleFileDownloadMode \| None` | `RESUMABLE` | `INMIND_HUB_SINGLE_FILE_DOWNLOAD_MODE` | 单个未完成文件的落盘模式：`RESUMABLE` 保留固定碎片以支持跨调用续传；`ISOLATED` 每次下载调用使用独享临时文件，同调用重试仍续写，最终失败或取消清理，不再跨调用续传。两种模式校验通过后的最终替换都在直接覆盖失败时尝试备份恢复 |
 | `reuse_identical_commit` | `bool \| None` | `False` | `INMIND_HUB_REUSE_IDENTICAL_COMMIT` | 开启后，内置提交器发现最终完整树与目标 HEAD 相同则复用已有提交，不建提交/不推送/不核验 |
 | `hf_checkpointed_upload_optimization` | `bool \| None` | `False` | `INMIND_HUB_HF_CHECKPOINTED_UPLOAD_OPTIMIZATION` | 借鉴 Hugging Face 的可选分批检查点上传优化。开启后所有上传入口在内置 Gitea/Dulwich 提交器下逐批扫描、上传并直接提交到目标分支；支持 `replace`/`merge`。失败保留已成功批次，重跑按远端内容跳过已完成文件。自定义提交器自动回退单提交。无临时引用或任务标识 |
 | `cache_dir` | `str \| Path \| None` | `None` | `INMIND_HUB_CACHE_DIR` | 共享缓存根：普通大文件目录，同时保存按仓库／提交隔离的完整文件树元数据（完整列树后原子写入；损坏视为未命中，不保存 URL/凭证，不替代内容哈希校验）；也是 `cache_lfs_dir` 未设置时的 LFS 兼容回退目录。None=不启用磁盘列树缓存与普通缓存（仅设 `cache_lfs_dir` 时只开 LFS） |
@@ -96,6 +97,9 @@ resolved = config.resolve()
 
 布尔环境变量接受 `1/true/yes/on` 和 `0/false/no/off`，不区分大小写。`INMIND_HUB_VERIFY_REMOTE`
 另接受 `metadata/blob_content/full`，旧 `true` 映射 `METADATA`、`false` 映射 `OFF`；空白视为未设置。
+`INMIND_HUB_SINGLE_FILE_DOWNLOAD_MODE` 接受 `resumable`／`isolated`，忽略大小写和首尾空白；
+代码中传 `inmind_hub.SingleFileDownloadMode.RESUMABLE` 或 `.ISOLATED`，不把原始字符串作为正式 Python 用法。
+显式参数优先于环境变量，具体行为见[单文件落盘模式与可靠替换](02-download.md#单文件落盘模式与可靠替换)。
 
 ### 2.3 配置相关属性
 

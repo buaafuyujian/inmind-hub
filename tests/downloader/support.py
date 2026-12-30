@@ -87,6 +87,7 @@ def make_downloader(
     cache_dir=None,
     cache_lfs_dir=None,
     cache_size_threshold=None,
+    single_file_download_mode=None,
 ):
     cfg = HubConfig(
         base_url=httpserver.url_for('/'),
@@ -102,6 +103,7 @@ def make_downloader(
         cache_dir=cache_dir,
         cache_lfs_dir=cache_lfs_dir,
         cache_size_threshold=cache_size_threshold,
+        single_file_download_mode=single_file_download_mode,
     ).resolve(env={})
     provider = GiteaProvider(cfg)
     return Downloader(cfg, provider, 'owner/repo', COMMIT, tmp_path, progress=progress)

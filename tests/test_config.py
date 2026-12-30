@@ -238,7 +238,12 @@ class TestFieldRegistrationInvariant:
     def test_type_buckets_disjoint_and_complete(self):
         from inmind_hub import config as config_mod
 
-        typed = config_mod._INT_FIELDS | config_mod._FLOAT_FIELDS | config_mod._BOOL_FIELDS | {'verify_remote'}
+        typed = (
+            config_mod._INT_FIELDS
+            | config_mod._FLOAT_FIELDS
+            | config_mod._BOOL_FIELDS
+            | {'verify_remote', 'single_file_download_mode'}
+        )
         assert config_mod._INT_FIELDS.isdisjoint(config_mod._FLOAT_FIELDS)
         assert config_mod._INT_FIELDS.isdisjoint(config_mod._BOOL_FIELDS)
         assert config_mod._FLOAT_FIELDS.isdisjoint(config_mod._BOOL_FIELDS)
@@ -306,6 +311,37 @@ def test_reuse_identical_commit_default_false_env_and_explicit_precedence():
     )
     with pytest.raises(ValueError, match='INMIND_HUB_REUSE_IDENTICAL_COMMIT'):
         HubConfig().resolve(env={'INMIND_HUB_REUSE_IDENTICAL_COMMIT': 'invalid'})
+
+
+def test_single_file_download_mode_default_enum_env_and_explicit_precedence():
+    from inmind_hub import SingleFileDownloadMode
+    from inmind_hub.config import SingleFileDownloadMode as ConfigMode
+
+    assert SingleFileDownloadMode is ConfigMode
+    assert HubConfig().resolve(env={}).single_file_download_mode is SingleFileDownloadMode.RESUMABLE
+    for raw, expected in (
+        ('resumable', SingleFileDownloadMode.RESUMABLE),
+        ('  ISOLATED  ', SingleFileDownloadMode.ISOLATED),
+        ('Isolated', SingleFileDownloadMode.ISOLATED),
+    ):
+        resolved = HubConfig().resolve(env={'INMIND_HUB_SINGLE_FILE_DOWNLOAD_MODE': raw})
+        assert resolved.single_file_download_mode is expected
+    assert (
+        HubConfig(single_file_download_mode=SingleFileDownloadMode.RESUMABLE)
+        .resolve(env={'INMIND_HUB_SINGLE_FILE_DOWNLOAD_MODE': 'isolated'})
+        .single_file_download_mode
+        is SingleFileDownloadMode.RESUMABLE
+    )
+    assert (
+        HubConfig(single_file_download_mode=SingleFileDownloadMode.ISOLATED)
+        .resolve(env={'INMIND_HUB_SINGLE_FILE_DOWNLOAD_MODE': 'resumable'})
+        .single_file_download_mode
+        is SingleFileDownloadMode.ISOLATED
+    )
+    with pytest.raises(ValueError, match='single_file_download_mode'):
+        HubConfig(single_file_download_mode='isolated').resolve(env={})  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match='INMIND_HUB_SINGLE_FILE_DOWNLOAD_MODE'):
+        HubConfig().resolve(env={'INMIND_HUB_SINGLE_FILE_DOWNLOAD_MODE': 'unique'})
 
 
 def test_cache_dir_defaults_and_environment(tmp_path):

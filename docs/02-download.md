@@ -18,7 +18,7 @@ file_download_url (Provider)
   → 读前 1KB 判断是否 LFS pointer
   → 是：LFS Batch 换 download action → 下载实体到 <dest>.lfs.part
   → 校验实体字节数与 SHA-256 == oid
-  → 各阶段校验通过后原子 replace 为正式文件
+  → 各阶段校验通过后经可靠替换发布为正式文件（正常为原子 replace）
 ```
 
 沿用现有不变的安全约束：
@@ -115,6 +115,24 @@ file_download_url (Provider)
 - LFS 续传若收到存储网关的 HTML 错误页、不可信 206 或不完整碎片的 416，可在当前尝试内去掉
   Range/If-Range 并全量回退一次；任何正式下载路径都拒绝写入 HTML，后续响应仍异常则清理失败。
 
+## 单文件落盘模式与可靠替换
+
+- `HubConfig.single_file_download_mode` 接受包根导出的 `SingleFileDownloadMode`
+  枚举，默认 `RESUMABLE`；`INMIND_HUB_SINGLE_FILE_DOWNLOAD_MODE` 只接受文本
+  `resumable`／`isolated`，忽略大小写和首尾空白，显式参数优先于环境变量。
+- `RESUMABLE`（默认）：raw、LFS pointer、LFS 实体及经网络写入的缓存对象继续使用固定
+  `<目标> + part_suffix` 和 `.part.meta`，保留调用内重试、进程重启后的跨调用续传与既有清理语义。
+- `ISOLATED`：每次 `stream_file_to_disk` 调用只选一次同目录独享随机碎片，调用内可重试续写
+  自己的碎片，整次调用最终失败或取消时清理自己的碎片及 sidecar。它不读取、不删除固定的
+  `.part`，也不续传上次调用留下的半个文件；被强杀时可能残留随机碎片，不自动扫描回收。
+  仓库中已完整完成并记录在 manifest 或缓存中的其他文件仍按原规则复用。
+- 两种模式校验通过后共用单文件可靠替换：先直接 `os.replace`；只有目标已存在且直接替换报
+  `OSError` 时，才把旧目标改名为备份、把新文件移入正式位置，放入失败则恢复旧目标。
+  目标不存在或是普通目录时仍直接报告原失败。备份清理失败只记录 warning，不把已发布的新文件
+  改报失败；连旧文件也无法恢复时保留备份并抛 `OSError`，不新增公开异常类型或固定错误文案。
+- 该备份切换不是多文件发布事务：旧文件已移为备份、新文件尚未放好时硬退出，正式位置可能暂时
+  缺失而备份仍在。全量下载仍由既有暂存、日志和可恢复发布事务处理；本模式不改变其语义。
+
 ## 完成文件 manifest
 
 - `.inmind_hub/manifest.json` 当前版本为 3，记录固定 commit、本地产物大小和内容 SHA-256。
@@ -141,7 +159,8 @@ file_download_url (Provider)
 - 同一 OID 的缓存读取和填充由跨进程锁互斥，获得锁后再次检查；目录锁先于 OID 锁，等待复用
   `download_lock_timeout`。
 - 命中时复核大小和 SHA-256，损坏对象删除重下；未命中复用现有流式下载、Range、检查点和最终 OID 校验。
-- 目标文件使用唯一临时文件复制、复核后原子替换，不使用硬链接。manifest 命中优先于共享缓存，
+  缓存对象经网络写入时同样受单文件下载模式控制，隔离模式的随机碎片只属于本次调用。
+- 目标文件使用唯一临时文件复制、复核后经可靠替换发布，不使用硬链接。manifest 命中优先于共享缓存，
   缓存命中按零实体流量上报进度。缓存不会自动收缩，容量由调用方管理。
 - 普通文件使用 `cache_size_threshold`（默认 1 MiB，严格 `size > threshold`，`0` 缓存所有非空
   普通文件）。仅最终确认非 LFS 的普通 blob 才按不可变 Git blob 身份逐文件缓存，放在

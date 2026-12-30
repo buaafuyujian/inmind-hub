@@ -105,6 +105,17 @@ class RemoteVerifyLevel(Enum):
         return self is not RemoteVerifyLevel.OFF
 
 
+class SingleFileDownloadMode(Enum):
+    """单个文件尚未下完时，如何处理它的未完成碎片。
+
+    RESUMABLE 保留可核验进度，供同一次或之后的下载调用继续；ISOLATED 每次调用使用
+    独享临时文件，同一次调用内的重试仍继续写它，最终失败或取消后清理，不再跨调用续传。
+    """
+
+    RESUMABLE = 'resumable'
+    ISOLATED = 'isolated'
+
+
 _DEFAULTS: dict[str, object] = {
     'max_workers': DEFAULT_MAX_WORKERS,
     'connect_timeout': 10.0,
@@ -130,6 +141,7 @@ _DEFAULTS: dict[str, object] = {
     'cache_lfs_dir': None,
     'cache_size_threshold': DEFAULT_CACHE_SIZE_THRESHOLD,
     'hosts': {},
+    'single_file_download_mode': SingleFileDownloadMode.RESUMABLE,
 }
 
 _INT_FIELDS = {
@@ -170,6 +182,7 @@ _ENV_VARS: dict[str, str] = {
     'cache_lfs_dir': 'INMIND_HUB_CACHE_LFS_DIR',
     'cache_size_threshold': 'INMIND_HUB_CACHE_SIZE_THRESHOLD',
     'hosts': 'INMIND_HUB_HOSTS',
+    'single_file_download_mode': 'INMIND_HUB_SINGLE_FILE_DOWNLOAD_MODE',
 }
 
 _MIN_VALUES = {
@@ -231,6 +244,7 @@ class HubConfig:
     hosts: Mapping[str, str] | None = None  # 域名 -> 内网 IP；命中后不查询、不回退系统 DNS
 
     lfs_patterns: tuple[str, ...] | None = None
+    single_file_download_mode: SingleFileDownloadMode | None = None  # None=默认 RESUMABLE
 
     @property
     def effective_lfs_patterns(self) -> tuple[str, ...]:
@@ -261,6 +275,8 @@ class HubConfig:
                 value = _DEFAULTS.get(name)
             if name == 'verify_remote':
                 value = _normalize_remote_verify(value)
+            elif name == 'single_file_download_mode':
+                value = _normalize_single_file_download_mode(value)
             if value is not None and (name in _MIN_VALUES or name in _NONEMPTY_FIELDS):
                 _validate(name, value)
             if name == 'hosts':
@@ -286,6 +302,11 @@ def _parse_env(var: str, raw: str, name: str) -> object:
                 return RemoteVerifyLevel(lowered)
             except ValueError:
                 raise ValueError(f'{var} 的值无效: {raw!r}') from None
+        if name == 'single_file_download_mode':
+            try:
+                return SingleFileDownloadMode(text.lower())
+            except ValueError:
+                raise ValueError(f'{var} 的值无效: {raw!r}') from None
         if name in _INT_FIELDS:
             return int(text)
         if name in _FLOAT_FIELDS:
@@ -309,6 +330,12 @@ def _normalize_remote_verify(value: object) -> RemoteVerifyLevel:
     if type(value) is bool:
         return RemoteVerifyLevel.METADATA if value else RemoteVerifyLevel.OFF
     raise ValueError('verify_remote 必须是布尔值或 RemoteVerifyLevel')
+
+
+def _normalize_single_file_download_mode(value: object) -> SingleFileDownloadMode:
+    if isinstance(value, SingleFileDownloadMode):
+        return value
+    raise ValueError('single_file_download_mode 必须是 SingleFileDownloadMode')
 
 
 def _validate(name: str, value: object) -> None:

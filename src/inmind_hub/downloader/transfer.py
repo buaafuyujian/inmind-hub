@@ -2,10 +2,10 @@
 
 路径即目录树中的最终落盘位置；交接对象：
 
-- 先写 ``<目标><part_suffix>``（默认 ``.part``），全部校验通过后才原子替换
-  为正式文件；
-  普通失败（断网/取消/超时）保留 .part + sidecar 供断点续传（C11），
-  只有 size/hash 校验失败（真损坏）才删除碎片全量重下；
+- 默认 RESUMABLE 先写 ``<目标><part_suffix>``（默认 ``.part``），普通失败保留
+  .part + sidecar 供跨调用续传（C11）；隔离模式按逻辑调用选独享随机碎片，同调用重试
+  复用，最终失败或取消只清自己的碎片，不跨调用续传；两种模式都在全部校验通过后经
+  可靠替换发布（正常直接原子替换，覆盖失败才备份切换）；真损坏仍删除碎片全量重下；
 - REST raw 禁止重定向（Gitea raw 端点不发跳转，跳转变为异常）；
   LFS 实体允许跳转，重定向时校验目标 URL（跳数上限由 max_redirect_hops 控制，
   默认 MAX_REDIRECT_HOPS，C18 起可由配置覆盖；lfs_follow_redirects=False 时
@@ -40,8 +40,10 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import os
 import re
+import uuid
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -51,6 +53,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from .._http_rules import is_html_media_type
+from ..config import SingleFileDownloadMode
 from ..errors import (
     DownloadError,
     DownloadHashMismatch,
@@ -63,6 +66,7 @@ from ..errors import (
 from ..retry import RetryPolicy, _with_progress_retry, parse_retry_after
 from .cleanup import remove_local_path
 from .hashes import new_git_blob_digest
+from .replacement import replace_downloaded
 from .resume import (
     EMPTY_PREFIX_SHA256,
     ResumeState,
@@ -77,6 +81,26 @@ from .rules import MAX_REDIRECT_HOPS, REDIRECT_STATUSES, http_url, origin
 # 三个数字都捕获下来逐项检查；fullmatch 负责拒绝尾随文本等非法格式。
 _CONTENT_RANGE_RE = re.compile(r'bytes (\d+)-(\d+)/(\d+)')
 _CHECKPOINT_BYTES = 8 * 1024 * 1024
+logger = logging.getLogger(__name__)
+
+
+def _download_partial_path(destination: Path, part_suffix: str, mode: SingleFileDownloadMode) -> Path:
+    """为一次逻辑下载选择碎片路径；随机名只用于隔离模式，调用重试复用同一路径。"""
+    if mode is SingleFileDownloadMode.ISOLATED:
+        return destination.with_name(f'.{destination.name}.{uuid.uuid4().hex[:12]}{part_suffix}')
+    return destination.with_name(destination.name + part_suffix)
+
+
+def _discard_isolated_partial(partial: Path) -> None:
+    """整次隔离下载失败或取消后，只清理本次调用自己的随机碎片和 sidecar。"""
+    try:
+        remove_local_path(partial)
+    except OSError:
+        logger.warning('隔离下载碎片清理失败')
+    try:
+        clear_resume_state(partial)
+    except OSError:
+        logger.warning('隔离下载续传元数据清理失败')
 
 
 class _WrittenProgress:
@@ -156,15 +180,16 @@ async def stream_file_to_disk(
     retry: RetryPolicy | None = None,
     follow_lfs_redirects: bool = True,
     max_redirect_hops: int = MAX_REDIRECT_HOPS,
+    mode: SingleFileDownloadMode = SingleFileDownloadMode.RESUMABLE,
 ) -> None:
-    """从 ``url`` 流式写盘到 ``destination``，全部校验通过后才原子替换。
+    """从 ``url`` 流式写盘到 ``destination``，全部校验通过后才可靠替换发布。
 
     参数
     ----
     client:
         复用的 httpx 异步客户端；cookie jar 会被每次请求清空，防传播
     destination:
-        正式文件路径；写入期间使用同目录 ``.part`` 后缀临时文件
+        正式文件路径；写入期间在同目录使用固定 ``.part`` 碎片或隔离模式的独享随机碎片
     path:
         仓库内路径；仅用于错误消息，不做任何 URL/文件拼接
     size:
@@ -197,33 +222,44 @@ async def stream_file_to_disk(
         ``LfsDownloadError(retryable=False)``，供网关存储不跳转/安全审计场景
     max_redirect_hops:
         C18：重定向链最多允许的总跳数（默认 ``rules.MAX_REDIRECT_HOPS``=5）
+    mode:
+        单文件下载模式。默认 RESUMABLE 保留固定碎片和跨调用续传；ISOLATED 仅在本次
+        调用内复用独享随机碎片，最终失败或取消时清理，不跨调用续传。
     """
     policy = retry if retry is not None else RetryPolicy()
     written = _WrittenProgress()
-    await _with_progress_retry(
-        lambda: _stream_once(
-            client,
-            url,
-            destination,
-            path=path,
-            size=size,
-            headers=headers,
-            oid=oid,
-            git_sha=git_sha,
-            lfs=lfs,
-            lfs_user_agent=lfs_user_agent,
-            chunk_size=chunk_size,
-            on_bytes=on_bytes,
-            part_suffix=part_suffix,
-            follow_lfs_redirects=follow_lfs_redirects,
-            max_redirect_hops=max_redirect_hops,
-            written=written,
-        ),
-        max_retries=policy.max_retries,
-        base=policy.base,
-        cap=policy.cap,
-        claim_progress=lambda: written.claim(chunk_size),
-    )
+    partial = _download_partial_path(destination, part_suffix, mode)
+    succeeded = False
+    try:
+        await _with_progress_retry(
+            lambda: _stream_once(
+                client,
+                url,
+                destination,
+                path=path,
+                size=size,
+                headers=headers,
+                oid=oid,
+                git_sha=git_sha,
+                lfs=lfs,
+                lfs_user_agent=lfs_user_agent,
+                chunk_size=chunk_size,
+                on_bytes=on_bytes,
+                part_suffix=part_suffix,
+                follow_lfs_redirects=follow_lfs_redirects,
+                max_redirect_hops=max_redirect_hops,
+                written=written,
+                partial=partial,
+            ),
+            max_retries=policy.max_retries,
+            base=policy.base,
+            cap=policy.cap,
+            claim_progress=lambda: written.claim(chunk_size),
+        )
+        succeeded = True
+    finally:
+        if mode is SingleFileDownloadMode.ISOLATED and not succeeded:
+            _discard_isolated_partial(partial)
 
 
 async def _stream_once(
@@ -244,10 +280,12 @@ async def _stream_once(
     follow_lfs_redirects: bool = True,
     max_redirect_hops: int = MAX_REDIRECT_HOPS,
     written: _WrittenProgress | None = None,
+    partial: Path | None = None,
 ) -> None:
     """单次传输尝试（不带重试）；短 206 区间在一次尝试内顺序续完。"""
     # 追加而非替换后缀：a.bin 与 a.txt 的碎片不能都退化成 a.part。
-    partial = destination.with_name(destination.name + part_suffix)
+    if partial is None:
+        partial = destination.with_name(destination.name + part_suffix)
     destination.parent.mkdir(parents=True, exist_ok=True)
     original_url = url
     resume_key = resume_key_for_url(original_url)
@@ -406,7 +444,7 @@ async def _stream_once(
                     if downloaded == size:
                         _verify_content_digest(digest, oid, git_sha, path)
                         # 文件句柄先关闭再替换（兼容 Windows，删除占用文件时才可成功替换）
-                        partial.replace(destination)
+                        replace_downloaded(partial, destination)
                         clear_resume_state(partial)
                         return
                     # 当前短区间已完整写盘；保留原校验器，从排他边界继续请求。
@@ -583,7 +621,7 @@ def _finalize_completed_partial(
     if downloaded != size:
         raise DownloadSizeMismatch('续传碎片大小与期望不符', path=path)
     _verify_content_digest(digest, oid, git_sha, path)
-    partial.replace(destination)
+    replace_downloaded(partial, destination)
     clear_resume_state(partial)
 
 

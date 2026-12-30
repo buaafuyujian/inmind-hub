@@ -14,6 +14,7 @@ from .cleanup import remove_local_path
 from .directory_lock import async_file_lock
 from .hashes import file_git_blob_sha
 from .manifest import file_sha256
+from .replacement import replace_downloaded
 
 _OID_RE = re.compile(r'[0-9a-f]{64}')
 
@@ -62,7 +63,7 @@ class LfsCache:
             shutil.copyfile(source, temporary)
             if temporary.stat().st_size != size or file_sha256(temporary) != oid:
                 raise LfsHashMismatch('缓存复制后的文件校验失败', path=path)
-            temporary.replace(destination)
+            replace_downloaded(temporary, destination)
         finally:
             remove_local_path(temporary)
 
@@ -117,6 +118,6 @@ class RegularFileCache:
             shutil.copyfile(source, temporary)
             if temporary.stat().st_size != size or file_git_blob_sha(temporary, git_sha) != git_sha:
                 raise DownloadHashMismatch(path=path)
-            temporary.replace(destination)
+            replace_downloaded(temporary, destination)
         finally:
             remove_local_path(temporary)

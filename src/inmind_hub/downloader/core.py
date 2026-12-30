@@ -38,6 +38,7 @@ from ..config import (
     DEFAULT_LFS_USER_AGENT,
     DEFAULT_MAX_WORKERS,
     HubConfig,
+    SingleFileDownloadMode,
 )
 from ..errors import DownloadError, LfsInvalidPointer, LfsInvalidResponse
 from ..http import create_async_client
@@ -110,6 +111,8 @@ class Downloader:
         )
         # 重试策略快照（None 字段回落 retry 模块默认）；上传器 C15 复用同一策略
         self._retry = RetryPolicy.from_config(config)
+        mode = config.single_file_download_mode
+        self._single_file_download_mode = mode if mode is not None else SingleFileDownloadMode.RESUMABLE
         lfs_cache_dir = config.cache_lfs_dir or config.cache_dir
         self._cache = LfsCache(Path(lfs_cache_dir), self._download_lock_timeout) if lfs_cache_dir else None
         self._regular_cache: RegularFileCache | None = None
@@ -186,6 +189,7 @@ class Downloader:
             retry=self._retry,
             follow_lfs_redirects=self._follow_lfs_redirects,
             max_redirect_hops=self._max_redirect_hops,
+            mode=self._single_file_download_mode,
         )
 
     async def _lfs_action(

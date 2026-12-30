@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -36,7 +37,7 @@ from inmind_hub.committer import (
     GitattributesPolicy,
     TreeFile,
 )
-from inmind_hub.config import HubConfig
+from inmind_hub.config import HubConfig, SingleFileDownloadMode
 from inmind_hub.downloader.tree_cache import read_tree_cache, tree_cache_path
 from tests.e2e.support import delete_branch
 
@@ -300,6 +301,48 @@ def test_lfs_full_download_materializes_entity_and_reuses_manifest(
     assert (target / 'images' / 'sample.png').read_bytes() == content
     assert _raw_paths(recorded_requests) == [f'/api/v1/repos/{lfs_repo}/raw/images/sample.png']
     assert any('/info/lfs/objects/batch' in path for _, path in recorded_requests)
+
+
+def test_isolated_mode_downloads_regular_and_lfs_without_scratch_leftovers(
+    config, repo, lfs_repo, temp_branch, temp_lfs_branch, tmp_path, recorded_requests
+):
+    isolated = replace(config, single_file_download_mode=SingleFileDownloadMode.ISOLATED)
+    ordinary = b'ordinary isolated download\n'
+    _commit(config, repo, temp_branch, {'notes/plain.txt': ordinary}, 'download e2e: isolated regular')
+    regular_target = tmp_path / 'isolated-regular'
+    regular = inmind_hub.download(isolated, repo, temp_branch, regular_target)
+
+    assert {item.path for item in regular} == {'notes/plain.txt'}
+    assert _payload_paths(regular_target) == ['notes/plain.txt']
+    assert (regular_target / 'notes' / 'plain.txt').read_bytes() == ordinary
+    assert not list(regular_target.rglob('*.part*'))
+
+    content = bytes(range(128)) * 256 + uuid.uuid4().hex.encode()
+    oid = hashlib.sha256(content).hexdigest()
+    source = tmp_path / 'isolated-source' / 'weights.bin'
+    source.parent.mkdir()
+    source.write_bytes(content)
+    outcome = inmind_hub.upload(
+        config,
+        lfs_repo,
+        temp_lfs_branch,
+        {'large/weights.bin': source},
+        message='download e2e: isolated lfs',
+        author_name=AUTHOR[0],
+        author_email=AUTHOR[1],
+    )
+    lfs_target = tmp_path / 'isolated-lfs'
+    recorded_requests.clear()
+    result = inmind_hub.download(isolated, lfs_repo, temp_lfs_branch, lfs_target)
+
+    assert {item.path for item in result} == {'.gitattributes', 'large/weights.bin'}
+    assert _payload_paths(lfs_target) == ['.gitattributes', 'large/weights.bin']
+    assert (lfs_target / 'large' / 'weights.bin').read_bytes() == content
+    manifest = _manifest(lfs_target)
+    assert manifest['commit'] == outcome.commit_sha
+    assert manifest['files']['large/weights.bin']['sha256'] == oid
+    assert any('/info/lfs/objects/batch' in path for _, path in recorded_requests)
+    assert not list(lfs_target.rglob('*.part*'))
 
 
 def test_full_download_empty_remote_tree_clears_existing_payload(
