@@ -113,11 +113,11 @@ def test_upload_yes_calls_sdk_with_selected_files(tmp_path: Path, monkeypatch, c
     assert code == cli.EXIT_OK
     assert set(seen['files']) == {'.gitignore', 'a.txt'}
     assert seen['kwargs']['author_name'] == 'Alice'
-    assert seen['kwargs']['mode'] == 'replace'
+    assert seen['kwargs']['mode'] == 'commit'
     assert json.loads(capsys.readouterr().out)['commit_sha'] == 'a' * 40
 
 
-def test_upload_merge_mode_reaches_sdk(tmp_path: Path, monkeypatch):
+def test_upload_overlay_mode_reaches_sdk(tmp_path: Path, monkeypatch):
     (tmp_path / 'a.txt').write_text('a')
     seen = {}
 
@@ -131,7 +131,7 @@ def test_upload_merge_mode_reaches_sdk(tmp_path: Path, monkeypatch):
         upload_args(
             tmp_path,
             '--mode',
-            'merge',
+            'overlay',
             '--author-name',
             'Alice',
             '--author-email',
@@ -141,7 +141,34 @@ def test_upload_merge_mode_reaches_sdk(tmp_path: Path, monkeypatch):
     )
 
     assert code == cli.EXIT_OK
-    assert seen['mode'] == 'merge'
+    assert seen['mode'] == 'overlay'
+
+
+def test_upload_orphan_mode_reaches_sdk(tmp_path: Path, monkeypatch):
+    (tmp_path / 'a.txt').write_text('a')
+    seen = {}
+
+    def fake_upload(config, repo, branch, files, **kwargs):
+        seen.update(kwargs)
+        return UploadOutcome('a' * 40, None, False, 0, 0, 0)
+
+    monkeypatch.setattr(cli, 'upload', fake_upload)
+    monkeypatch.setenv('INMIND_HUB_BASE_URL', 'https://gitea.example')
+    code = cli.main(
+        upload_args(
+            tmp_path,
+            '--mode',
+            'orphan',
+            '--author-name',
+            'Alice',
+            '--author-email',
+            'alice@example.com',
+            '--yes',
+        )
+    )
+
+    assert code == cli.EXIT_OK
+    assert seen['mode'] == 'orphan'
 
 
 def test_sdk_errors_have_stable_exit_code_and_json(tmp_path: Path, monkeypatch, capsys):

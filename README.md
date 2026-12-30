@@ -12,7 +12,7 @@
 - **标准协议传输**：git smart HTTP（dulwich 纯 Python 实现提交）+ Git LFS Batch basic transfer，无私有传输协议。
 - **零系统二进制依赖**：不依赖 git / git-lfs 可执行文件，pip 安装即用。
 - **传输性能与恢复**：有界并行扫描、文件级并发、下载流式重试按有效落盘进展续期（总重试有上限）、Range 断点续传、LFS 服务端去重；可选 `cache_dir` 下复用不可变提交树元数据。
-- **可选 HF 风格分批上传**：默认关闭的 `hf_checkpointed_upload_optimization` 让内置提交器逐批扫描、上传并直接提交到目标分支，支持 `replace`/`merge`，失败保留已成功批次，重跑按远端内容跳过。
+- **可选 HF 风格分批上传**：默认关闭的 `hf_checkpointed_upload_optimization` 让内置提交器逐批扫描、上传并直接提交到目标分支，支持 `commit`/`overlay`，失败保留已成功批次，重跑按远端内容跳过；不与 `orphan` 混用。
 - **安全约束内建**：禁跳/逐跳重定向验证、跨源不携带凭证、SHA-256 强制校验、凭证不落盘。
 - **多后端边界**：`HubBackend` 组合仓库元数据、LFS 端点、Git 传输和提交核对能力；目前仅内置 `GiteaBackend`，传输层不依赖 Gitea REST 路径。
 
@@ -103,8 +103,8 @@ manifest；不同目录仍可并行。`download_lock_timeout` 只限制等待锁
 Gitea Provider 会提供文件的 Git blob SHA，普通文件在替换正式文件前按 Git 格式校验内容；
 自定义 Provider 未提供 `git_sha` 时保留原有大小校验行为。
 
-# 上传：完整替换目标分支文件树（默认分支也允许写入）
-# 已存在分支保留目标 HEAD 为父提交；新分支创建无父根提交
+# 上传：默认 commit，把上传清单作为完整新版本发布（默认分支也允许写入）
+# commit、overlay 在已存在分支保留目标 HEAD 为父提交；新分支以及 orphan 创建无父根提交
 outcome = inmind_hub.upload(
     config,
     repo='owner/dataset',
@@ -113,8 +113,8 @@ outcome = inmind_hub.upload(
     message='import: task 42',
     author_name='Alice',
     author_email='alice@example.com',
-    # 省略时默认 replace；需要保留未选远端文件时改为 mode='merge'
-    mode='replace',  # 也可写 UploadMode.REPLACE
+    # 省略时默认 commit；overlay 保留未选远端文件；orphan 只保留本次完整快照
+    mode='commit',  # 也可写 UploadMode.COMMIT
 )
 print(outcome.commit_sha)
 ```
@@ -154,15 +154,14 @@ outcome = client.upload_directory(
     message='import: task 42',
     author_name='Alice',
     author_email='alice@example.com',
-    mode='replace',
+    mode='commit',
 )
 ```
 上传语义：
 
-- 上传清单是目标分支的完整文件树，旧文件不会保留；
-- 目标分支已存在（含默认分支）时，以其当前 HEAD 为父提交，保留分支历史；
-- 目标分支不存在时，创建只含本次文件清单的无父根提交；
-- 空仓库同样从根提交开始。
+- `commit`（默认）：上传清单是目标分支的完整新文件树，未列出的旧文件从当前版本删除；目标分支已存在（含默认分支）时以其当前 HEAD 为父提交并保留历史，新分支或空仓库创建无父根提交。
+- `overlay`：只新增或覆盖清单中的路径，保留未选中的远端文件，并在已有历史后追加新提交。
+- `orphan`：上传清单是完整新文件树，始终创建无父新根；可用于包括默认分支在内的任意分支，成功后目标任务分支不再可达旧版本。旧对象由服务端以后回收，不保证立即释放；目标分支在推送前被其他人改动仍会失败。
 
 目录上传按 `.gitignore` 过滤文件：优先使用目录中已有的 `.gitignore`；不存在时，
 使用 `gitignore_content` 生成；两者都没有时生成内置默认规则。生成或已有的
@@ -187,9 +186,8 @@ print(handle.snapshot())  # 不可变快照，适合 UI 轮询
 
 两个入口也支持单请求对象形态（`DownloadRequest` / `UploadRequest`），与位置参数形态等价。
 
-上传的 `mode` 支持 `'replace'` 与 `'merge'`（或对应枚举），省略时默认为替换模式。
-`replace` 完整替换文件树；`merge` 覆盖同名文件、增加新文件并保留未选择的远端文件。
-CLI 可通过 `--mode merge` 使用合并上传。
+上传的 `mode` 支持 `'commit'`、`'overlay'`、`'orphan'`（或对应 `UploadMode` 枚举），省略时默认为 `commit`。旧值 `'replace'`、`'merge'` 不再接受。
+CLI 可通过 `--mode overlay` 使用局部叠加，或 `--mode orphan` 丢弃旧历史；`orphan` 开箱即用仅支持内置 Gitea + Dulwich，不能与分批检查点上传同时开启。
 
 ### 使用 Builder 链式创建请求
 

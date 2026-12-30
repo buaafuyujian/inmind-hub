@@ -213,7 +213,7 @@ async def upload_async(
     progress: TransferHandle | None = None,
     backend: HubBackend | None = None,
 ) -> UploadOutcome:
-    """上传文件映射；replace 整树替换，merge 保留未冲突旧文件。"""
+    """上传文件映射；commit 发布完整新版本，overlay 局部叠加，orphan 丢弃旧历史。"""
     request = coerce_upload_request(
         config,
         repo,
@@ -255,7 +255,7 @@ async def upload_directory_async(
     message: str,
     author_name: str,
     author_email: str,
-    mode: str | UploadMode = UploadMode.REPLACE,
+    mode: str | UploadMode = UploadMode.COMMIT,
     policy: GitattributesPolicy | None = None,
     gitattributes_content: bytes | None = None,
     gitignore_content: str | bytes | None = None,

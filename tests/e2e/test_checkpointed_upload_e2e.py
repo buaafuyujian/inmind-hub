@@ -134,7 +134,7 @@ def test_real_optimized_merge_preserves_unselected_files_across_batches(config, 
         message='optimized merge',
         author_name=AUTHOR[0],
         author_email=AUTHOR[1],
-        mode='merge',
+        mode='overlay',
     )
     assert outcome.base_commit != outcome.commit_sha == branch_head(config, repo, branch)
     downloaded = sync_download(config, repo, branch, tmp_path / 'download')

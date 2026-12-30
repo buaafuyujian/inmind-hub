@@ -2,8 +2,8 @@
 
 这些脚本连接真实仓库，不包含模拟服务或硬编码凭证。运行前请先安装 SDK，并设置环境变量。
 
-> **上传警告**：所有上传入口默认使用 replace，清单之外的旧文件会被删除。
-> 需要保留未选择的旧文件时显式使用 `mode='merge'`（见进阶示例）。请先使用测试仓库和专用分支验证。
+> **上传警告**：所有上传入口默认使用 `commit`，上传清单之外的旧文件会从当前版本删除，但旧版本仍保留在历史中。
+> 需要保留未选择的旧文件时用 `mode='overlay'`；需要丢弃旧版本历史时用 `mode='orphan'`。请先使用测试仓库和专用分支验证。
 
 ## 安装
 
@@ -84,8 +84,8 @@ python example/error_handling.py
 可选能力各用一个独立脚本演示，位于 `example/advanced/`，沿用上面的环境变量和上传前设置：
 
 ```bash
-# merge 上传：覆盖同名、新增文件，并保留未选择的远端旧文件
-python example/advanced/upload_merge.py
+# overlay 上传：覆盖同名、新增文件，并保留未选择的远端旧文件
+python example/advanced/upload_overlay.py
 
 # 上传后开启 verify_remote=True，核对目标 HEAD 与完整远端文件树
 python example/advanced/upload_with_verification.py

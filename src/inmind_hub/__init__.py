@@ -1,7 +1,7 @@
 """inmind_hub：面向 InMind 平台的数据集上传/下载 SDK。
 
 包级提供函数式 API 与复用配置的 Client；下载按分支选择快照，上传默认使用
-mode='replace'，调用方需注意完整文件树替换语义。
+mode='commit'，调用方需注意上传清单代表完整文件树；overlay、orphan 按需显式选择。
 """
 
 from .aio import download_async, upload_async, upload_directory_async

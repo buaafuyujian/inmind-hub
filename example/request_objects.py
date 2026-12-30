@@ -35,9 +35,9 @@ def upload_with_request() -> None:
         author_name=require_env('INMIND_HUB_AUTHOR_NAME'),
         author_email=require_env('INMIND_HUB_AUTHOR_EMAIL'),
         files=collect_upload_files(),
-        mode='replace',
+        mode='commit',
     )
-    # 与位置参数形态相同：默认 replace；需要保留未选旧文件时使用 merge。
+    # 与位置参数形态相同：默认 commit；overlay 保留未选旧文件，orphan 丢弃旧历史。
     outcome = inmind_hub.upload(request)
     print(f'提交 SHA: {outcome.commit_sha}')
 

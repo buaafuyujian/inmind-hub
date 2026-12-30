@@ -84,7 +84,7 @@ class FakeDulwichCommitter(DulwichCommitter):
 class FakeProbe:
     """脚本化核对器：head_equals / commit_parent 按构造值返回。"""
 
-    def __init__(self, *, landed: bool, parent: str = ''):
+    def __init__(self, *, landed: bool | None, parent: str | None = None):
         self.landed = landed
         self.parent = parent
         self.head_checks: list[tuple[str, str, str]] = []
@@ -93,7 +93,7 @@ class FakeProbe:
         self.head_checks.append((repo, branch, sha))
         return self.landed
 
-    async def commit_parent(self, repo: str, sha: str) -> str:
+    async def commit_parent(self, repo: str, sha: str) -> str | None:
         return self.parent
 
 
@@ -137,7 +137,7 @@ def test_non_lfs_scan_does_not_read_file(tmp_path, monkeypatch):
     assert artifact.sha256 == ''
 
 
-async def test_merge_mode_reaches_commit_request(httpserver, tmp_path):
+async def test_overlay_mode_reaches_commit_request(httpserver, tmp_path):
     local = write(tmp_path, 'note.txt', b'hello\n')
     committer = FakeDulwichCommitter()
     probe = FakeProbe(landed=True, parent=BASE)
@@ -146,28 +146,28 @@ async def test_merge_mode_reaches_commit_request(httpserver, tmp_path):
         {'note.txt': local},
         committer=committer,
         probe=probe,
-        mode='merge',
+        mode='overlay',
     )
-    assert committer.requests[0].mode == 'merge'
+    assert committer.requests[0].mode == 'overlay'
 
 
-async def test_merge_rejects_legacy_custom_committer(httpserver, tmp_path):
+async def test_overlay_rejects_legacy_custom_committer(httpserver, tmp_path):
     local = write(tmp_path, 'note.txt', b'hello\n')
     committer = FakeCommitter([])
-    with pytest.raises(ValueError, match='未声明支持 merge'):
+    with pytest.raises(ValueError, match='未声明支持 overlay'):
         await run_upload(
             make_config(httpserver.url_for('/')),
             {'note.txt': local},
             committer=committer,
             probe=FakeProbe(landed=True),
             backend=object(),
-            mode='merge',
+            mode='overlay',
         )
     assert committer.calls == 0
 
 
 class BackendWithoutTreeApi:
-    """只有 LFS 构造所需端点，没有 merge 的 remote_tree / remote_file。"""
+    """只有 LFS 构造所需端点，没有 overlay 的 remote_tree / remote_file。"""
 
     def lfs_batch_url(self, repo):
         return 'http://gitea.example/owner/repo.git/info/lfs/objects/batch'
@@ -177,10 +177,10 @@ class BackendWithoutTreeApi:
 
 
 class ModeAwareCommitter(FakeCommitter):
-    """显式声明 merge 能力的自定义提交器。"""
+    """显式声明 overlay 能力的自定义提交器。"""
 
     def supports_mode(self, mode):
-        return mode == 'merge'
+        return mode == 'overlay'
 
 
 async def test_mode_aware_custom_committer_does_not_require_gitea_tree_api(httpserver, tmp_path):
@@ -192,22 +192,88 @@ async def test_mode_aware_custom_committer_does_not_require_gitea_tree_api(https
         committer=committer,
         probe=FakeProbe(landed=True),
         backend=BackendWithoutTreeApi(),
-        mode='merge',
+        mode='overlay',
     )
-    assert committer.requests[0].mode == 'merge'
+    assert committer.requests[0].mode == 'overlay'
 
 
-async def test_merge_rejects_unsupported_backend_before_transfer(httpserver, tmp_path):
+async def test_overlay_rejects_unsupported_backend_before_transfer(httpserver, tmp_path):
     local = write(tmp_path, 'note.txt', b'hello\n')
-    with pytest.raises(ValueError, match='不支持 merge'):
+    with pytest.raises(ValueError, match='不支持 overlay'):
         await run_upload(
             make_config(httpserver.url_for('/')),
             {'note.txt': local},
             committer=FakeDulwichCommitter(),
             probe=FakeProbe(landed=True),
             backend=object(),
-            mode='merge',
+            mode='overlay',
         )
+
+
+async def test_orphan_mode_reaches_commit_request(httpserver, tmp_path):
+    local = write(tmp_path, 'note.txt', b'hello\n')
+    committer = FakeDulwichCommitter()
+    outcome = await run_upload(
+        make_config(httpserver.url_for('/')),
+        {'note.txt': local},
+        committer=committer,
+        probe=FakeProbe(landed=False),
+        mode='orphan',
+    )
+    assert committer.requests[0].mode == 'orphan'
+    assert outcome.commit_sha == CANDIDATE
+
+
+async def test_orphan_rejects_legacy_custom_committer(httpserver, tmp_path):
+    local = write(tmp_path, 'note.txt', b'hello\n')
+    committer = FakeCommitter([])
+    with pytest.raises(ValueError, match='未声明支持 orphan'):
+        await run_upload(
+            make_config(httpserver.url_for('/')),
+            {'note.txt': local},
+            committer=committer,
+            probe=FakeProbe(landed=False),
+            backend=object(),
+            mode='orphan',
+        )
+    assert committer.calls == 0
+
+
+class OrphanAwareCommitter(FakeCommitter):
+    """显式声明 orphan 能力的自定义提交器。"""
+
+    def supports_mode(self, mode):
+        return mode == 'orphan'
+
+
+async def test_orphan_aware_custom_committer_does_not_require_gitea_tree_api(httpserver, tmp_path):
+    local = write(tmp_path, 'note.txt', b'hello\n')
+    committer = OrphanAwareCommitter([CommitOutcome(commit_sha=CANDIDATE, base_commit=None, created=False)])
+    outcome = await run_upload(
+        make_config(httpserver.url_for('/')),
+        {'note.txt': local},
+        committer=committer,
+        probe=FakeProbe(landed=False),
+        backend=BackendWithoutTreeApi(),
+        mode='orphan',
+    )
+    assert committer.requests[0].mode == 'orphan'
+    assert outcome.commit_sha == CANDIDATE
+    assert outcome.base_commit is None
+
+
+async def test_orphan_rejected_before_upload_when_checkpoint_optimization_enabled(httpserver, tmp_path):
+    local = write(tmp_path, 'note.txt', b'hello\n')
+    committer = FakeDulwichCommitter()
+    with pytest.raises(ValueError, match='orphan 不支持分批检查点上传'):
+        await run_upload(
+            make_config(httpserver.url_for('/'), hf_checkpointed_upload_optimization=True),
+            {'note.txt': local},
+            committer=committer,
+            probe=FakeProbe(landed=False),
+            mode='orphan',
+        )
+    assert committer.requests == []
 
 
 async def test_partial_config_is_resolved_before_upload(httpserver, tmp_path):
@@ -280,6 +346,24 @@ async def test_result_unknown_but_landed_returns_without_second_commit(httpserve
     assert outcome.commit_sha == CANDIDATE
     assert outcome.base_commit == BASE
     assert outcome.branch_created is False  # 经恢复路径返回，创建与否不可回溯
+
+
+async def test_orphan_result_unknown_landed_returns_without_parent(httpserver, tmp_path):
+    local = write(tmp_path, 'note.txt', b'hello\n')
+    committer = OrphanAwareCommitter([InmindExportResultUnknown('push ack lost', candidate_commit=CANDIDATE)])
+    probe = FakeProbe(landed=True, parent=None)
+    outcome = await run_upload(
+        make_config(httpserver.url_for('/')),
+        {'note.txt': local},
+        committer=committer,
+        probe=probe,
+        mode='orphan',
+    )
+    assert committer.calls == 1
+    assert probe.head_checks == [(REPO, BRANCH, CANDIDATE)]
+    assert outcome.commit_sha == CANDIDATE
+    assert outcome.base_commit is None
+    assert outcome.branch_created is False
 
 
 async def test_result_unknown_not_landed_retries_until_success(httpserver, tmp_path):
@@ -581,5 +665,5 @@ async def test_sync_upload_rejects_running_loop(httpserver, tmp_path):
             message='msg',
             author_name=AUTHOR[0],
             author_email=AUTHOR[1],
-            mode='replace',
+            mode='commit',
         )

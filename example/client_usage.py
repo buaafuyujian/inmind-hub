@@ -31,7 +31,7 @@ def main() -> None:
             message=os.environ.get('INMIND_HUB_COMMIT_MESSAGE', 'inmind-hub example upload'),
             author_name=require_env('INMIND_HUB_AUTHOR_NAME'),
             author_email=require_env('INMIND_HUB_AUTHOR_EMAIL'),
-            mode='replace',
+            mode='commit',
         )
         print(f'提交 SHA: {outcome.commit_sha}')
 

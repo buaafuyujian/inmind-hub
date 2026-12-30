@@ -150,7 +150,7 @@ def test_merge_pointer_adds_nested_positive_rule_and_standard_git_lfs_checkout(
         message='gitattributes e2e: nested baseline',
         author_name=AUTHOR[0],
         author_email=AUTHOR[1],
-        mode='replace',
+        mode='commit',
     )
     assert baseline.branch_created is True
     assert raw_file(config, lfs_repo, temp_lfs_branch, 'sub/.gitattributes').content == old
@@ -166,7 +166,7 @@ def test_merge_pointer_adds_nested_positive_rule_and_standard_git_lfs_checkout(
         message='gitattributes e2e: pointer override',
         author_name=AUTHOR[0],
         author_email=AUTHOR[1],
-        mode='merge',
+        mode='overlay',
     )
 
     expected_rule = b'"/big.bin" filter=lfs diff=lfs merge=lfs -text\n'
@@ -218,7 +218,7 @@ def test_merge_plain_overrides_custom_root_lfs_rule_for_standard_git(config, rep
         message='gitattributes e2e: plain override',
         author_name=AUTHOR[0],
         author_email=AUTHOR[1],
-        mode='merge',
+        mode='overlay',
     )
 
     expected_rule = b'"/data/small.custom" -filter -diff -merge -text\n'

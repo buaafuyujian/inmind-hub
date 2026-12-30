@@ -36,7 +36,7 @@ def create_committer(config: HubConfig, *, backend: HubBackend) -> Committer:
 
 
 def is_builtin_committer(committer: Committer) -> bool:
-    """是否为内置 DulwichCommitter（保留其对 merge/verify/延迟读盘的能力边界）。"""
+    """是否为内置 DulwichCommitter（保留其对 overlay/orphan/verify/延迟读盘的能力边界）。"""
     from .committer.dulwich_git import DulwichCommitter
 
     return isinstance(committer, DulwichCommitter)

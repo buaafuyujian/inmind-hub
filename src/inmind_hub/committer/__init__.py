@@ -1,8 +1,9 @@
 """提交器子包：无 git 二进制的纯 Python 提交（dulwich，docs/08 方案 A）。
 
 对应上传链路的最后一步：LFS 实体由 ``uploader`` 包就绪后，pointer 文本、
-普通小文件与最终 .gitattributes 由本包写成新提交；replace 整树替换，merge
-保留未冲突的旧树条目。已存在分支保留目标父提交，新分支创建无父根提交。
+普通小文件与最终 .gitattributes 由本包写成新提交；commit 发布完整新树，overlay
+保留未冲突的旧树条目，orphan 发布完整新树并丢弃旧历史。commit、overlay 在已存在
+分支保留目标父提交，新分支以及任意分支上的 orphan 创建无父根提交。
 宿主不需要安装 git。
 
 模块划分（与 downloader/uploader 子包同风格）：

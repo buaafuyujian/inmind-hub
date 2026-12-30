@@ -37,7 +37,7 @@ def main() -> None:
                 require_env('INMIND_HUB_AUTHOR_NAME'),
                 require_env('INMIND_HUB_AUTHOR_EMAIL'),
             )
-            .mode(inmind_hub.UploadMode.REPLACE)
+            .mode(inmind_hub.UploadMode.COMMIT)
             .build()
         )
         outcome = client.upload(upload_request)

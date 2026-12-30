@@ -62,7 +62,10 @@ def build_parser() -> argparse.ArgumentParser:
     upload_parser.add_argument('directory', type=Path, help='待上传目录')
     upload_parser.add_argument('--revision', required=True, help='目标分支')
     upload_parser.add_argument(
-        '--mode', choices=['replace', 'merge'], default='replace', help='替换整树或合并保留旧文件'
+        '--mode',
+        choices=['commit', 'overlay', 'orphan'],
+        default='commit',
+        help='发布完整新版本、局部叠加或仅保留本次完整快照',
     )
     upload_parser.add_argument('--message', required=True, help='提交说明')
     upload_parser.add_argument('--author-name', default=os.environ.get('INMIND_HUB_AUTHOR_NAME'))
@@ -135,7 +138,11 @@ def _upload_command(args: argparse.Namespace) -> int:
     if not args.yes:
         if not sys.stdin.isatty():
             raise CliUsageError('上传写入在非交互环境必须显式提供 --yes；可先使用 --dry-run')
-        action = '完整替换' if args.mode == 'replace' else '合并更新'
+        action = {
+            'commit': '发布完整新版本',
+            'overlay': '叠加更新所选文件',
+            'orphan': '用完整文件树重置分支并丢弃旧历史',
+        }[args.mode]
         print(f'即将{action} {args.repo}@{args.revision}，共 {len(files)} 个文件。', file=sys.stderr)
         print("输入 'yes' 继续：", end='', file=sys.stderr, flush=True)
         if sys.stdin.readline().strip().lower() != 'yes':

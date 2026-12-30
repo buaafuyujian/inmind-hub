@@ -181,9 +181,9 @@ class BatchedUpload(UploadWorkflow):
         desired_paths = {path for path, _ in pairs}
         if request.policy is not GitattributesPolicy.NONE:
             desired_paths.add('.gitattributes')
-        # replace 且目标有清单外旧条目：首批用 replace 清场，之后才能安全走增量 merge。
-        replace_cleanup = request.mode == 'replace' and any(path not in desired_paths for path in remote)
-        filter_satisfied = not replace_cleanup
+        # commit 且目标有清单外旧条目：首批用 commit 清场，之后才能安全走增量 overlay。
+        commit_cleanup = request.mode == 'commit' and any(path not in desired_paths for path in remote)
+        filter_satisfied = not commit_cleanup
 
         patterns = config.effective_lfs_patterns
         threshold = config.lfs_threshold if config.lfs_threshold is not None else DEFAULT_LFS_THRESHOLD
@@ -222,7 +222,7 @@ class BatchedUpload(UploadWorkflow):
                 artifacts = prepared.artifacts
                 totals.add(prepared.transfer)
                 tree_files = [_build_tree_file(item, defer_non_lfs=True) for item in artifacts]
-                commit_mode: CommitMode = 'replace' if replace_cleanup and commit_count == 0 else 'merge'
+                commit_mode: CommitMode = 'commit' if commit_cleanup and commit_count == 0 else 'overlay'
                 suffix = '' if commit_count == 0 else f' (part {commit_count + 1})'
                 commit_request = CommitRequest(
                     repo=request.repo,

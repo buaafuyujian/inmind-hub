@@ -1,4 +1,4 @@
-"""merge 上传：覆盖同名、新增文件，并保留未选择的远端旧文件。
+"""overlay 上传：覆盖同名、新增文件，并保留未选择的远端旧文件。
 
 仅演示上传模式，请使用测试仓库和专用分支运行。
 """
@@ -30,7 +30,7 @@ def main() -> None:
         message=os.environ.get('INMIND_HUB_COMMIT_MESSAGE', 'inmind-hub example upload'),
         author_name=require_env('INMIND_HUB_AUTHOR_NAME'),
         author_email=require_env('INMIND_HUB_AUTHOR_EMAIL'),
-        mode=inmind_hub.UploadMode.MERGE,  # 默认 replace 会删除未选择的旧文件
+        mode=inmind_hub.UploadMode.OVERLAY,  # 默认 commit 会删除未选择的旧文件
     )
     print(f'提交 SHA: {outcome.commit_sha}')
 

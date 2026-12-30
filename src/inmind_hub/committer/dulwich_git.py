@@ -75,7 +75,7 @@ TreeEntry = tuple[str, bytes | Path, int]
 
 def _validate_request(request: CommitRequest) -> None:
     """调用方输入校验：非法输入是编程错误，抛 ValueError 而非传输错误。"""
-    if request.mode not in ('replace', 'merge'):
+    if request.mode not in ('commit', 'overlay', 'orphan'):
         raise ValueError(f'不支持的提交模式: {request.mode!r}')
     if not valid_relative_path(request.repo) or len(request.repo.split('/')) != 2:
         raise ValueError('仓库名必须是 owner/repo 形式')
@@ -141,7 +141,7 @@ def _merge_gitattributes(
         merged = tuple(dict.fromkeys((*patterns, *request.extra_lfs_patterns)))
         rendered = _render_gitattributes(merged)
         if base_content is not None:
-            # merge 保留旧规则原文，只追加当前模板中尚不存在的完整行。
+            # overlay 保留旧规则原文，只追加当前模板中尚不存在的完整行。
             old_lines = base_content.splitlines()
             additions = [line for line in rendered.splitlines() if line not in old_lines]
             rendered = b'\n'.join([*old_lines, *additions])
@@ -289,7 +289,7 @@ def collect_local_objects(store: Any, head: bytes) -> list[bytes]:
 
     def walk(obj_id: bytes) -> None:
         if obj_id not in store:
-            # merge 新 tree 会引用服务端旧 blob；这些对象不需要也不应重新打包。
+            # overlay 新 tree 会引用服务端旧 blob；这些对象不需要也不应重新打包。
             return
         if obj_id in seen:
             return
@@ -370,10 +370,13 @@ class DulwichCommitter:
 
     def supports_mode(self, mode: str) -> bool:
         """声明内置提交器支持的树更新模式，供编排层在上传前核对。"""
-        return mode in ('replace', 'merge')
+        return mode in ('commit', 'overlay', 'orphan')
 
     def commit(self, request: CommitRequest) -> CommitOutcome:
-        """replace 完整替换树，merge 保留未冲突旧条目；已存在分支延续历史。
+        """commit 发布完整新树，overlay 保留未冲突旧条目，orphan 发布无父新根。
+
+        commit、overlay 在已存在分支上延续历史；orphan 对任意分支都生成无父提交，
+        目标任务分支更新后不再可达旧历史。推送仍以读取到的旧分支头为前提。
 
         失败语义（对应错误码体系）：
         - 调用方参数非法           → ValueError（编程错误，应立即修复）；
@@ -385,12 +388,14 @@ class DulwichCommitter:
         """
         _validate_request(request)
         snapshot = self._api.snapshot(request.repo, request.branch)
-        merge_existing = request.mode == 'merge' and snapshot.target_exists
+        overlay_existing = request.mode == 'overlay' and snapshot.target_exists
         base_entries: tuple[RemoteTreeEntry, ...] = ()
         base_attributes: bytes | None = None
         base_file_reader: Callable[[str], bytes | None] | None = None
-        reuse_identical = self._config.reuse_identical_commit is True and snapshot.target_exists
-        if merge_existing:
+        reuse_identical = (
+            self._config.reuse_identical_commit is True and snapshot.target_exists and request.mode != 'orphan'
+        )
+        if overlay_existing:
             remote: MergeRepoApi = require_merge_api(self._api)
             assert snapshot.target_head is not None
             remote_head = snapshot.target_head
@@ -403,7 +408,7 @@ class DulwichCommitter:
 
             base_file_reader = _read_base_file
         elif reuse_identical:
-            # replace 的复用判定需要完整基础树叶来重建并比较树身份，不读取旧 blob。
+            # commit 的复用判定需要完整基础树叶来重建并比较树身份，不读取旧 blob。
             remote_tree = require_remote_tree_api(self._api)
             assert snapshot.target_head is not None
             base_entries = remote_tree.remote_tree(request.repo, snapshot.target_head)
@@ -417,7 +422,7 @@ class DulwichCommitter:
                 request,
                 files,
                 lfs_patterns=(*self._config.effective_lfs_patterns, *request.extra_lfs_patterns),
-                base_entries=base_entries if merge_existing else (),
+                base_entries=base_entries if overlay_existing else (),
                 read_base_file=base_file_reader,
             )
         ref = f'refs/heads/{request.branch}'
@@ -440,7 +445,7 @@ class DulwichCommitter:
         return CommitOutcome(
             # dulwich 1.x 的对象 id 是 40 字节 ASCII hex（bytes），decode 为 40 位字符串
             commit_sha=commit_id.decode(),
-            base_commit=snapshot.target_head if snapshot.target_exists else None,
+            base_commit=snapshot.target_head if snapshot.target_exists and request.mode != 'orphan' else None,
             created=not snapshot.target_exists,
             expected_blobs=expected_blobs,
         )
@@ -466,8 +471,8 @@ class DulwichCommitter:
         # 若误传 bytes.fromhex() 的 20 字节原始 SHA，线上 pack 的 parent 行会是二进制乱码，
         # 服务端 receive-pack 的 fsck/connectivity 检查必然拒绝（missing necessary objects）——
         # 抓包对比实验实锤，勿回退（见 C14 排查记录）。
-        # 已存在目标分支延续其历史；新分支从一条无父根提交开始。
-        parent = snapshot.target_head if snapshot.target_exists else None
+        # commit、overlay 在已存在目标分支上延续历史；新分支和 orphan 使用无父根提交。
+        parent = snapshot.target_head if snapshot.target_exists and request.mode != 'orphan' else None
         parents = [parent.encode()] if parent is not None else []
         author = f'{request.author_name} <{request.author_email}>'.encode()
         with tempfile.TemporaryDirectory(prefix='inmind-commit-', ignore_cleanup_errors=True) as tmp:

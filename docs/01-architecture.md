@@ -31,8 +31,8 @@
 
 原则：`RepoProvider` 适配分支列表、单级文件树与单文件下载 URL，`TransportProvider` 提供 LFS Batch 端点、认证头与 Git 传输。
 `HubBackend` 再组合 `RepoApi` 和 `CommitProbe`，形成上传/下载完整后端契约。目前仅内置 `GiteaBackend`，其内部组合
-`GiteaProvider` 与 `GiteaCommitBackend`；通用传输层不依赖 Gitea REST 路径。内置 Dulwich merge 另通过
-`MergeRepoApi` 获取 base tree 和必要的远端文本，replace 不引入这部分读取。
+`GiteaProvider` 与 `GiteaCommitBackend`；通用传输层不依赖 Gitea REST 路径。内置 Dulwich 的
+`overlay` 另通过 `MergeRepoApi` 获取 base tree 和必要的远端文本，`commit`、`orphan` 不引入这部分读取。
 Gitea 专属实现按厂商归入 `providers/gitea/` 子包，`providers/base.py` 保持跨厂商协议。
 HTTP 方向规则仍由 `downloader/rules.py` 与 `uploader/rules.py` 各自持有策略与业务异常；同源判断、
 无凭据 URL/请求头语法与媒体类型解析等私有原语集中在 `_http_rules.py`，不构成公开导出。
@@ -214,8 +214,8 @@ Client 与包级函数接收 `.build()` 生成的请求对象，请求对象中�
 
 包级提供 `upload` / `download` 同步入口和 `upload_async` / `download_async` 异步入口，
 并提供 `upload_directory` / `upload_directory_async` 目录上传入口。`Client` 保存公共配置，
-避免连续操作时重复传入 `HubConfig`。上传支持 `'replace'`、`'merge'` 及对应枚举，省略 `mode` 时默认 replace；
-merge 由 Committer 的 `supports_mode()` 显式声明能力，内置 DulwichCommitter 同时支持两种模式。
+避免连续操作时重复传入 `HubConfig`。上传支持 `'commit'`（默认）、`'overlay'`、`'orphan'` 及对应枚举；
+`overlay`、`orphan` 由 Committer 的 `supports_mode()` 显式声明能力，内置 DulwichCommitter 支持三种模式。
 
 ```python
 from pathlib import Path
@@ -241,7 +241,7 @@ outcome = client.upload(
     message='import: task 42',
     author_name='Alice',
     author_email='alice@example.com',
-    mode='replace',
+    mode='commit',
 )
 
 # 目录上传自动递归生成仓库相对路径
@@ -252,7 +252,7 @@ outcome = client.upload_directory(
     message='import: task 42',
     author_name='Alice',
     author_email='alice@example.com',
-    mode='replace',
+    mode='commit',
 )
 
 # 函数式入口和请求对象仍然可用；异步入口也接受相同请求对象
@@ -267,7 +267,8 @@ downloaded = await inmind_hub.download_async(download_request)
 
 - `repo` 固定为 `owner/name`；下载的 `branch` 是分支名称，不再要求调用方提供 commit SHA。
 - `paths=None` 表示递归下载完整文件树；显式路径列表只下载对应普通文件。
-- 上传的 `files` 或目录内容是完整文件树；已存在分支以目标 HEAD 为父提交，新分支与空仓库创建无父根提交。
+- `commit` 的上传 `files` 或目录内容是完整文件树；已存在分支以目标 HEAD 为父提交，新分支与空仓库创建无父根提交。
+  `overlay` 只写入所选路径并保留其他远端文件；`orphan` 始终创建无父新根，旧分支历史不再可达。
 - `upload_directory` 要求目录存在且至少包含一个文件，防止把空目录误操作为清空分支。
 - 返回值、进度快照与异常不包含 base_url 凭证段、token 或 LFS 授权头。
 
@@ -282,8 +283,8 @@ class RepoProvider(Protocol):
 ```
 
 该协议仅抽象下载所需的元数据。上传另有两个契约：`committer.base.RepoApi` 同步读取仓库快照，
-`committer.base.CommitProbe` 异步核对分支头与提交父；merge 还通过 `MergeRepoApi` 读取 base tree
-和必要的远端文本，不要求 replace 后端实现。`GiteaCommitBackend` 同时实现这些能力，并保留
+`committer.base.CommitProbe` 异步核对分支头与提交父；`overlay` 还通过 `MergeRepoApi` 读取 base tree
+和必要的远端文本，不要求 `commit`、`orphan` 后端实现。`GiteaCommitBackend` 同时实现这些能力，并保留
 `inmind_hub.uploader.CommitProbe` 兼容导出。当前 `GiteaProvider` 已实现，`GitLabProvider` 仍为占位，
 调用会抛 `NotImplementedError`；仅实现上述下载方法不会让 GitLab 上传自动可用。
 

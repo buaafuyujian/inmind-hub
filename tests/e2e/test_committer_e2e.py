@@ -30,6 +30,7 @@ import pytest
 from dulwich.client import get_transport_and_path
 
 from inmind_hub.committer import (
+    CommitMode,
     CommitRequest,
     DulwichCommitter,
     GitattributesPolicy,
@@ -78,7 +79,13 @@ def temp_branch(config: HubConfig, repo: str):
     delete_branch(config, repo, branch)
 
 
-def _request(repo: str, branch: str, files: tuple[TreeFile, ...], message: str = 'e2e commit') -> CommitRequest:
+def _request(
+    repo: str,
+    branch: str,
+    files: tuple[TreeFile, ...],
+    message: str = 'e2e commit',
+    mode: CommitMode = 'commit',
+) -> CommitRequest:
     """组装一次提交请求；policy 固定 AUTO，与上传链路的默认路径一致。"""
     return CommitRequest(
         repo=repo,
@@ -88,6 +95,7 @@ def _request(repo: str, branch: str, files: tuple[TreeFile, ...], message: str =
         author_name='inmind-hub e2e',
         author_email='e2e@inmind-hub.local',
         policy=GitattributesPolicy.AUTO,
+        mode=mode,
     )
 
 
@@ -198,13 +206,53 @@ def test_default_branch_commit_and_restore(config, repo):
         assert branch_head(config, repo, default_branch) == original_head
 
 
+def test_orphan_default_branch_and_restore(config, repo):
+    """默认分支也允许 orphan 非快进更新为无父新根；结束时恢复原 HEAD。"""
+    resp = rest_request(config, 'GET', f'/api/v1/repos/{quote(repo, safe="/")}')
+    resp.raise_for_status()
+    default_branch = resp.json()['default_branch']
+    branch_info = rest_request(
+        config, 'GET', f'/api/v1/repos/{quote(repo, safe="/")}/branches/{quote(default_branch, safe="")}'
+    )
+    branch_info.raise_for_status()
+    if branch_info.json().get('protected', False):
+        pytest.skip('默认分支受保护，不在真实环境执行写入/恢复测试')
+
+    original_head = branch_head(config, repo, default_branch)
+    try:
+        outcome = DulwichCommitter(config).commit(
+            _request(
+                repo,
+                default_branch,
+                (TreeFile('orphan-default-e2e.txt', b'temporary fresh root\n'),),
+                message='e2e orphan default branch',
+                mode='orphan',
+            )
+        )
+        assert outcome.created is False
+        assert outcome.base_commit is None
+        assert outcome.commit_sha != original_head
+        assert branch_head(config, repo, default_branch) == outcome.commit_sha
+        assert raw_file(config, repo, default_branch, 'orphan-default-e2e.txt').content == b'temporary fresh root\n'
+        commit_resp = rest_request(
+            config, 'GET', f'/api/v1/repos/{quote(repo, safe="/")}/git/commits/{outcome.commit_sha}'
+        )
+        commit_resp.raise_for_status()
+        assert commit_resp.json()['parents'] == []
+    finally:
+        if branch_head(config, repo, default_branch) != original_head:
+            _force_reset_branch(config, repo, default_branch, original_head)
+        assert branch_head(config, repo, default_branch) == original_head
+
+
 # ---------------------------------------------------------------------------
 # 用例 4：保护分支拒绝（预期 GiteaPushRejected，服务端不留写入）
 # ---------------------------------------------------------------------------
 
 
-def test_protected_branch_push_rejected(config, repo):
-    """保护分支写入 → spike/protected 应被服务端拒绝。
+@pytest.mark.parametrize('mode', ['commit', 'orphan'])
+def test_protected_branch_push_rejected(config, repo, mode):
+    """保护分支的普通提交和 orphan 写入 → spike/protected 应被服务端拒绝。
 
     C13 spike 实测映射：ref_status="pre-receive hook declined"，
     SDK 层归类为 GiteaPushRejected。若未来保护规则被放宽导致推送
@@ -212,8 +260,9 @@ def test_protected_branch_push_rejected(config, repo):
     """
     original_head = branch_head(config, repo, PROTECTED_BRANCH)
     try:
-        DulwichCommitter(config).commit(_request(repo, PROTECTED_BRANCH, (TreeFile('blocked.txt', b'x\n'),)))
+        DulwichCommitter(config).commit(_request(repo, PROTECTED_BRANCH, (TreeFile('blocked.txt', b'x\n'),), mode=mode))
     except GiteaPushRejected:
+        assert branch_head(config, repo, PROTECTED_BRANCH) == original_head
         return  # 预期路径：服务端拒绝了分支写入
 
     # —— 意外路径：服务端接受了推送 ——

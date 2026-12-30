@@ -89,7 +89,7 @@ def test_upload_builder_builds_files_request(tmp_path: Path):
         .files(files)
         .message('publish')
         .author(*AUTHOR)
-        .mode(inmind_hub.UploadMode.REPLACE)
+        .mode(inmind_hub.UploadMode.COMMIT)
         .policy(inmind_hub.GitattributesPolicy.CUSTOM)
         .gitattributes_content(b'*.bin filter=lfs diff=lfs merge=lfs -text\n')
         .committer(committer)
@@ -104,7 +104,7 @@ def test_upload_builder_builds_files_request(tmp_path: Path):
     assert request.message == 'publish'
     assert request.author_name == AUTHOR[0]
     assert request.author_email == AUTHOR[1]
-    assert request.mode is inmind_hub.UploadMode.REPLACE
+    assert request.mode is inmind_hub.UploadMode.COMMIT
     assert request.policy is inmind_hub.GitattributesPolicy.CUSTOM
     assert request.gitattributes_content == b'*.bin filter=lfs diff=lfs merge=lfs -text\n'
     assert request.committer is committer
@@ -133,7 +133,7 @@ def test_upload_builder_builds_directory_request_with_default_mode(tmp_path: Pat
         'a.txt': root / 'a.txt',
         'nested/b.txt': root / 'nested/b.txt',
     }
-    assert request.mode is inmind_hub.UploadMode.REPLACE
+    assert request.mode is inmind_hub.UploadMode.COMMIT
     assert request.policy is inmind_hub.GitattributesPolicy.AUTO
 
 

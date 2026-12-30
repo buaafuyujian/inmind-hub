@@ -113,7 +113,7 @@ def test_coerce_download_rejects_branch_and_commit_together(httpserver, tmp_path
         coerce_download_request(make_config(httpserver), 'owner/repo', 'main', tmp_path, None, None, None, 'a' * 40)
 
 
-def coerce_upload(config, files, mode='replace', **kwargs):
+def coerce_upload(config, files, mode='commit', **kwargs):
     return coerce_upload_request(
         config,
         'owner/repo',
@@ -138,16 +138,16 @@ def test_coerce_upload_from_positional(httpserver, tmp_path):
 
     assert request.config is cfg
     assert request.branch == 'out'
-    assert request.mode == 'replace'
+    assert request.mode == 'commit'
     assert request.policy is inmind_hub.GitattributesPolicy.AUTO
     assert request.files is files
 
 
-@pytest.mark.parametrize('mode', [None, 'replace', inmind_hub.UploadMode.REPLACE])
+@pytest.mark.parametrize('mode', [None, 'commit', inmind_hub.UploadMode.COMMIT])
 def test_coerce_upload_accepts_string_enum_and_default(httpserver, tmp_path, mode):
     request = coerce_upload(make_config(httpserver), {'note.txt': tmp_path / 'note.txt'}, mode=mode)
 
-    assert request.mode is inmind_hub.UploadMode.REPLACE
+    assert request.mode is inmind_hub.UploadMode.COMMIT
 
 
 def upload_request(server, tmp_path, **kwargs):
@@ -208,10 +208,30 @@ def test_coerce_upload_requires_files(httpserver):
         coerce_upload(make_config(httpserver), None)
 
 
-@pytest.mark.parametrize('mode', ['merge', inmind_hub.UploadMode.MERGE])
-def test_coerce_upload_accepts_merge(httpserver, mode):
+@pytest.mark.parametrize('mode', ['overlay', inmind_hub.UploadMode.OVERLAY])
+def test_coerce_upload_accepts_overlay(httpserver, mode):
     request = coerce_upload(make_config(httpserver), {'note.txt': Path('note.txt')}, mode=mode)
-    assert request.mode is inmind_hub.UploadMode.MERGE
+    assert request.mode is inmind_hub.UploadMode.OVERLAY
+
+
+@pytest.mark.parametrize('mode', ['orphan', inmind_hub.UploadMode.ORPHAN])
+def test_coerce_upload_accepts_orphan(httpserver, mode):
+    request = coerce_upload(make_config(httpserver), {'note.txt': Path('note.txt')}, mode=mode)
+    assert request.mode is inmind_hub.UploadMode.ORPHAN
+
+
+def test_upload_mode_exposes_only_the_three_new_names():
+    assert [(item.name, item.value) for item in inmind_hub.UploadMode] == [
+        ('COMMIT', 'commit'),
+        ('OVERLAY', 'overlay'),
+        ('ORPHAN', 'orphan'),
+    ]
+
+
+@pytest.mark.parametrize('mode', ['replace', 'merge'])
+def test_coerce_upload_rejects_legacy_mode_names(httpserver, tmp_path, mode):
+    with pytest.raises(ValueError, match='支持 mode="commit"、"overlay" 或 "orphan"'):
+        coerce_upload(make_config(httpserver), {'note.txt': tmp_path / 'note.txt'}, mode=mode)
 
 
 def test_coerce_upload_rejects_unknown_mode(httpserver, tmp_path):

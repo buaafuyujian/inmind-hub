@@ -1,4 +1,4 @@
-"""HF 风格分批上传的纯离线契约：策略选择、分批、replace/merge 与重跑跳过。"""
+"""HF 风格分批上传的纯离线契约：策略选择、分批、commit/overlay 与重跑跳过。"""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ class _RemoteState:
             self.fail_once_before = None
             raise RuntimeError('injected commit failure')
         previous = self.head
-        if request.mode == 'replace':
+        if request.mode == 'commit':
             self.entries = {}
         for item in request.files:
             data = item.content if isinstance(item.content, bytes) else Path(item.content).read_bytes()
@@ -104,7 +104,7 @@ def _files(tmp_path: Path, names: list[str], *, prefix: bytes = b'value-') -> di
     return paths
 
 
-async def _upload(config, state, files, *, mode='replace', committer=None):
+async def _upload(config, state, files, *, mode='commit', committer=None):
     backend = _FakeBackend(state)
     active = committer if committer is not None else _BuiltinCommitter(state)
     return await upload_files(
@@ -127,13 +127,13 @@ async def test_optimization_disabled_keeps_single_commit(tmp_path):
     outcome, backend = await _upload(_config(optimized=False), state, files)
 
     assert len(state.commits) == 1
-    assert state.commits[0].mode == 'replace'
+    assert state.commits[0].mode == 'commit'
     assert {item.path for item in state.commits[0].files} == set(files)
     assert outcome.commit_sha == state.head
     assert outcome.base_commit is None and outcome.branch_created is True
 
 
-async def test_enabled_replace_splits_and_reapplies_incrementally(tmp_path, monkeypatch):
+async def test_enabled_commit_splits_and_reapplies_incrementally(tmp_path, monkeypatch):
     monkeypatch.setattr(batched, '_MAX_BATCH_FILES', 2)
     state = _RemoteState()
     files = _files(tmp_path, ['a.txt', 'b.txt', 'c.txt', 'd.txt', 'e.txt'])
@@ -145,15 +145,15 @@ async def test_enabled_replace_splits_and_reapplies_incrementally(tmp_path, monk
         'Upload folder using huggingface_hub (part 2)',
         'Upload folder using huggingface_hub (part 3)',
     ]
-    # 新分支无旧条目需要清理，全部批次都可增量 merge；最终树仍为上传清单。
-    assert [request.mode for request in state.commits] == ['merge', 'merge', 'merge']
+    # 新分支无旧条目需要清理，全部批次都可增量 overlay；最终树仍为上传清单。
+    assert [request.mode for request in state.commits] == ['overlay', 'overlay', 'overlay']
     assert set(state.entries) == set(files)
     assert outcome.commit_sha == state.head
     assert outcome.base_commit is None and outcome.branch_created is True
     assert isinstance(outcome, UploadOutcome)
 
 
-async def test_enabled_replace_cleans_old_files_once_then_merges(tmp_path, monkeypatch):
+async def test_enabled_commit_cleans_old_files_once_then_overlays(tmp_path, monkeypatch):
     monkeypatch.setattr(batched, '_MAX_BATCH_FILES', 2)
     old_sha = '1' * 40
     state = _RemoteState(
@@ -163,23 +163,23 @@ async def test_enabled_replace_cleans_old_files_once_then_merges(tmp_path, monke
     files = _files(tmp_path, ['a.txt', 'b.txt', 'c.txt'])
     outcome, _ = await _upload(_config(), state, files)
 
-    assert [request.mode for request in state.commits] == ['replace', 'merge']
+    assert [request.mode for request in state.commits] == ['commit', 'overlay']
     assert 'stale.txt' not in state.entries
     assert set(state.entries) == set(files)
     assert outcome.base_commit == 'a' * 40
     assert outcome.branch_created is False
 
 
-async def test_enabled_merge_preserves_old_files_across_batches(tmp_path, monkeypatch):
+async def test_enabled_overlay_preserves_old_files_across_batches(tmp_path, monkeypatch):
     monkeypatch.setattr(batched, '_MAX_BATCH_FILES', 2)
     state = _RemoteState(
         head='a' * 40,
         entries={'old.txt': RemoteTreeEntry('old.txt', 0o100644, '2' * 40)},
     )
     files = _files(tmp_path, ['a.txt', 'b.txt', 'c.txt'])
-    outcome, _ = await _upload(_config(), state, files, mode='merge')
+    outcome, _ = await _upload(_config(), state, files, mode='overlay')
 
-    assert [request.mode for request in state.commits] == ['merge', 'merge']
+    assert [request.mode for request in state.commits] == ['overlay', 'overlay']
     assert set(state.entries) == {'old.txt', 'a.txt', 'b.txt', 'c.txt'}
     assert outcome.base_commit == 'a' * 40
 
@@ -202,7 +202,7 @@ async def test_rerun_skips_completed_content_without_task_id(tmp_path, monkeypat
     third, _ = await _upload(_config(), state, files)
     assert len(state.commits) == 4
     assert [item.path for item in state.commits[-1].files] == ['c.txt']
-    assert state.commits[-1].mode == 'merge'
+    assert state.commits[-1].mode == 'overlay'
     assert third.base_commit == second.commit_sha
     expected = hashlib.sha1(b'blob 15\0changed-content').hexdigest()
     assert state.entries['c.txt'].sha == expected
@@ -260,11 +260,11 @@ async def test_replace_cleanup_finished_before_failure_rerun_does_not_delete_pro
 
     with pytest.raises(RuntimeError, match='injected commit failure'):
         await _upload(_config(), state, files)
-    assert [request.mode for request in state.commits] == ['replace']
+    assert [request.mode for request in state.commits] == ['commit']
     assert set(state.entries) == {'a.txt', 'b.txt'}
 
     resumed, _ = await _upload(_config(), state, files)
-    assert [request.mode for request in state.commits] == ['replace', 'merge']
+    assert [request.mode for request in state.commits] == ['commit', 'overlay']
     assert [item.path for item in state.commits[-1].files] == ['c.txt']
     assert set(state.entries) == set(files)
     # 重跑的基准是本次调用开始时的目标头（首个检查点），不是最初被替换的历史头。

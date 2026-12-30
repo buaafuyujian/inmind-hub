@@ -146,7 +146,7 @@ class AsyncClient:
         message: str,
         author_name: str,
         author_email: str,
-        mode: str | UploadMode = UploadMode.REPLACE,
+        mode: str | UploadMode = UploadMode.COMMIT,
         policy: GitattributesPolicy | None = None,
         gitattributes_content: bytes | None = None,
         gitignore_content: str | bytes | None = None,

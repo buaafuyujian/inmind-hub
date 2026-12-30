@@ -1,9 +1,10 @@
 """提交器契约：请求/结果/仓库快照/协议定义（C14）。
 
 提交器负责 git 层的最后一步：把调用方准备好的小文件（普通文本、LFS
-pointer、.gitattributes）写成一棵新提交树；replace 整树替换，merge 保留未冲突旧条目。
-已存在分支以目标 HEAD 为父提交并延续历史；
-新分支从无父根提交开始。
+pointer、.gitattributes）写成一棵新提交树；commit 发布完整新树，overlay 保留未冲突旧条目，
+orphan 把完整新树发布为无父新根并丢弃旧历史。
+commit、overlay 在已存在分支上以目标 HEAD 为父提交并延续历史；
+新分支以及任意分支上的 orphan 从无父根提交开始。
 
 设计决策（对应 docs/08 与 C13 spike 结论）：
 
@@ -33,7 +34,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Literal, Protocol, cast
 
-CommitMode = Literal['replace', 'merge']
+CommitMode = Literal['commit', 'overlay', 'orphan']
 
 
 class GitattributesPolicy(Enum):
@@ -73,9 +74,11 @@ class CommitRequest:
     """一次提交的全部输入。
 
     repo 为 owner/repo；branch 为目标分支（默认分支也允许写入）；
-    mode='replace' 时 files 是整棵树的完整清单；mode='merge' 时 files 是本次
+    mode='commit' 时 files 是整棵树的完整清单；mode='overlay' 时 files 是本次
     新增/覆盖清单，目标分支上未冲突的旧条目由 Committer 按 base tree 保留。
-    已存在分支以目标 HEAD 为父提交，新分支创建无父根提交；
+    mode='orphan' 时 files 是完整清单，且新提交始终没有父提交，目标任务分支不再
+    保留旧历史。commit、overlay 在已存在分支上以目标 HEAD 为父提交；新分支以及
+    任意分支上的 orphan 创建无父根提交；
     message / author_name / author_email 原样写入提交对象。
 
     extra_lfs_patterns 是阈值兜底的产物：编排层把"大小达到 lfs_threshold
@@ -96,7 +99,7 @@ class CommitRequest:
     policy: GitattributesPolicy = GitattributesPolicy.AUTO
     gitattributes_content: bytes | None = None  # 仅 policy=CUSTOM 时读取
     extra_lfs_patterns: tuple[str, ...] = ()  # 仅 policy=AUTO 时追加渲染
-    mode: CommitMode = 'replace'  # replace=整树替换；merge=保留未冲突的旧树条目
+    mode: CommitMode = 'commit'  # commit=完整新树；overlay=保留未冲突旧树条目；orphan=完整新树且无父
 
 
 @dataclass(frozen=True)
@@ -148,7 +151,7 @@ class RemoteTreeRepoApi(RepoApi, Protocol):
 
 
 class MergeRepoApi(RemoteTreeRepoApi, Protocol):
-    """merge 专用只读能力；replace 不要求自定义后端实现 remote_file。"""
+    """overlay 专用只读能力；commit、orphan 不要求自定义后端实现 remote_file。"""
 
     def remote_file(self, repo: str, commit: str, path: str) -> bytes | None:
         """读取少量需要合并内容的远端文件；不存在时返回 None。"""
@@ -156,22 +159,21 @@ class MergeRepoApi(RemoteTreeRepoApi, Protocol):
 
 
 def require_remote_tree_api(api: RepoApi) -> RemoteTreeRepoApi:
-    """把远端核验能力检查收口到一处，不引入 merge 的 remote_file 要求。"""
+    """把远端核验能力检查收口到一处，不引入 overlay 的 remote_file 要求。"""
     if not callable(getattr(api, 'remote_tree', None)):
         raise ValueError('当前后端不支持远端核验所需的 remote_tree')
     return cast(RemoteTreeRepoApi, api)
 
 
 def require_merge_api(api: RepoApi) -> MergeRepoApi:
-    """把 merge 能力检查收口到一处；replace 永远不调用本函数。"""
+    """把 overlay 所需的只读能力检查收口到一处；commit、orphan 不调用本函数。"""
     try:
         require_remote_tree_api(api)
     except ValueError:
-        # merge 的公开错误契约保持不变，不能泄露为核验功能文案。
-        raise ValueError('当前后端不支持 merge 所需的 remote_tree / remote_file') from None
+        raise ValueError('当前后端不支持 overlay 所需的 remote_tree / remote_file') from None
     has_file = callable(getattr(api, 'remote_file', None))
     if not has_file:
-        raise ValueError('当前后端不支持 merge 所需的 remote_tree / remote_file')
+        raise ValueError('当前后端不支持 overlay 所需的 remote_tree / remote_file')
     return cast(MergeRepoApi, api)
 
 

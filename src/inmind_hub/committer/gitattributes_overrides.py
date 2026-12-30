@@ -493,7 +493,7 @@ def apply_auto_gitattributes(
     """仅对 AUTO 校正本次非属性 payload 的最终四项属性，返回新构树清单。
 
     ``files`` 必须已包含 AUTO 生成的最终根 ``.gitattributes``；``base_entries``
-    仅传入 merge 保留的基础树叶子。``read_base_file`` 只读取其中已经存在的
+    仅传入 overlay 保留的基础树叶子。``read_base_file`` 只读取其中已经存在的
     属性文件，用于保留旧行并判定继承值。``lfs_patterns`` 是编排层本次判定
     LFS 所用的有效 pattern（内置/自定义 + 阈值字面模式）；只有合法 pointer
     bytes 且路径确属该集合才按 pointer 处理，普通 bytes 不按内容嗅探。

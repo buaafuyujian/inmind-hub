@@ -17,9 +17,9 @@ from pathlib import Path
 
 import pytest
 import urllib3.exceptions
-from dulwich.client import HTTPUnauthorized, SendPackResult
+from dulwich.client import HTTPUnauthorized, SendPackResult, get_transport_and_path
 from dulwich.objects import Blob
-from dulwich.repo import MemoryRepo
+from dulwich.repo import MemoryRepo, Repo
 
 from inmind_hub.committer import (
     CommitRequest,
@@ -290,6 +290,94 @@ def test_default_branch_commit_allowed_and_preserves_parent():
     assert len(transport.pack_calls) == 1
 
 
+def test_orphan_existing_branch_builds_parentless_root_and_updates_ref(monkeypatch):
+    from inmind_hub.committer import dulwich_git as module
+
+    seen_parents = []
+    original = module.build_commit
+
+    def spy(store, tree_id, parents, *args):
+        seen_parents.append(list(parents))
+        return original(store, tree_id, parents, *args)
+
+    monkeypatch.setattr(module, 'build_commit', spy)
+    transport = FakeTransport(result=_ok_result(), advertised={REF: OLD_HEAD.encode()})
+    outcome = _committer(_snapshot_existing(), transport).commit(_request(mode='orphan'))
+
+    assert seen_parents == [[]]
+    assert outcome.commit_sha != OLD_HEAD
+    assert outcome.base_commit is None
+    assert outcome.created is False
+    assert bytes.fromhex(outcome.commit_sha) in transport.produced_shas
+    _path, update_refs, _gen = transport.pack_calls[0]
+    assert update_refs({REF: OLD_HEAD.encode()}) == {REF: outcome.commit_sha.encode()}
+
+
+def test_orphan_allowed_on_default_branch():
+    snapshot = _snapshot_existing()
+    transport = FakeTransport(result=_ok_result())
+
+    outcome = _committer(snapshot, transport).commit(_request(branch=snapshot.default_branch, mode='orphan'))
+
+    assert outcome.commit_sha != OLD_HEAD
+    assert outcome.base_commit is None
+    assert outcome.created is False
+    assert len(transport.pack_calls) == 1
+
+
+def test_orphan_new_branch_is_created_without_parent():
+    transport = FakeTransport(result=_ok_result(), advertised={REF: None})
+
+    outcome = _committer(_snapshot_new(), transport).commit(_request(mode='orphan'))
+
+    assert outcome.commit_sha != OLD_HEAD
+    assert outcome.base_commit is None
+    assert outcome.created is True
+    assert bytes.fromhex(outcome.commit_sha) in transport.produced_shas
+
+
+def test_orphan_aborts_when_branch_head_changed():
+    transport = FakeTransport(result=_ok_result(), advertised={REF: b'd' * 40})
+
+    with pytest.raises(GiteaBaseBranchChanged):
+        _committer(_snapshot_existing(), transport).commit(_request(mode='orphan'))
+    assert len(transport.pack_calls) == 1
+
+
+def test_orphan_updates_existing_ref_to_parentless_root_in_local_bare_repository(tmp_path):
+    """经真实 Dulwich send_pack 更新本地裸仓：已有非空历史也能比较更新到无父新根。"""
+    remote_path = tmp_path / 'remote.git'
+    bare = Repo.init_bare(remote_path, mkdir=True)
+    try:
+        store = bare.object_store
+        first = build_commit(store, build_tree(store, (('old.txt', b'one', 0o100644),)), [], 'old one', b'T <t@e>')
+        old = build_commit(store, build_tree(store, (('old.txt', b'two', 0o100644),)), [first], 'old two', b'T <t@e>')
+        bare.refs[REF] = old
+    finally:
+        bare.close()
+    snapshot = RepoSnapshot(
+        default_branch='main', base_commit=old.decode(), target_exists=True, target_head=old.decode()
+    )
+    committer = DulwichCommitter(
+        _config(reuse_identical_commit=True),
+        api=FakeApi(snapshot),
+        transport_factory=lambda repo: get_transport_and_path(str(remote_path)),
+    )
+
+    outcome = committer.commit(_request(mode='orphan'))
+
+    assert outcome.commit_sha != old.decode()
+    assert outcome.base_commit is None
+    assert outcome.created is False
+    assert 'old.txt' not in dict(outcome.expected_blobs)
+    check = Repo(str(remote_path))
+    try:
+        assert check.refs[REF].decode() == outcome.commit_sha
+        assert list(check[outcome.commit_sha.encode()].parents) == []
+    finally:
+        check.close()
+
+
 def test_snapshot_requested_before_push():
     snapshot = _snapshot_new()
     api = FakeApi(snapshot)
@@ -467,7 +555,7 @@ def test_build_tree_merges_remote_entries_and_skips_remote_objects():
             assert entry.sha.encode() not in objects
 
 
-def test_merge_replaces_file_and_directory_in_both_directions():
+def test_overlay_replaces_file_and_directory_in_both_directions():
     store = MemoryRepo().object_store
     base = (
         RemoteTreeEntry('file-to-dir', 0o100644, '1' * 40),
@@ -487,13 +575,13 @@ def test_merge_replaces_file_and_directory_in_both_directions():
     assert store[entries['dir-to-file'][1]].data == b'file-now'
 
 
-def test_merge_commit_reads_base_tree_and_preserves_old_attributes():
+def test_overlay_commit_reads_base_tree_and_preserves_old_attributes():
     remote = (RemoteTreeEntry('keep.txt', 0o100644, '1' * 40),)
     api = FakeMergeApi(_snapshot_existing(), remote, b'*.custom filter=lfs diff=lfs merge=lfs -text\n')
     transport = FakeTransport(result=_ok_result(), advertised={REF: OLD_HEAD.encode()})
     committer = DulwichCommitter(_config(), api=api, transport_factory=lambda repo: (transport, f'/{repo}'))
 
-    outcome = committer.commit(_request(mode='merge'))
+    outcome = committer.commit(_request(mode='overlay'))
 
     assert outcome.base_commit == OLD_HEAD
     assert api.tree_calls == [('fyjuser/fyj-test', OLD_HEAD)]
@@ -501,14 +589,14 @@ def test_merge_commit_reads_base_tree_and_preserves_old_attributes():
     assert b'1' * 40 not in transport.produced_shas
 
 
-def test_merge_rejects_backend_without_read_capabilities():
+def test_overlay_rejects_backend_without_read_capabilities():
     committer = _committer(_snapshot_existing(), FakeTransport())
-    with pytest.raises(ValueError, match='不支持 merge'):
-        committer.commit(_request(mode='merge'))
+    with pytest.raises(ValueError, match='不支持 overlay'):
+        committer.commit(_request(mode='overlay'))
 
 
 def test_merge_gitattributes_appends_only_missing_lines():
-    request = _request(mode='merge', extra_lfs_patterns=('"/literal.bin"',))
+    request = _request(mode='overlay', extra_lfs_patterns=('"/literal.bin"',))
     entries = _merge_gitattributes(
         request,
         ('*.bin',),
@@ -603,7 +691,7 @@ def test_auto_merge_reconciles_nested_lfs_pointer_without_creating_attribute():
     api = MappingMergeApi(_snapshot_existing(), entries, {'.gitattributes': None, 'sub/.gitattributes': old})
     transport = FakeTransport(result=_ok_result(), advertised={REF: OLD_HEAD.encode()})
     committer = DulwichCommitter(_config(), api=api, transport_factory=lambda repo: (transport, f'/{repo}'))
-    request = _request(mode='merge', files=(TreeFile('sub/big.bin', pointer),))
+    request = _request(mode='overlay', files=(TreeFile('sub/big.bin', pointer),))
 
     outcome = committer.commit(request)
     expected_attribute = old + b'"/big.bin" filter=lfs diff=lfs merge=lfs -text\n'
@@ -629,7 +717,7 @@ def test_auto_merge_adds_negative_only_to_existing_root_attribute(tmp_path):
     api = MappingMergeApi(_snapshot_existing(), entries, {'.gitattributes': old})
     transport = FakeTransport(result=_ok_result(), advertised={REF: OLD_HEAD.encode()})
     committer = DulwichCommitter(_config(), api=api, transport_factory=lambda repo: (transport, f'/{repo}'))
-    request = _request(mode='merge', files=(TreeFile('data/a.custom', local),))
+    request = _request(mode='overlay', files=(TreeFile('data/a.custom', local),))
 
     outcome = committer.commit(request)
     generated_root = _merge_gitattributes(request, _config().effective_lfs_patterns, base_content=old)[-1][1]
@@ -710,6 +798,12 @@ def test_invalid_mode_rejected():
     files = (TreeFile('a.txt', b'1', mode=0o100600),)
     with pytest.raises(ValueError):
         _committer(_snapshot_new(), FakeTransport()).commit(_request(files=files))
+
+
+@pytest.mark.parametrize('mode', ['replace', 'merge'])
+def test_legacy_commit_mode_rejected(mode):
+    with pytest.raises(ValueError, match='不支持的提交模式'):
+        _committer(_snapshot_new(), FakeTransport()).commit(_request(mode=mode))
 
 
 @pytest.mark.parametrize('author', [('bad\nname', 'a@b.c'), ('ok', 'bad<email>'), ('', 'a@b.c')])
@@ -821,7 +915,7 @@ def test_reuse_creates_commit_when_content_or_mode_differs(old_content, old_mode
     assert len(transport.pack_calls) == 1
 
 
-def test_reuse_identical_merge_also_returns_existing_head():
+def test_reuse_identical_overlay_also_returns_existing_head():
     content = b'merged same\n'
     entries = (_existing_blob_entry('note.txt', content), _existing_blob_entry('keep.txt', b'old'))
     api = FakeMergeApi(_snapshot_existing(), entries, None)
@@ -832,13 +926,38 @@ def test_reuse_identical_merge_also_returns_existing_head():
     request = _request(
         files=(TreeFile('note.txt', content),),
         policy=GitattributesPolicy.NONE,
-        mode='merge',
+        mode='overlay',
     )
 
     outcome = committer.commit(request)
 
     assert outcome.commit_sha == outcome.base_commit == OLD_HEAD
     assert transport.pack_calls == []
+
+
+def test_orphan_never_reuses_identical_head_or_reads_old_tree():
+    content = b'stable tree\n'
+    entries = (_existing_blob_entry('stale.txt', b'old'),)
+    api = FakeMergeApi(_snapshot_existing(), entries, b'*.txt filter=lfs\n')
+    transport = FakeTransport(result=_ok_result(), advertised={REF: OLD_HEAD.encode()})
+    committer = DulwichCommitter(
+        _config(reuse_identical_commit=True), api=api, transport_factory=lambda repo: (transport, f'/{repo}')
+    )
+    request = _request(
+        files=(TreeFile('note.txt', content),),
+        policy=GitattributesPolicy.NONE,
+        mode='orphan',
+    )
+
+    outcome = committer.commit(request)
+
+    assert outcome.commit_sha != OLD_HEAD
+    assert outcome.base_commit is None
+    assert outcome.created is False
+    assert dict(outcome.expected_blobs) == {'note.txt': Blob.from_string(content).id.decode()}
+    assert len(transport.pack_calls) == 1
+    assert api.tree_calls == []
+    assert api.file_calls == []
 
 
 def test_reuse_disabled_by_default_still_creates_new_commit_for_same_tree():

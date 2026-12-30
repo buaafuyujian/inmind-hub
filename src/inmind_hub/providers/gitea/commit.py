@@ -36,7 +36,7 @@ def _raise_for_status(resp: httpx.Response) -> None:
 class GiteaCommitBackend:
     """Gitea 上传提交后端：同步读取仓库快照，异步核对提交结果。
 
-    同时实现 RepoApi、MergeRepoApi 与 CommitProbe；merge 只读 tree/raw 也在这里适配，
+    同时实现 RepoApi、MergeRepoApi 与 CommitProbe；overlay 只读 tree/raw 也在这里适配，
     下载元数据仍由 GiteaProvider 负责。
     每次请求自建客户端，无需 close 生命周期，随方法调用即用即弃。
 
@@ -76,7 +76,7 @@ class GiteaCommitBackend:
         )
 
     def remote_tree(self, repo: str, commit: str) -> tuple[RemoteTreeEntry, ...]:
-        """读取 merge 所需的完整远端叶子树；截断时拒绝冒险继续。"""
+        """读取 overlay 所需的完整远端叶子树；截断时拒绝冒险继续。"""
         if not valid_commit(commit):
             raise InvalidProviderResponse()
         quoted_repo = quote(repo, safe='/')
@@ -85,7 +85,7 @@ class GiteaCommitBackend:
             params={'recursive': 'true'},
         )
         if not isinstance(payload.get('tree'), list) or payload.get('truncated') is not False:
-            raise InvalidProviderResponse('merge 需要完整且未截断的远端文件树')
+            raise InvalidProviderResponse('overlay 需要完整且未截断的远端文件树')
         entries: list[RemoteTreeEntry] = []
         seen: set[str] = set()
         for row in payload['tree']:
@@ -117,7 +117,7 @@ class GiteaCommitBackend:
         return tuple(entries)
 
     def remote_file(self, repo: str, commit: str, path: str) -> bytes | None:
-        """读取根 .gitattributes 等小型文本；限制大小，避免 merge 意外拉大响应。"""
+        """读取根 .gitattributes 等小型文本；限制大小，避免 overlay 意外拉大响应。"""
         if not valid_commit(commit) or not valid_relative_path(path):
             raise InvalidProviderResponse()
         response = self._request(
@@ -132,7 +132,7 @@ class GiteaCommitBackend:
             # 网关或登录页的 200 HTML 不能被当作 .gitattributes 写入提交。
             raise InvalidProviderResponse('远端文本响应格式无效')
         if len(response.content) > 1024 * 1024:
-            raise InvalidProviderResponse('用于 merge 的远端文本超过 1 MiB')
+            raise InvalidProviderResponse('用于 overlay 的远端文本超过 1 MiB')
         return response.content
 
     # ---- REST 小工具 ----

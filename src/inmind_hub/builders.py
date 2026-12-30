@@ -106,7 +106,7 @@ class UploadBuilder:
         self._message: str | None = None
         self._author_name: str | None = None
         self._author_email: str | None = None
-        self._mode: str | UploadMode = UploadMode.REPLACE
+        self._mode: str | UploadMode = UploadMode.COMMIT
         self._policy = GitattributesPolicy.AUTO
         self._gitattributes_content: bytes | None = None
         self._gitignore_content: str | bytes | None = None

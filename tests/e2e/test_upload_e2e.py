@@ -30,6 +30,8 @@ from __future__ import annotations
 import hashlib
 import os
 import uuid
+from dataclasses import replace
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -37,7 +39,7 @@ import pytest
 from inmind_hub.config import HubConfig
 from inmind_hub.sync import download as sync_download
 from inmind_hub.sync import upload as sync_upload
-from tests.e2e.support import authorized_headers, branch_head, delete_branch, raw_file
+from tests.e2e.support import authorized_headers, branch_head, delete_branch, raw_file, rest_request
 
 pytestmark = pytest.mark.e2e
 
@@ -106,6 +108,25 @@ def _assert_lfs_object_stored(config: HubConfig, repo: str, oid: str, size: int)
     assert response.status_code == 200, f'LFS 实体未落地，verify HTTP {response.status_code}'
 
 
+def _commit_parents(config: HubConfig, repo: str, sha: str) -> list[str]:
+    """经服务端提交接口读取父提交 SHA；只返回标识，不输出响应正文。"""
+    response = rest_request(config, 'GET', f'/api/v1/repos/{quote(repo, safe="/")}/git/commits/{quote(sha, safe="")}')
+    response.raise_for_status()
+    return [item['sha'] for item in response.json()['parents']]
+
+
+def _reachable_commits(config: HubConfig, repo: str, branch: str) -> list[str]:
+    """从目标分支头沿真实提交历史读取 SHAs，用于确认旧版本已不可达。"""
+    response = rest_request(
+        config,
+        'GET',
+        f'/api/v1/repos/{quote(repo, safe="/")}/commits',
+        params={'sha': branch, 'limit': 50, 'page': 1},
+    )
+    response.raise_for_status()
+    return [item['sha'] for item in response.json()]
+
+
 # ---------------------------------------------------------------------------
 # 用例 1：非 LFS 小文件全链路（fyjuser/fyj-test）
 # ---------------------------------------------------------------------------
@@ -127,7 +148,7 @@ def test_upload_small_files_full_chain(config, repo, temp_branch, tmp_path):
         message=MESSAGE,
         author_name=AUTHOR[0],
         author_email=AUTHOR[1],
-        mode='replace',
+        mode='commit',
     )
 
     assert outcome.branch_created is True
@@ -147,7 +168,7 @@ def test_upload_small_files_full_chain(config, repo, temp_branch, tmp_path):
         message=f'{MESSAGE} (overwrite)',
         author_name=AUTHOR[0],
         author_email=AUTHOR[1],
-        mode='replace',
+        mode='commit',
     )
     assert second.branch_created is False
     assert second.base_commit == outcome.commit_sha
@@ -160,6 +181,81 @@ def test_upload_small_files_full_chain(config, repo, temp_branch, tmp_path):
     assert by_path['README.md'].local == tmp_path / 'downloaded-small' / 'README.md'
     assert by_path['README.md'].local.read_bytes() == readme.read_bytes()
     assert 'data/records.jsonl' not in by_path
+
+
+def test_orphan_replaces_existing_branch_history_on_real_repo(config, repo, temp_branch, tmp_path):
+    """已有分支多提交历史 → orphan 发布无父新根；相同树也不复用旧提交，旧版本不再可达。"""
+    readme = tmp_path / 'README.md'
+    old_file = tmp_path / 'old.txt'
+    readme.write_bytes(b'# first\n')
+    old_file.write_bytes(b'old only\n')
+    first = sync_upload(
+        config,
+        repo,
+        temp_branch,
+        {'README.md': readme, 'old.txt': old_file},
+        message=f'{MESSAGE} orphan baseline',
+        author_name=AUTHOR[0],
+        author_email=AUTHOR[1],
+        mode='commit',
+    )
+    readme.write_bytes(b'# current tree\n')
+    second = sync_upload(
+        config,
+        repo,
+        temp_branch,
+        {'README.md': readme},
+        message=f'{MESSAGE} before orphan',
+        author_name=AUTHOR[0],
+        author_email=AUTHOR[1],
+        mode='commit',
+    )
+    assert first.branch_created is True
+    assert second.base_commit == first.commit_sha
+    assert _commit_parents(config, repo, second.commit_sha) == [first.commit_sha]
+    assert len(_reachable_commits(config, repo, temp_branch)) == 2
+
+    # 即使打开同树复用，orphan 也必须创建新的无父提交；最终文件树与第二版相同。
+    orphan_config = replace(config, reuse_identical_commit=True)
+    orphan = sync_upload(
+        orphan_config,
+        repo,
+        temp_branch,
+        {'README.md': readme},
+        message=f'{MESSAGE} orphan one',
+        author_name=AUTHOR[0],
+        author_email=AUTHOR[1],
+        mode='orphan',
+    )
+    assert orphan.branch_created is False
+    assert orphan.base_commit is None
+    assert orphan.commit_sha not in {first.commit_sha, second.commit_sha}
+    assert branch_head(config, repo, temp_branch) == orphan.commit_sha
+    assert _commit_parents(config, repo, orphan.commit_sha) == []
+    assert _reachable_commits(config, repo, temp_branch) == [orphan.commit_sha]
+    assert raw_file(config, repo, temp_branch, 'README.md').content == b'# current tree\n'
+    assert raw_file(config, repo, temp_branch, 'old.txt').status_code == 404
+
+    again = sync_upload(
+        orphan_config,
+        repo,
+        temp_branch,
+        {'README.md': readme},
+        message=f'{MESSAGE} orphan two',
+        author_name=AUTHOR[0],
+        author_email=AUTHOR[1],
+        mode='orphan',
+    )
+    assert again.base_commit is None
+    assert again.commit_sha != orphan.commit_sha
+    assert branch_head(config, repo, temp_branch) == again.commit_sha
+    assert _commit_parents(config, repo, again.commit_sha) == []
+    assert _reachable_commits(config, repo, temp_branch) == [again.commit_sha]
+
+    downloaded = sync_download(config, repo, temp_branch, tmp_path / 'downloaded-orphan')
+    by_path = {item.path: item for item in downloaded}
+    assert set(by_path) == {'README.md', '.gitattributes'}
+    assert by_path['README.md'].local.read_bytes() == b'# current tree\n'
 
 
 # ---------------------------------------------------------------------------
@@ -185,7 +281,7 @@ def test_upload_lfs_entity_full_chain(config, lfs_repo, temp_lfs_branch, tmp_pat
         message=MESSAGE,
         author_name=AUTHOR[0],
         author_email=AUTHOR[1],
-        mode='replace',
+        mode='commit',
     )
 
     assert outcome.uploaded == 1
@@ -241,7 +337,7 @@ def test_upload_lfs_reconciles_stored_object_after_response_lost(
         message=f'{MESSAGE} recover lost response',
         author_name=AUTHOR[0],
         author_email=AUTHOR[1],
-        mode='replace',
+        mode='commit',
     )
 
     assert dropped == 1
@@ -256,3 +352,52 @@ def test_upload_lfs_reconciles_stored_object_after_response_lost(
     downloaded = sync_download(config, lfs_repo, temp_lfs_branch, tmp_path / 'downloaded-recovered-lfs')
     by_path = {item.path: item for item in downloaded}
     assert by_path['images/recovered.png'].local.read_bytes() == content
+
+
+def test_orphan_lfs_full_chain_on_real_repo(config, lfs_repo, temp_lfs_branch, tmp_path):
+    """orphan 同样支持 LFS：旧的普通/LFS 文件不再出现在新根，新实体真实上传并可下载。"""
+    old_content = bytes(range(256)) * 6 + uuid.uuid4().hex.encode()
+    old_image = tmp_path / 'old.png'
+    old_image.write_bytes(old_content)
+    baseline = sync_upload(
+        config,
+        lfs_repo,
+        temp_lfs_branch,
+        {'images/old.png': old_image},
+        message=f'{MESSAGE} lfs before orphan',
+        author_name=AUTHOR[0],
+        author_email=AUTHOR[1],
+        mode='commit',
+    )
+    assert baseline.branch_created is True
+
+    new_content = bytes(range(256)) * 7 + uuid.uuid4().hex.encode()
+    new_image = tmp_path / 'new.png'
+    new_image.write_bytes(new_content)
+    new_oid = hashlib.sha256(new_content).hexdigest()
+    orphan = sync_upload(
+        config,
+        lfs_repo,
+        temp_lfs_branch,
+        {'images/new.png': new_image},
+        message=f'{MESSAGE} lfs orphan',
+        author_name=AUTHOR[0],
+        author_email=AUTHOR[1],
+        mode='orphan',
+    )
+    assert orphan.branch_created is False
+    assert orphan.base_commit is None
+    assert orphan.uploaded == 1 and orphan.skipped == 0 and orphan.bytes_sent == len(new_content)
+    assert orphan.commit_sha != baseline.commit_sha
+    assert branch_head(config, lfs_repo, temp_lfs_branch) == orphan.commit_sha
+    assert _commit_parents(config, lfs_repo, orphan.commit_sha) == []
+    assert _reachable_commits(config, lfs_repo, temp_lfs_branch) == [orphan.commit_sha]
+    assert raw_file(config, lfs_repo, temp_lfs_branch, 'images/old.png').status_code == 404
+    pointer = (f'version https://git-lfs.github.com/spec/v1\noid sha256:{new_oid}\nsize {len(new_content)}\n').encode()
+    assert raw_file(config, lfs_repo, temp_lfs_branch, 'images/new.png').content == pointer
+    _assert_lfs_object_stored(config, lfs_repo, new_oid, len(new_content))
+
+    downloaded = sync_download(config, lfs_repo, temp_lfs_branch, tmp_path / 'downloaded-orphan-lfs')
+    by_path = {item.path: item for item in downloaded}
+    assert set(by_path) == {'images/new.png', '.gitattributes'}
+    assert by_path['images/new.png'].local.read_bytes() == new_content

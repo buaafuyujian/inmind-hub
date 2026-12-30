@@ -151,7 +151,7 @@ def test_sync_upload_via_package_facade(httpserver, tmp_path):
         message='publish',
         author_name=AUTHOR[0],
         author_email=AUTHOR[1],
-        mode=inmind_hub.UploadMode.REPLACE,
+        mode=inmind_hub.UploadMode.COMMIT,
         committer=fake,
     )
 
@@ -173,7 +173,7 @@ async def test_async_upload_via_package_facade(httpserver, tmp_path):
         message='publish',
         author_name=AUTHOR[0],
         author_email=AUTHOR[1],
-        mode='replace',
+        mode='commit',
         committer=fake,
     )
 
@@ -181,7 +181,7 @@ async def test_async_upload_via_package_facade(httpserver, tmp_path):
     assert len(fake.requests) == 1
 
 
-def test_upload_defaults_to_replace(httpserver, tmp_path):
+def test_upload_defaults_to_commit(httpserver, tmp_path):
     local = tmp_path / 'note.txt'
     local.write_bytes(b'hello\n')
     fake = FakeCommitter()

@@ -59,7 +59,7 @@ def upload(
     progress: TransferHandle | None = None,
     backend: HubBackend | None = None,
 ) -> UploadOutcome:
-    """同步上传文件映射；mode 默认为 'replace'。"""
+    """同步上传文件映射；mode 默认为 'commit'。"""
     _ensure_no_running_loop()
     return asyncio.run(
         upload_async(
@@ -89,7 +89,7 @@ def upload_directory(
     message: str,
     author_name: str,
     author_email: str,
-    mode: str | UploadMode = UploadMode.REPLACE,
+    mode: str | UploadMode = UploadMode.COMMIT,
     policy: GitattributesPolicy | None = None,
     gitattributes_content: bytes | None = None,
     gitignore_content: str | bytes | None = None,
@@ -97,7 +97,7 @@ def upload_directory(
     progress: TransferHandle | None = None,
     backend: HubBackend | None = None,
 ) -> UploadOutcome:
-    """同步递归上传目录；mode 默认为 'replace'。"""
+    """同步递归上传目录；mode 默认为 'commit'。"""
     _ensure_no_running_loop()
     return asyncio.run(
         upload_directory_async(

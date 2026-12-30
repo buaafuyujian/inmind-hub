@@ -2,9 +2,10 @@
 
 背景：用户确认上传侧不得依赖运行环境安装 git。初始语义：完整替换目标分支文件树；已存在分支以目标 HEAD 为父提交，新分支和空仓库使用无父根提交；默认分支允许写入并尊重分支保护，LFS 实体仍走 Python LFS 客户端。
 
-后续扩展保持 replace 为默认值，同时增加 merge：复用同一提交与推送链路，在构树阶段组合目标 HEAD
-的 base tree，保留未冲突旧条目。merge 不要求读取旧 blob，只引用远端 SHA；能力边界见
-`MergeRepoApi` 与 `supports_mode()`。以下 spike 记录仍描述方案选型时的初始 replace 实现。
+当前公开模式为 `commit`（默认）、`overlay`、`orphan`：前两者复用同一提交与推送链路；`overlay`
+在构树阶段组合目标 HEAD 的 base tree，保留未冲突旧条目，不读取旧 blob，只引用远端 SHA；`orphan`
+始终创建无父新根，不读取旧树或复用旧提交。能力边界见 `MergeRepoApi` 与 `supports_mode()`。
+以下 spike 记录保留方案选型时的历史称法 `replace`、`merge`，分别对应现在的 `commit`、`overlay`。
 
 git 提交实际传输的内容只有：pointer 文件（约 130 字节/个）、普通小文件、根 .gitattributes。pack 体积很小，纯 Python 构造完全可行。
 

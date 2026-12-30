@@ -107,7 +107,7 @@ def _commit(
     files: dict[str, bytes],
     message: str,
     *,
-    mode: CommitMode = 'replace',
+    mode: CommitMode = 'commit',
 ) -> CommitOutcome:
     request = CommitRequest(
         repo=repo,

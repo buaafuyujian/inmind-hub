@@ -11,8 +11,8 @@
 | --- | --- | --- |
 | `download()` | 同步下载分支的完整文件树或指定文件 | `list[DownloadedFile]` |
 | `download_async()` | 异步下载分支的完整文件树或指定文件 | `list[DownloadedFile]` |
-| `upload()` | 同步上传文件映射，支持 replace 与 merge | `UploadOutcome` |
-| `upload_async()` | 异步上传文件映射，支持 replace 与 merge | `UploadOutcome` |
+| `upload()` | 同步上传文件映射，支持 commit、overlay 与 orphan | `UploadOutcome` |
+| `upload_async()` | 异步上传文件映射，支持 commit、overlay 与 orphan | `UploadOutcome` |
 | `upload_directory()` | 同步递归上传本地目录 | `UploadOutcome` |
 | `upload_directory_async()` | 异步递归上传本地目录 | `UploadOutcome` |
 
@@ -34,8 +34,9 @@ Builder 只创建请求对象，不执行网络操作；将 `.build()` 的结果
 
 - `repo` 使用 `owner/name` 格式，例如 `owner/dataset`。
 - 下载的 `branch` 是分支名称。SDK 会先固定分支当前 HEAD，再下载同一提交快照。
-- `mode='replace'`（默认）完整替换目标文件树，未包含的旧文件会被删除；`mode='merge'`
-  覆盖同名、增加新文件并保留未选择的旧文件。两种模式都保留分支历史和 CAS 冲突保护。
+- `mode='commit'`（默认）把上传清单作为完整新文件树发布，未包含的旧文件从当前版本删除，历史保留；
+  `mode='overlay'` 覆盖同名、增加新文件并保留未选择的旧文件与历史；`mode='orphan'` 把完整清单发布为
+  无父新根，适用于任意分支，成功后目标任务分支不再可达旧历史。三种模式都保留快照旧头比对与并发冲突保护。
 - 同步函数不能在已经运行的事件循环中调用；Web 服务、notebook 等环境使用异步接口。
 - 仓库路径使用 `/` 分隔，不使用本地操作系统的路径分隔符。
 - 复杂调用优先使用请求对象；现有函数、Client 和 Builder 保持稳定，不再增加新的调用形态。
@@ -89,7 +90,7 @@ resolved = config.resolve()
 | `verify_remote` | `bool \| RemoteVerifyLevel \| None` | `OFF` | `INMIND_HUB_VERIFY_REMOTE` | 上传后核验深度；`resolve()` 后为枚举，旧 `True→METADATA`、`False→OFF` |
 | `single_file_download_mode` | `SingleFileDownloadMode \| None` | `RESUMABLE` | `INMIND_HUB_SINGLE_FILE_DOWNLOAD_MODE` | 单个未完成文件的落盘模式：`RESUMABLE` 保留固定碎片以支持跨调用续传；`ISOLATED` 每次下载调用使用独享临时文件，同调用重试仍续写，最终失败或取消清理，不再跨调用续传。两种模式校验通过后的最终替换都在直接覆盖失败时尝试备份恢复 |
 | `reuse_identical_commit` | `bool \| None` | `False` | `INMIND_HUB_REUSE_IDENTICAL_COMMIT` | 开启后，内置提交器发现最终完整树与目标 HEAD 相同则复用已有提交，不建提交/不推送/不核验 |
-| `hf_checkpointed_upload_optimization` | `bool \| None` | `False` | `INMIND_HUB_HF_CHECKPOINTED_UPLOAD_OPTIMIZATION` | 借鉴 Hugging Face 的可选分批检查点上传优化。开启后所有上传入口在内置 Gitea/Dulwich 提交器下逐批扫描、上传并直接提交到目标分支；支持 `replace`/`merge`。失败保留已成功批次，重跑按远端内容跳过已完成文件。自定义提交器自动回退单提交。无临时引用或任务标识 |
+| `hf_checkpointed_upload_optimization` | `bool \| None` | `False` | `INMIND_HUB_HF_CHECKPOINTED_UPLOAD_OPTIMIZATION` | 借鉴 Hugging Face 的可选分批检查点上传优化。开启后所有上传入口在内置 Gitea/Dulwich 提交器下逐批扫描、上传并直接提交到目标分支；支持 `commit`/`overlay`，`orphan` 与该开关互斥并在写入前拒绝。失败保留已成功批次，重跑按远端内容跳过已完成文件。自定义提交器自动回退单提交。无临时引用或任务标识 |
 | `cache_dir` | `str \| Path \| None` | `None` | `INMIND_HUB_CACHE_DIR` | 共享缓存根：普通大文件目录，同时保存按仓库／提交隔离的完整文件树元数据（完整列树后原子写入；损坏视为未命中，不保存 URL/凭证，不替代内容哈希校验）；也是 `cache_lfs_dir` 未设置时的 LFS 兼容回退目录。None=不启用磁盘列树缓存与普通缓存（仅设 `cache_lfs_dir` 时只开 LFS） |
 | `cache_lfs_dir` | `str \| Path \| None` | `None` | `INMIND_HUB_CACHE_LFS_DIR` | 显式 LFS 对象缓存目录；只填写它不启用普通文件缓存 |
 | `cache_size_threshold` | `int \| None` | `1048576` | `INMIND_HUB_CACHE_SIZE_THRESHOLD` | 普通非 LFS 文件的缓存阈值（字节），严格 `size > threshold`；`0` 缓存所有非空普通文件。显式设置非默认值但无 `cache_dir` 报错 |
@@ -279,7 +280,7 @@ outcome = inmind_hub.upload(
     message='Import dataset',
     author_name='Alice',
     author_email='alice@example.com',
-    mode='replace',
+    mode='commit',
 )
 ```
 
@@ -296,7 +297,7 @@ outcome = await inmind_hub.upload_async(
     message='Import dataset',
     author_name='Alice',
     author_email='alice@example.com',
-    mode='replace',
+    mode='commit',
 )
 ```
 
@@ -311,7 +312,7 @@ outcome = await inmind_hub.upload_async(
 | `message` | `str` | 是 | `None` | Git 提交信息 |
 | `author_name` | `str` | 是 | `None` | Git 提交作者名称 |
 | `author_email` | `str` | 是 | `None` | Git 提交作者邮箱 |
-| `mode` | `str \| UploadMode` | 否 | `UploadMode.REPLACE`（`'replace'`） | 支持 `'replace'` 与 `'merge'` 及对应枚举；省略时完整替换文件树 |
+| `mode` | `str \| UploadMode` | 否 | `UploadMode.COMMIT`（`'commit'`） | 支持 `'commit'`、`'overlay'`、`'orphan'` 及对应枚举；省略时发布完整新版本并保留历史 |
 | `policy` | `GitattributesPolicy \| None` | 否 | `None`，实际按 `AUTO` | `.gitattributes` 生成策略，详见第 10 节 |
 | `gitattributes_content` | `bytes \| None` | `CUSTOM` 策略时必填 | `None` | 自定义 `.gitattributes` 的完整字节内容；仅 `CUSTOM` 策略使用 |
 | `committer` | `Committer \| None` | 否 | `None` | 高级提交器注入点；`None` 时使用默认 Dulwich 提交器 |
@@ -331,26 +332,35 @@ files = [
 
 - 文件清单不能为空，本地路径必须是存在的普通文件。
 - 仓库路径必须是合法的相对路径，不允许路径逃逸、重复路径或 `.git` 路径段。
-- `mode='replace'` 不表示删除仓库历史：已有分支仍以当前 HEAD 为父提交，但旧文件不会自动保留。
-- `mode='merge'` 通过 base tree 引用旧对象，不要求下载整个仓库。Gitea 递归 tree 被截断时
+- `mode='commit'` 不删除仓库历史：已有分支仍以当前 HEAD 为父提交，只是清单外旧文件不再出现在当前版本。
+- `mode='overlay'` 通过 base tree 引用旧对象，不要求下载整个仓库。Gitea 递归 tree 被截断时
   会显式失败；AUTO 属性策略保留旧 `.gitattributes` 行并追加缺失规则。自定义 Committer
-  必须通过 `supports_mode('merge')` 明确声明支持，否则在上传前报错。
-- 目标分支不存在或仓库为空时，创建无父根提交。
-- 默认分支也允许上传，使用前应确认分支保护和数据覆盖风险。
+  必须通过 `supports_mode('overlay')` 明确声明支持，否则在上传前报错。
+- `mode='orphan'` 在上传清单之外不读取旧树、不继承旧属性、不复用相同树的旧提交；已有分支也创建无父新根。
+  写入前需由 Committer 通过 `supports_mode('orphan')` 声明支持，内置 Dulwich 已支持。服务端必须允许
+  对该分支做非快进更新，分支保护仍可拒绝；旧对象何时回收由服务端决定。它不能与
+  `hf_checkpointed_upload_optimization=True` 同时使用。
+- 目标分支不存在或仓库为空时，`commit`、`overlay`、`orphan` 都从无父根提交开始；默认分支允许使用三种模式。
+- `UploadOutcome.commit_sha` 是本次新提交；`orphan` 没有父提交，所以 `base_commit` 为 `None`，即使目标分支
+  原本已存在，`branch_created` 仍为 `False`。
 - 自定义 `backend` 的生命周期由调用方管理。
 
 ### 4.4 `UploadMode`
 
-`UploadMode` 是字符串枚举，当前只有一个成员：
+`UploadMode` 是字符串枚举，成员及语义：
 
-```python
-inmind_hub.UploadMode.REPLACE
-```
+| 枚举 | 字符串 | 文件范围 | 历史 |
+| --- | --- | --- | --- |
+| `UploadMode.COMMIT`（默认） | `'commit'` | 上传清单是完整新树，未列出的旧文件从当前版本删除 | 已存在分支保留历史，新提交以目标 HEAD 为父 |
+| `UploadMode.OVERLAY` | `'overlay'` | 只新增或覆盖清单路径，保留其他远端文件 | 已存在分支保留历史，新提交以目标 HEAD 为父 |
+| `UploadMode.ORPHAN` | `'orphan'` | 上传清单是完整新树 | 始终创建无父新根，目标任务分支旧历史不再可达 |
+
+旧字符串 `'replace'`、`'merge'` 及旧枚举成员已被直接移除，不再接受；分别改用 `commit`、`overlay`。
 
 以下三种写法等价：
 
 ```python
-# 省略 mode：默认完整替换
+# 省略 mode：默认 commit，发布完整新版本并保留历史
 outcome = inmind_hub.upload(
     config,
     'owner/dataset',
@@ -370,10 +380,10 @@ outcome = inmind_hub.upload(
     message='Import dataset',
     author_name='Alice',
     author_email='alice@example.com',
-    mode='replace',
+    mode='commit',
 )
 
-# 枚举形式
+# 枚举形式（也可显式选择 UploadMode.OVERLAY 或 UploadMode.ORPHAN）
 outcome = inmind_hub.upload(
     config,
     'owner/dataset',
@@ -382,7 +392,7 @@ outcome = inmind_hub.upload(
     message='Import dataset',
     author_name='Alice',
     author_email='alice@example.com',
-    mode=inmind_hub.UploadMode.REPLACE,
+    mode=inmind_hub.UploadMode.COMMIT,
 )
 ```
 
@@ -400,7 +410,7 @@ upload_directory(
     message,
     author_name,
     author_email,
-    mode=UploadMode.REPLACE,
+    mode=UploadMode.COMMIT,
     policy=None,
     gitattributes_content=None,
     committer=None,
@@ -421,7 +431,7 @@ outcome = inmind_hub.upload_directory(
     message='Import dataset',
     author_name='Alice',
     author_email='alice@example.com',
-    mode='replace',
+    mode='commit',
 )
 ```
 
@@ -440,7 +450,7 @@ outcome = await inmind_hub.upload_directory_async(
     message='Import dataset',
     author_name='Alice',
     author_email='alice@example.com',
-    mode='replace',
+    mode='commit',
 )
 ```
 
@@ -455,7 +465,7 @@ outcome = await inmind_hub.upload_directory_async(
 | `message` | `str` | 是 | 无 | Git 提交信息 |
 | `author_name` | `str` | 是 | 无 | Git 提交作者名称 |
 | `author_email` | `str` | 是 | 无 | Git 提交作者邮箱 |
-| `mode` | `str \| UploadMode` | 否 | `UploadMode.REPLACE`（`'replace'`） | 上传模式；字符串和枚举均可，省略时使用替换模式 |
+| `mode` | `str \| UploadMode` | 否 | `UploadMode.COMMIT`（`'commit'`） | 上传模式；字符串和枚举均可，省略时按 commit 处理 |
 | `policy` | `GitattributesPolicy \| None` | 否 | `None`，实际按 `AUTO` | `.gitattributes` 生成策略 |
 | `gitattributes_content` | `bytes \| None` | `CUSTOM` 时必填 | `None` | 自定义 `.gitattributes` 内容 |
 | `gitignore_content` | `str \| bytes \| None` | 否 | `None` | 目录无 `.gitignore` 时生成的自定义内容；已有文件优先 |
@@ -513,7 +523,7 @@ outcome = client.upload_directory(
     message='Import dataset',
     author_name='Alice',
     author_email='alice@example.com',
-    mode='replace',
+    mode='commit',
 )
 ```
 
@@ -568,7 +578,7 @@ request = inmind_hub.UploadRequest(
     message='Import dataset',
     author_name='Alice',
     author_email='alice@example.com',
-    mode='replace',
+    mode='commit',
 )
 outcome = inmind_hub.upload(request)
 # 或：outcome = await inmind_hub.upload_async(request)
@@ -583,7 +593,7 @@ outcome = inmind_hub.upload(request)
 | `message` | `str` | 必填 | Git 提交信息 |
 | `author_name` | `str` | 必填 | Git 提交作者名称 |
 | `author_email` | `str` | 必填 | Git 提交作者邮箱 |
-| `mode` | `str \| UploadMode` | `UploadMode.REPLACE` | 支持 `'replace'` 与 `'merge'` 及对应枚举 |
+| `mode` | `str \| UploadMode` | `UploadMode.COMMIT` | 支持 `'commit'`、`'overlay'`、`'orphan'` 及对应枚举 |
 | `policy` | `GitattributesPolicy` | `GitattributesPolicy.AUTO` | `.gitattributes` 生成策略 |
 | `gitattributes_content` | `bytes \| None` | `None` | 自定义 `.gitattributes` 内容 |
 | `committer` | `Committer \| None` | `None` | 自定义提交器 |
@@ -639,7 +649,7 @@ request = (
     .files({'README.md': Path('./local/README.md')})
     .message('Import dataset')
     .author('Alice', 'alice@example.com')
-    .mode(inmind_hub.UploadMode.REPLACE)  # 可省略，默认 replace
+    .mode(inmind_hub.UploadMode.COMMIT)  # 可省略，默认 commit
     .build()
 )
 
@@ -678,7 +688,7 @@ outcome = client.upload(request)
 | `directory(directory)` | `str \| Path` | 与文件映射二选一 | 设置待递归收集的本地目录 |
 | `message(message)` | `str` | 必填 | 设置 Git 提交信息 |
 | `author(author_name, author_email)` | 两个 `str` | 必填 | 一次设置提交作者名称和邮箱 |
-| `mode(mode)` | `str \| UploadMode` | `UploadMode.REPLACE` | 设置上传模式，接受 `'replace'`、`'merge'` 或对应枚举 |
+| `mode(mode)` | `str \| UploadMode` | `UploadMode.COMMIT` | 设置上传模式，接受 `'commit'`、`'overlay'`、`'orphan'` 或对应枚举 |
 | `policy(policy)` | `GitattributesPolicy` | `AUTO` | 设置 `.gitattributes` 策略 |
 | `gitattributes_content(content)` | `bytes` | `None` | 设置 `CUSTOM` 策略使用的完整内容 |
 | `committer(committer)` | `Committer` | `None` | 设置自定义提交器 |
@@ -756,7 +766,7 @@ outcome = inmind_hub.upload(
     message='Import dataset',
     author_name='Alice',
     author_email='alice@example.com',
-    mode='replace',
+    mode='commit',
     policy=inmind_hub.GitattributesPolicy.CUSTOM,
     gitattributes_content=b'*.bin filter=lfs diff=lfs merge=lfs -text\n',
 )
@@ -927,8 +937,8 @@ await backend.aclose()
 | `lfs_auth_headers()` | 返回 LFS Batch 认证请求头 |
 | `git_transport(repo)` | 创建 Git smart HTTP 传输及仓库路径 |
 | `snapshot(repo, branch)` | 同步读取上传前的仓库和分支快照 |
-| `remote_tree(repo, commit)` | 内置 Dulwich merge 读取 base tree；开启 verify_remote 时读取 candidate 完整树 |
-| `remote_file(repo, commit, path)` | 仅内置 Dulwich merge 需要：读取必要的远端文本；replace 不要求 |
+| `remote_tree(repo, commit)` | 内置 Dulwich 的 overlay 读取 base tree；开启 verify_remote 时读取 candidate 完整树 |
+| `remote_file(repo, commit, path)` | 仅内置 Dulwich 的 overlay 需要：读取必要的远端文本；commit、orphan 不要求 |
 | `head_equals(repo, branch, sha)` | 核对分支 HEAD 是否等于指定提交 |
 | `commit_parent(repo, sha)` | 查询指定提交的父提交 |
 
@@ -949,12 +959,13 @@ Provider 在 `branch`、`commit` 均未提供时明确报 `ValueError`，不会�
 会严格校验并规范化该字段；普通文件下载在替换正式文件前据此校验内容。自定义 Provider 无法
 提供时保留 `None` 即可，现有大小校验和 LFS OID 校验不变。
 
-### 13.4 merge 的 Committer 能力声明
+### 13.4 Committer 的模式能力声明
 
-`CommitMode` 是 `Literal['replace', 'merge']`。内置 DulwichCommitter 通过 `supports_mode()` 声明支持
-两种模式。自定义 Committer 未实现该方法或返回非 `True` 时按仅支持 replace 处理；请求 merge 会在
-LFS 上传前失败，避免旧实现静默删除未选择的远端文件。自定义 merge 提交器不强制实现 Gitea 的
-`MergeRepoApi`，其所需后端能力由实现者自行定义。
+`CommitMode` 是 `Literal['commit', 'overlay', 'orphan']`。内置 DulwichCommitter 通过 `supports_mode()` 声明支持
+三种模式。自定义 Committer 未实现该方法或返回非 `True` 时按仅支持默认 `commit` 处理；请求 `overlay`
+或 `orphan` 会在 LFS 上传前失败，避免旧实现静默改变文件范围或历史关系。自定义 `overlay`、`orphan`
+提交器不强制实现 Gitea 的 `MergeRepoApi`，其所需后端能力由实现者自行定义；`commit`、`orphan` 使用内置提交器时
+都不读取旧树。`orphan` 的结果未知恢复仍须遵守 `CommitOutcome`/`CommitProbe` 的候选提交核对契约。
 
 ### 13.5 verify_remote 的能力边界
 

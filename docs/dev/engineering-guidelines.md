@@ -137,7 +137,7 @@ src/inmind_hub/
 - 下载：全量（`paths=None`）必须保持“暂存校验后事务发布、精确镜像当前 commit”；显式 `paths` 保持增量保留；
   不改 `.inmind_hub` 元数据目录保留/恢复、manifest 版本 3 身份校验、`.part` 续传、缓存命中、atomic replace 或安全清理边界。
 - 上传：扫描（`uploader/scanning.py`）不阻塞事件循环；保持清单规整顺序、阈值兜底字面模式、LFS 指针/哈希、PUT 字节一致性、
-  Batch 去重/重试、`supports_mode`/merge/`verify_remote` 的既有能力边界、失败不回滚已上传实体、candidate 核对不盲目重试、
+  Batch 去重/重试、`supports_mode` 对 `commit`/`overlay`/`orphan` 的能力边界、`verify_remote`、失败不回滚已上传实体、candidate 核对不盲目重试、
   以及 `owned` Backend 关闭/注入 Backend 不关闭语义。
 - Gitea 适配器仍是唯一可用真实实现；GitLab 仅为骨架子包。新的 Provider/Committer 需求先审批契约与测试，不把未实现骨架接入默认流程。
 

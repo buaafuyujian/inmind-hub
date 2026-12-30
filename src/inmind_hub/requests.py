@@ -17,17 +17,18 @@ from .providers import HubBackend, RepoBackend
 class UploadMode(str, Enum):
     """上传模式；字符串枚举同时支持与字面量比较和序列化。"""
 
-    REPLACE = 'replace'  # 完整替换目标分支文件树
-    MERGE = 'merge'  # 覆盖同名并保留未选择的远端文件
+    COMMIT = 'commit'  # 上传清单作为完整新树，保留已有版本历史
+    OVERLAY = 'overlay'  # 只新增或覆盖清单中的路径，保留其他远端文件与历史
+    ORPHAN = 'orphan'  # 上传清单作为完整新树和无父新根，不保留已有版本历史
 
 
 def _parse_upload_mode(mode: str | UploadMode | None) -> UploadMode:
     if mode is None:
-        return UploadMode.REPLACE
+        return UploadMode.COMMIT
     try:
         return UploadMode(mode)
     except (TypeError, ValueError):
-        raise ValueError(f'不支持的上传模式: {mode!r}；支持 mode="replace" 或 mode="merge"') from None
+        raise ValueError(f'不支持的上传模式: {mode!r}；支持 mode="commit"、"overlay" 或 "orphan"') from None
 
 
 @dataclass(frozen=True)
@@ -55,7 +56,7 @@ class UploadRequest:
     message: str
     author_name: str
     author_email: str
-    mode: str | UploadMode = UploadMode.REPLACE
+    mode: str | UploadMode = UploadMode.COMMIT
     policy: GitattributesPolicy = GitattributesPolicy.AUTO
     gitattributes_content: bytes | None = None
     committer: Committer | None = None

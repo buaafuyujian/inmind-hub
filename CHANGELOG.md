@@ -7,6 +7,19 @@
 
 首个版本。行为契约以 docs/ 系列文档为准。
 
+### 破坏性变更
+
+- **上传模式直接改名并新增 `orphan`**：`UploadMode.REPLACE`（`'replace'`，默认）改为
+  `UploadMode.COMMIT`（`'commit'`），`UploadMode.MERGE`（`'merge'`）改为 `UploadMode.OVERLAY`
+  （`'overlay'`）；旧字符串和旧枚举成员不再接受，分别迁移为 `commit`、`overlay`。同步/异步函数、
+  Client、`UploadRequest`、`UploadBuilder` 与 CLI `--mode` 使用同一组名称。
+- 新增 `UploadMode.ORPHAN`（`'orphan'`）：把上传清单作为完整新树和无父新根发布，适用于包括默认分支
+  在内的任意分支；成功后目标任务分支不再可达旧历史。仍以快照旧分支头比较更新，并发改动或服务端
+  分支保护拒绝时失败；不复用相同树的旧提交，也不读取旧树作为基础。`UploadOutcome.base_commit`
+  因此为 `None`，`branch_created` 仍表示目标分支是否本次新建。仅内置 Gitea + Dulwich 默认支持；
+  自定义提交器必须通过 `supports_mode('orphan')` 显式声明。与
+  `hf_checkpointed_upload_optimization=True` 互斥并在写入前拒绝。旧对象由服务端按回收策略处理。
+
 ### 新增
 
 - **单文件下载落盘隔离模式与可靠替换**：新增公开枚举 `SingleFileDownloadMode`
