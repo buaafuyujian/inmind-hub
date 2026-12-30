@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 import uuid
 from pathlib import Path
 
@@ -199,3 +200,69 @@ def test_real_optimized_lfs_uploads_entities_by_batch_and_rerun_skips(
     )
     assert rerun.commit_sha == first.commit_sha == branch_head(config, lfs_repo, lfs_branch)
     assert rerun.uploaded == rerun.skipped == rerun.bytes_sent == 0
+
+
+def test_real_default_threshold_splits_300_files_and_rerun_creates_no_commit(config, repo, branch, tmp_path):
+    """不降低任何内部阈值：300 个普通小文件按默认 250 上限自然分成 250 + 50。"""
+    root = tmp_path / 'sources'
+    files = {}
+    expected = {}
+    for index in range(300):
+        relative = f'bulk/shard-{index:03d}.txt'
+        path = root / f'shard-{index:03d}.txt'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        content = f'entry-{index:03d}\n'.encode('ascii')
+        path.write_bytes(content)
+        files[relative] = path
+        expected[relative] = content
+    optimized = _RedactedHubConfig(
+        base_url=config.base_url,
+        token=config.token,
+        hf_checkpointed_upload_optimization=True,
+        backoff_base=0.05,
+        backoff_cap=0.1,
+    ).resolve(env={})
+
+    started = time.monotonic()
+    outcome = sync_upload(
+        optimized,
+        repo,
+        branch,
+        files,
+        message='default threshold acceptance',
+        author_name=AUTHOR[0],
+        author_email=AUTHOR[1],
+    )
+    first_elapsed = time.monotonic() - started
+    assert outcome.commit_sha == branch_head(config, repo, branch)
+    assert outcome.base_commit is None and outcome.branch_created is True
+    commits = rest_request(config, 'GET', f'/api/v1/repos/{repo}/commits', params={'sha': branch, 'limit': 10}).json()
+    assert [item['commit']['message'].splitlines()[0] for item in commits] == [
+        'default threshold acceptance (part 2)',
+        'default threshold acceptance',
+    ]
+    assert len(commits[0]['parents']) == 1 and commits[0]['parents'][0]['sha'] == commits[1]['sha']
+
+    downloaded = sync_download(config, repo, branch, tmp_path / 'downloaded')
+    actual = {item.path: item.local.read_bytes() for item in downloaded}
+    assert actual == {**expected, '.gitattributes': actual['.gitattributes']}
+
+    started = time.monotonic()
+    rerun = sync_upload(
+        optimized,
+        repo,
+        branch,
+        files,
+        message='default threshold acceptance',
+        author_name=AUTHOR[0],
+        author_email=AUTHOR[1],
+    )
+    rerun_elapsed = time.monotonic() - started
+    assert rerun.commit_sha == outcome.commit_sha == branch_head(config, repo, branch)
+    assert rerun.base_commit == outcome.commit_sha
+    assert rerun.branch_created is False
+    assert rerun.uploaded == rerun.skipped == rerun.bytes_sent == 0
+    after = rest_request(config, 'GET', f'/api/v1/repos/{repo}/commits', params={'sha': branch, 'limit': 10}).json()
+    assert [item['sha'] for item in after] == [item['sha'] for item in commits]
+    # 耗时只作本次验收记录，不作为跨网络环境的性能断言。
+    print(f'default-threshold acceptance: first={first_elapsed:.3f}s rerun={rerun_elapsed:.3f}s')
