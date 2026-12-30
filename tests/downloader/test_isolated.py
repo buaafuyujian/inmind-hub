@@ -257,9 +257,41 @@ async def test_both_modes_finalize_through_backup_fallback(httpserver, tmp_path,
         tmp_path,
         max_retries=0,
         single_file_download_mode=mode,
+        download_replace_retry_timeout=0,
     ) as downloader:
         downloader._client = stub  # type: ignore[assignment]
         await _stream(downloader, tmp_path)
 
+    assert destination.read_bytes() == PAYLOAD
+    assert list(tmp_path.iterdir()) == [destination]
+
+
+async def test_downloader_enables_async_replace_retry_from_config(httpserver, tmp_path, monkeypatch):
+    destination = tmp_path / 'weights.bin'
+    destination.write_bytes(b'old release')
+    real_replace = replacement.os.replace
+    calls = 0
+
+    def transient_failure(src, dst):
+        nonlocal calls
+        if Path(dst) == destination:
+            calls += 1
+            if calls == 1:
+                raise RuntimeError('temporary replace failure')
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(replacement.os, 'replace', transient_failure)
+    monkeypatch.setattr(replacement, '_REPLACE_RETRY_INTERVAL', 0.001)
+    stub = ScriptedClient([ScriptedResponse(200, {'ETag': '"v1"'}, chunks=[PAYLOAD])])
+    async with make_downloader(
+        httpserver,
+        tmp_path,
+        max_retries=0,
+        download_replace_retry_timeout=0.05,
+    ) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        await _stream(downloader, tmp_path)
+
+    assert calls == 2
     assert destination.read_bytes() == PAYLOAD
     assert list(tmp_path.iterdir()) == [destination]

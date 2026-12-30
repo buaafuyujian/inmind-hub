@@ -35,6 +35,7 @@ from ..config import (
     DEFAULT_CACHE_SIZE_THRESHOLD,
     DEFAULT_CHUNK_SIZE,
     DEFAULT_DOWNLOAD_LOCK_TIMEOUT,
+    DEFAULT_DOWNLOAD_REPLACE_RETRY_TIMEOUT,
     DEFAULT_LFS_USER_AGENT,
     DEFAULT_MAX_WORKERS,
     HubConfig,
@@ -109,18 +110,36 @@ class Downloader:
         self._download_lock_timeout = (
             DEFAULT_DOWNLOAD_LOCK_TIMEOUT if config.download_lock_timeout is None else config.download_lock_timeout
         )
+        self._download_replace_retry_timeout = (
+            DEFAULT_DOWNLOAD_REPLACE_RETRY_TIMEOUT
+            if config.download_replace_retry_timeout is None
+            else config.download_replace_retry_timeout
+        )
         # 重试策略快照（None 字段回落 retry 模块默认）；上传器 C15 复用同一策略
         self._retry = RetryPolicy.from_config(config)
         mode = config.single_file_download_mode
         self._single_file_download_mode = mode if mode is not None else SingleFileDownloadMode.RESUMABLE
         lfs_cache_dir = config.cache_lfs_dir or config.cache_dir
-        self._cache = LfsCache(Path(lfs_cache_dir), self._download_lock_timeout) if lfs_cache_dir else None
+        self._cache = (
+            LfsCache(
+                Path(lfs_cache_dir),
+                self._download_lock_timeout,
+                replace_retry_timeout=self._download_replace_retry_timeout,
+            )
+            if lfs_cache_dir
+            else None
+        )
         self._regular_cache: RegularFileCache | None = None
         if config.cache_dir:
             threshold = (
                 config.cache_size_threshold if config.cache_size_threshold is not None else DEFAULT_CACHE_SIZE_THRESHOLD
             )
-            self._regular_cache = RegularFileCache(Path(config.cache_dir), threshold, self._download_lock_timeout)
+            self._regular_cache = RegularFileCache(
+                Path(config.cache_dir),
+                threshold,
+                self._download_lock_timeout,
+                replace_retry_timeout=self._download_replace_retry_timeout,
+            )
         # progress=None 时创建私有句柄（默认隔离，多下载器并发互不干扰）；
         # 显式传入同一句柄则是调用方主动要求的聚合视图。
         self.progress = progress if progress is not None else TransferHandle()
@@ -190,6 +209,7 @@ class Downloader:
             follow_lfs_redirects=self._follow_lfs_redirects,
             max_redirect_hops=self._max_redirect_hops,
             mode=self._single_file_download_mode,
+            replace_retry_timeout=self._download_replace_retry_timeout,
         )
 
     async def _lfs_action(

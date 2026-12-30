@@ -20,6 +20,7 @@ class TestResolvePrecedence:
         assert cfg.connect_timeout == 10.0
         assert cfg.read_timeout == 60.0
         assert cfg.download_lock_timeout == 60.0
+        assert cfg.download_replace_retry_timeout == 1.0
         assert cfg.max_retries == 5
         assert cfg.backoff_base == 0.5
         assert cfg.backoff_cap == 8.0
@@ -41,6 +42,7 @@ class TestResolvePrecedence:
             'INMIND_HUB_RAW_USER_AGENT': 'git/9.9.9 (custom)',
             'INMIND_HUB_LFS_BATCH_SIZE': '20',
             'INMIND_HUB_DOWNLOAD_LOCK_TIMEOUT': '12.5',
+            'INMIND_HUB_DOWNLOAD_REPLACE_RETRY_TIMEOUT': '0.375',
         }
         cfg = HubConfig().resolve(env=env)
         assert cfg.max_workers == 8
@@ -49,6 +51,7 @@ class TestResolvePrecedence:
         assert cfg.raw_user_agent == 'git/9.9.9 (custom)'
         assert cfg.lfs_batch_size == 20
         assert cfg.download_lock_timeout == 12.5
+        assert cfg.download_replace_retry_timeout == 0.375
 
     def test_hf_checkpointed_upload_optimization_bool_and_env(self):
         enabled = {
@@ -69,6 +72,15 @@ class TestResolvePrecedence:
     def test_download_lock_timeout_explicit_beats_env(self):
         cfg = HubConfig(download_lock_timeout=3.0).resolve(env={'INMIND_HUB_DOWNLOAD_LOCK_TIMEOUT': '9'})
         assert cfg.download_lock_timeout == 3.0
+
+    def test_download_replace_retry_timeout_explicit_and_zero(self):
+        env = {'INMIND_HUB_DOWNLOAD_REPLACE_RETRY_TIMEOUT': '9'}
+        assert HubConfig(download_replace_retry_timeout=0).resolve(env=env).download_replace_retry_timeout == 0
+        assert HubConfig(download_replace_retry_timeout=0.5).resolve(env={}).download_replace_retry_timeout == 0.5
+        with pytest.raises(ValueError, match='download_replace_retry_timeout'):
+            HubConfig(download_replace_retry_timeout=True).resolve(env={})
+        with pytest.raises(ValueError, match='INMIND_HUB_DOWNLOAD_REPLACE_RETRY_TIMEOUT'):
+            HubConfig().resolve(env={'INMIND_HUB_DOWNLOAD_REPLACE_RETRY_TIMEOUT': 'slow'})
 
     @pytest.mark.parametrize('value', [True, '10'])
     def test_download_lock_timeout_rejects_non_numeric_values(self, value):
@@ -137,7 +149,15 @@ class TestResolvePrecedence:
             HubConfig(max_workers=0).resolve(env={})
 
     @pytest.mark.parametrize(
-        'field', ['connect_timeout', 'read_timeout', 'download_lock_timeout', 'backoff_base', 'backoff_cap']
+        'field',
+        [
+            'connect_timeout',
+            'read_timeout',
+            'download_lock_timeout',
+            'download_replace_retry_timeout',
+            'backoff_base',
+            'backoff_cap',
+        ],
     )
     @pytest.mark.parametrize('value', [float('nan'), float('inf'), float('-inf')])
     def test_validation_rejects_non_finite_floats(self, field, value):
@@ -162,6 +182,7 @@ class TestResolvePrecedence:
             ('read_timeout', -1),
             ('download_lock_timeout', 0),
             ('download_lock_timeout', -1),
+            ('download_replace_retry_timeout', -1),
             ('chunk_size', 0),
             ('lfs_batch_size', 0),
             ('lfs_threshold', -1),

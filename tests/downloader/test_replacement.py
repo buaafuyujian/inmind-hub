@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import shutil
 from pathlib import Path
@@ -9,11 +10,32 @@ from pathlib import Path
 import pytest
 
 import inmind_hub.downloader.replacement as replacement
-from inmind_hub.downloader.replacement import replace_downloaded
+from inmind_hub.downloader.replacement import replace_downloaded, replace_downloaded_async
 
 
 def _siblings(root: Path) -> list[Path]:
     return sorted(path for path in root.iterdir() if path != root / 'weights.bin')
+
+
+class _Clock:
+    """可推进的同步假时钟：sleep 只记录等待并推进时间。"""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def time(self) -> float:
+        return self.now
+
+    def sleep(self, delay: float) -> None:
+        self.sleeps.append(delay)
+        self.now += delay
+
+
+class _AsyncClock(_Clock):
+    async def sleep(self, delay: float) -> None:
+        super().sleep(delay)
+        await asyncio.sleep(0)
 
 
 def test_direct_replace_succeeds_without_backup(tmp_path):
@@ -204,3 +226,223 @@ def test_copy_fallback_drops_metadata_when_copy2_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(shutil, 'copyfile', fallback_copy2)
     assert replacement._copy_no_matter_what(str(source), str(destination)) == str(destination)
     assert destination.read_bytes() == b'payload'
+
+
+def test_sync_retry_retries_general_exception_then_succeeds(tmp_path, monkeypatch):
+    source = tmp_path / 'source.tmp'
+    destination = tmp_path / 'weights.bin'
+    source.write_bytes(b'new')
+    destination.write_bytes(b'old')
+    real_replace = replacement.os.replace
+    clock = _Clock()
+    calls: list[tuple[Path, Path]] = []
+
+    def flaky_replace(src, dst):
+        calls.append((Path(src), Path(dst)))
+        if len(calls) < 3:
+            raise LookupError('temporary non-OS error')
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(replacement.os, 'replace', flaky_replace)
+
+    replace_downloaded(source, destination, retry_timeout=1.0, clock=clock.time, sleep=clock.sleep)
+
+    assert calls == [(source, destination)] * 3
+    assert clock.sleeps == [0.25, 0.25]
+    assert destination.read_bytes() == b'new'
+    assert not source.exists()
+    assert _siblings(tmp_path) == []
+
+
+def test_sync_retry_exhaustion_reraises_last_exception_without_backup(tmp_path, monkeypatch):
+    source = tmp_path / 'source.tmp'
+    destination = tmp_path / 'weights.bin'
+    source.write_bytes(b'new')
+    destination.write_bytes(b'old')
+    clock = _Clock()
+    failure = RuntimeError('persistent failure')
+    calls: list[tuple[Path, Path]] = []
+
+    def always_fail(src, dst):
+        calls.append((Path(src), Path(dst)))
+        raise failure
+
+    monkeypatch.setattr(replacement.os, 'replace', always_fail)
+
+    with pytest.raises(RuntimeError) as caught:
+        replace_downloaded(source, destination, retry_timeout=1.0, clock=clock.time, sleep=clock.sleep)
+
+    assert caught.value is failure
+    assert calls == [(source, destination)] * 5
+    assert clock.sleeps == [0.25, 0.25, 0.25, 0.25]
+    assert clock.now == 1.0
+    assert destination.read_bytes() == b'old'
+    assert source.read_bytes() == b'new'
+    assert _siblings(tmp_path) == [source]
+
+
+def test_sync_retry_zero_budget_calls_once_without_waiting(tmp_path, monkeypatch):
+    source = tmp_path / 'source.tmp'
+    destination = tmp_path / 'weights.bin'
+    source.write_bytes(b'new')
+    destination.write_bytes(b'old')
+    clock = _Clock()
+    calls = 0
+
+    def fail(src, dst):
+        nonlocal calls
+        calls += 1
+        raise ValueError('invalid replacement call')
+
+    monkeypatch.setattr(replacement.os, 'replace', fail)
+
+    with pytest.raises(ValueError, match='invalid replacement call'):
+        replace_downloaded(source, destination, retry_timeout=0, clock=clock.time, sleep=clock.sleep)
+
+    assert calls == 1
+    assert clock.sleeps == []
+    assert destination.read_bytes() == b'old'
+    assert source.read_bytes() == b'new'
+
+
+def test_sync_retry_does_not_shorten_final_wait(tmp_path, monkeypatch):
+    source = tmp_path / 'source.tmp'
+    destination = tmp_path / 'weights.bin'
+    source.write_bytes(b'new')
+    destination.write_bytes(b'old')
+    clock = _Clock()
+    calls = 0
+
+    def fail(src, dst):
+        nonlocal calls
+        calls += 1
+        raise BufferError('temporarily busy')
+
+    monkeypatch.setattr(replacement.os, 'replace', fail)
+
+    with pytest.raises(BufferError, match='temporarily busy'):
+        replace_downloaded(source, destination, retry_timeout=0.3, clock=clock.time, sleep=clock.sleep)
+
+    assert calls == 3
+    assert clock.sleeps == pytest.approx([0.25, 0.05])
+    assert clock.now == pytest.approx(0.3)
+
+
+def test_sync_retry_exhaustion_then_existing_backup_fallback(tmp_path, monkeypatch):
+    source = tmp_path / 'source.tmp'
+    destination = tmp_path / 'weights.bin'
+    source.write_bytes(b'new')
+    destination.write_bytes(b'old')
+    real_replace = replacement.os.replace
+    clock = _Clock()
+    calls = 0
+
+    def reject_existing_target(src, dst):
+        nonlocal calls
+        if Path(src) == source and Path(dst) == destination:
+            calls += 1
+            raise PermissionError('replace over existing target rejected')
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(replacement.os, 'replace', reject_existing_target)
+
+    replace_downloaded(source, destination, retry_timeout=1.0, clock=clock.time, sleep=clock.sleep)
+
+    assert calls == 5
+    assert clock.sleeps == [0.25, 0.25, 0.25, 0.25]
+    assert destination.read_bytes() == b'new'
+    assert not source.exists()
+    assert _siblings(tmp_path) == []
+
+
+async def test_async_retry_retries_general_exception_then_succeeds(tmp_path, monkeypatch):
+    source = tmp_path / 'source.tmp'
+    destination = tmp_path / 'weights.bin'
+    source.write_bytes(b'new')
+    destination.write_bytes(b'old')
+    real_replace = replacement.os.replace
+    clock = _AsyncClock()
+    calls: list[tuple[Path, Path]] = []
+
+    def flaky_replace(src, dst):
+        calls.append((Path(src), Path(dst)))
+        if len(calls) < 3:
+            raise LookupError('temporary non-OS error')
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(replacement.os, 'replace', flaky_replace)
+
+    await replace_downloaded_async(source, destination, retry_timeout=1.0, clock=clock.time, sleep=clock.sleep)
+
+    assert calls == [(source, destination)] * 3
+    assert clock.sleeps == [0.25, 0.25]
+    assert destination.read_bytes() == b'new'
+    assert not source.exists()
+    assert _siblings(tmp_path) == []
+
+
+async def test_async_failed_replace_without_existing_target_keeps_source(tmp_path, monkeypatch):
+    source = tmp_path / 'source.tmp'
+    destination = tmp_path / 'weights.bin'
+    source.write_bytes(b'new')
+    clock = _AsyncClock()
+    failure = PermissionError('replace rejected')
+    calls = 0
+
+    def fail(src, dst):
+        nonlocal calls
+        calls += 1
+        raise failure
+
+    monkeypatch.setattr(replacement.os, 'replace', fail)
+
+    with pytest.raises(PermissionError) as caught:
+        await replace_downloaded_async(source, destination, retry_timeout=0, clock=clock.time, sleep=clock.sleep)
+
+    assert caught.value is failure
+    assert calls == 1
+    assert clock.sleeps == []
+    assert source.read_bytes() == b'new'
+    assert not destination.exists()
+    assert _siblings(tmp_path) == [source]
+
+
+async def test_async_retry_wait_is_cancellable_without_publishing(tmp_path, monkeypatch):
+    source = tmp_path / 'source.tmp'
+    destination = tmp_path / 'weights.bin'
+    source.write_bytes(b'new')
+    destination.write_bytes(b'old')
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    def busy(src, dst):
+        nonlocal calls
+        calls += 1
+        raise PermissionError('target temporarily busy')
+
+    async def waiting_sleep(delay: float) -> None:
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr(replacement.os, 'replace', busy)
+    task = asyncio.create_task(
+        replace_downloaded_async(
+            source,
+            destination,
+            retry_timeout=1.0,
+            clock=lambda: 0.0,
+            sleep=waiting_sleep,
+        )
+    )
+    await asyncio.wait_for(started.wait(), timeout=1)
+    assert calls == 1
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert calls == 1
+    assert destination.read_bytes() == b'old'
+    assert source.read_bytes() == b'new'
+    assert _siblings(tmp_path) == [source]

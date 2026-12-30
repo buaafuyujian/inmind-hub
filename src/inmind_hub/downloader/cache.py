@@ -22,9 +22,10 @@ _OID_RE = re.compile(r'[0-9a-f]{64}')
 class LfsCache:
     """内容寻址缓存；正式对象只由完整校验后的原子替换产生。"""
 
-    def __init__(self, root: Path, lock_timeout: float) -> None:
+    def __init__(self, root: Path, lock_timeout: float, *, replace_retry_timeout: float = 0.0) -> None:
         self.root = root.expanduser().resolve()
         self.lock_timeout = lock_timeout
+        self._replace_retry_timeout = replace_retry_timeout
 
     @staticmethod
     def _validate_oid(oid: str) -> None:
@@ -63,7 +64,7 @@ class LfsCache:
             shutil.copyfile(source, temporary)
             if temporary.stat().st_size != size or file_sha256(temporary) != oid:
                 raise LfsHashMismatch('缓存复制后的文件校验失败', path=path)
-            replace_downloaded(temporary, destination)
+            replace_downloaded(temporary, destination, retry_timeout=self._replace_retry_timeout)
         finally:
             remove_local_path(temporary)
 
@@ -74,10 +75,18 @@ _GIT_BLOB_SHA_RE = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})')
 class RegularFileCache:
     """普通 Git blob 的逐文件共享缓存；只使用 cache_dir/regular，不接触 LFS 命名空间。"""
 
-    def __init__(self, root: Path, threshold: int, lock_timeout: float) -> None:
+    def __init__(
+        self,
+        root: Path,
+        threshold: int,
+        lock_timeout: float,
+        *,
+        replace_retry_timeout: float = 0.0,
+    ) -> None:
         self.root = root.expanduser().resolve() / 'regular'
         self.threshold = threshold
         self.lock_timeout = lock_timeout
+        self._replace_retry_timeout = replace_retry_timeout
 
     @staticmethod
     def _algorithm(git_sha: str) -> str:
@@ -118,6 +127,6 @@ class RegularFileCache:
             shutil.copyfile(source, temporary)
             if temporary.stat().st_size != size or file_git_blob_sha(temporary, git_sha) != git_sha:
                 raise DownloadHashMismatch(path=path)
-            replace_downloaded(temporary, destination)
+            replace_downloaded(temporary, destination, retry_timeout=self._replace_retry_timeout)
         finally:
             remove_local_path(temporary)

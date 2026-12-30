@@ -8,6 +8,7 @@ import os
 import pytest
 from werkzeug import Response
 
+import inmind_hub.downloader.replacement as replacement
 from inmind_hub.downloader.cache import RegularFileCache
 from inmind_hub.errors import DownloadHashMismatch
 from tests.downloader.support import RAW_RE, entry, git_blob_sha, make_downloader, pointer_bytes
@@ -177,3 +178,25 @@ def test_cache_copy_verification_and_sha256_path(tmp_path):
     assert not list(destination.parent.glob('.*.tmp'))
     with pytest.raises(ValueError):
         cache.object_path('../bad')
+
+
+def test_regular_cache_copy_forwards_replace_retry_budget(tmp_path, monkeypatch):
+    payload = b'regular cache retry budget'
+    sha = hashlib.sha1(f'blob {len(payload)}\0'.encode() + payload).hexdigest()
+    cache = RegularFileCache(tmp_path / 'cache', 0, 1, replace_retry_timeout=0.625)
+    source = tmp_path / 'source'
+    source.write_bytes(payload)
+    destination = tmp_path / 'dest' / 'out.bin'
+    real_replace = replacement.os.replace
+    budgets: list[float] = []
+
+    def record_budget(src, dst, *, retry_timeout):
+        budgets.append(retry_timeout)
+        real_replace(src, dst)
+
+    monkeypatch.setattr('inmind_hub.downloader.cache.replace_downloaded', record_budget)
+    cache.copy_verified(source, destination, size=len(payload), git_sha=sha, path='a.bin')
+
+    assert budgets == [0.625]
+    assert destination.read_bytes() == payload
+    assert not list(destination.parent.glob('.*.tmp'))

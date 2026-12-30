@@ -86,6 +86,7 @@ DEFAULT_CHUNK_SIZE = 262144  # 流式读写块大小（256 KiB）
 DEFAULT_MAX_WORKERS = 4  # 文件级并发度
 DEFAULT_LFS_BATCH_SIZE = 50  # LFS Batch 协议单批对象数
 DEFAULT_DOWNLOAD_LOCK_TIMEOUT = 60.0  # 等待同目录下载锁的默认秒数
+DEFAULT_DOWNLOAD_REPLACE_RETRY_TIMEOUT = 1.0  # 下载最终 os.replace 的总重试预算（秒）
 DEFAULT_CACHE_SIZE_THRESHOLD = 1024 * 1024  # 普通文件缓存默认阈值 1 MiB
 # 重试默认值的单一来源；retry.RetryPolicy 复用这组私有常量。
 _DEFAULT_MAX_RETRIES = 5
@@ -121,6 +122,7 @@ _DEFAULTS: dict[str, object] = {
     'connect_timeout': 10.0,
     'read_timeout': 60.0,
     'download_lock_timeout': DEFAULT_DOWNLOAD_LOCK_TIMEOUT,
+    'download_replace_retry_timeout': DEFAULT_DOWNLOAD_REPLACE_RETRY_TIMEOUT,
     'max_retries': _DEFAULT_MAX_RETRIES,
     'backoff_base': _DEFAULT_BACKOFF_BASE,
     'backoff_cap': _DEFAULT_BACKOFF_CAP,
@@ -153,7 +155,14 @@ _INT_FIELDS = {
     'max_redirect_hops',
     'cache_size_threshold',
 }
-_FLOAT_FIELDS = {'connect_timeout', 'read_timeout', 'download_lock_timeout', 'backoff_base', 'backoff_cap'}
+_FLOAT_FIELDS = {
+    'connect_timeout',
+    'read_timeout',
+    'download_lock_timeout',
+    'download_replace_retry_timeout',
+    'backoff_base',
+    'backoff_cap',
+}
 _BOOL_FIELDS = {'lfs_follow_redirects', 'http_log', 'reuse_identical_commit', 'hf_checkpointed_upload_optimization'}
 
 # 凭证字段也有环境变量默认值（D7 修订）：显式参数 > env > None，空白 env 视为未设置
@@ -164,6 +173,7 @@ _ENV_VARS: dict[str, str] = {
     'connect_timeout': 'INMIND_HUB_CONNECT_TIMEOUT',
     'read_timeout': 'INMIND_HUB_READ_TIMEOUT',
     'download_lock_timeout': 'INMIND_HUB_DOWNLOAD_LOCK_TIMEOUT',
+    'download_replace_retry_timeout': 'INMIND_HUB_DOWNLOAD_REPLACE_RETRY_TIMEOUT',
     'max_retries': 'INMIND_HUB_MAX_RETRIES',
     'backoff_base': 'INMIND_HUB_BACKOFF_BASE',
     'backoff_cap': 'INMIND_HUB_BACKOFF_CAP',
@@ -190,6 +200,7 @@ _MIN_VALUES = {
     'connect_timeout': 0.001,
     'read_timeout': 0.001,
     'download_lock_timeout': 0.001,
+    'download_replace_retry_timeout': 0.0,
     'max_retries': 0,
     'backoff_base': 0.0,
     'backoff_cap': 0.001,
@@ -223,6 +234,7 @@ class HubConfig:
     connect_timeout: float | None = None
     read_timeout: float | None = None
     download_lock_timeout: float | None = None  # 只限制等待同目录锁的时间，不限制下载时长
+    download_replace_retry_timeout: float | None = None  # 最终 os.replace 的总重试预算（秒）；0 关闭
     max_retries: int | None = None
     backoff_base: float | None = None
     backoff_cap: float | None = None

@@ -76,6 +76,7 @@ resolved = config.resolve()
 | `max_workers` | `int \| None` | `4` | `INMIND_HUB_MAX_WORKERS` | 文件级并发数；`1` 为串行，大于 `1` 为并发，最小为 `1` |
 | `connect_timeout` | `float \| None` | `10.0` | `INMIND_HUB_CONNECT_TIMEOUT` | 建立连接的超时时间，单位秒，最小 `0.001` |
 | `read_timeout` | `float \| None` | `60.0` | `INMIND_HUB_READ_TIMEOUT` | 读取响应的超时时间，单位秒，最小 `0.001` |
+| `download_replace_retry_timeout` | `float \| None` | `1.0` | `INMIND_HUB_DOWNLOAD_REPLACE_RETRY_TIMEOUT` | 下载最终 `os.replace` 的总重试预算，单位秒，最小 `0.0`；`0` 只尝试一次。捕获 `Exception`、耗尽原样上抛；成功路径只调用一次，等待不删除旧目标或重做下载，之后仍沿用原有备份恢复。独立于网络 `max_retries`，对普通文件、LFS 实体、续传收尾及缓存复制后的最终替换生效 |
 | `max_retries` | `int \| None` | `5` | `INMIND_HUB_MAX_RETRIES` | 可重试失败的基础重试次数；`0` 表示不自动重试。仅流式 raw/LFS 下载有合格落盘进展时可补满基础额度，累计重试最多 `2 * max_retries`，详见[下载重试说明](02-download.md#m1-新增重试) |
 | `backoff_base` | `float \| None` | `0.5` | `INMIND_HUB_BACKOFF_BASE` | 指数退避的基础秒数，最小 `0.0` |
 | `backoff_cap` | `float \| None` | `8.0` | `INMIND_HUB_BACKOFF_CAP` | 单次退避等待的上限秒数，最小 `0.001` |

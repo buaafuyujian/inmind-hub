@@ -13,6 +13,7 @@ import pytest
 from filelock import AsyncFileLock
 from werkzeug import Response
 
+import inmind_hub.downloader.replacement as replacement
 from inmind_hub.config import HubConfig
 from inmind_hub.downloader import Downloader
 from inmind_hub.downloader.cache import LfsCache
@@ -217,3 +218,25 @@ def test_copy_verified_does_not_replace_target_with_bad_content(tmp_path, monkey
 
     assert destination.read_bytes() == b'old'
     assert not list(tmp_path.glob('*.tmp'))
+
+
+def test_lfs_cache_copy_forwards_replace_retry_budget(tmp_path, monkeypatch):
+    cache = LfsCache(tmp_path / 'cache', 1, replace_retry_timeout=0.375)
+    source = cache.object_path(OID)
+    source.parent.mkdir(parents=True)
+    source.write_bytes(PAYLOAD)
+    destination = tmp_path / 'target.bin'
+    destination.write_bytes(b'old')
+    real_replace = replacement.os.replace
+    budgets: list[float] = []
+
+    def record_budget(src, dst, *, retry_timeout):
+        budgets.append(retry_timeout)
+        real_replace(src, dst)
+
+    monkeypatch.setattr('inmind_hub.downloader.cache.replace_downloaded', record_budget)
+    cache.copy_verified(source, destination, size=len(PAYLOAD), oid=OID, path='target.bin')
+
+    assert budgets == [0.375]
+    assert destination.read_bytes() == PAYLOAD
+    assert not list(destination.parent.glob('.*.tmp'))

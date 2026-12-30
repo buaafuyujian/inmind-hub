@@ -22,6 +22,12 @@
 
 ### 新增
 
+- **下载最终替换有界重试**：新增可选配置 `HubConfig.download_replace_retry_timeout`
+  （环境变量 `INMIND_HUB_DOWNLOAD_REPLACE_RETRY_TIMEOUT`，默认 `1.0` 秒，`0` 关闭）。
+  普通文件、LFS 实体、续传收尾及共享缓存复制后的最终 `os.replace` 失败时，在独立于网络重试的
+  总预算内等待后重试同一替换动作；成功路径仍只调用一次，耗尽原样抛出最后异常后再沿用原有
+  `OSError` 备份恢复。等待不先删除目标或复制文件；异步下载不阻塞事件循环且可被取消，缓存复制
+  在线程内同步等待。不改变上传或网络重试配置。
 - **单文件下载落盘隔离模式与可靠替换**：新增公开枚举 `SingleFileDownloadMode`
   （`RESUMABLE`／`ISOLATED`，包根导出）与可选配置 `HubConfig.single_file_download_mode`
   （环境变量 `INMIND_HUB_SINGLE_FILE_DOWNLOAD_MODE`，默认解析为 `RESUMABLE`）。

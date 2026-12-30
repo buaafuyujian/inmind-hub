@@ -66,7 +66,7 @@ from ..errors import (
 from ..retry import RetryPolicy, _with_progress_retry, parse_retry_after
 from .cleanup import remove_local_path
 from .hashes import new_git_blob_digest
-from .replacement import replace_downloaded
+from .replacement import replace_downloaded_async
 from .resume import (
     EMPTY_PREFIX_SHA256,
     ResumeState,
@@ -181,6 +181,7 @@ async def stream_file_to_disk(
     follow_lfs_redirects: bool = True,
     max_redirect_hops: int = MAX_REDIRECT_HOPS,
     mode: SingleFileDownloadMode = SingleFileDownloadMode.RESUMABLE,
+    replace_retry_timeout: float = 0.0,
 ) -> None:
     """从 ``url`` 流式写盘到 ``destination``，全部校验通过后才可靠替换发布。
 
@@ -225,6 +226,9 @@ async def stream_file_to_disk(
     mode:
         单文件下载模式。默认 RESUMABLE 保留固定碎片和跨调用续传；ISOLATED 仅在本次
         调用内复用独享随机碎片，最终失败或取消时清理，不跨调用续传。
+    replace_retry_timeout:
+        最终 ``os.replace`` 失败后的总重试预算（秒）；0 只尝试一次。由 ``Downloader``
+        传入解析后的配置值，等待不会阻塞事件循环。
     """
     policy = retry if retry is not None else RetryPolicy()
     written = _WrittenProgress()
@@ -250,6 +254,7 @@ async def stream_file_to_disk(
                 max_redirect_hops=max_redirect_hops,
                 written=written,
                 partial=partial,
+                replace_retry_timeout=replace_retry_timeout,
             ),
             max_retries=policy.max_retries,
             base=policy.base,
@@ -281,8 +286,9 @@ async def _stream_once(
     max_redirect_hops: int = MAX_REDIRECT_HOPS,
     written: _WrittenProgress | None = None,
     partial: Path | None = None,
+    replace_retry_timeout: float = 0.0,
 ) -> None:
-    """单次传输尝试（不带重试）；短 206 区间在一次尝试内顺序续完。"""
+    """单次网络传输尝试（不含网络重试）；短 206 区间顺序续完，最终替换可按预算重试。"""
     # 追加而非替换后缀：a.bin 与 a.txt 的碎片不能都退化成 a.part。
     if partial is None:
         partial = destination.with_name(destination.name + part_suffix)
@@ -340,8 +346,16 @@ async def _stream_once(
                     if state is not None and response.status_code == 416:
                         if downloaded == size:
                             # 只有本地碎片已完整时才允许零字节校验收尾。
-                            _finalize_completed_partial(
-                                partial, destination, downloaded, size, digest, oid, path, git_sha=git_sha
+                            await _finalize_completed_partial(
+                                partial,
+                                destination,
+                                downloaded,
+                                size,
+                                digest,
+                                oid,
+                                path,
+                                git_sha=git_sha,
+                                replace_retry_timeout=replace_retry_timeout,
                             )
                             return
                         if lfs and not full_restart_attempted:
@@ -354,8 +368,16 @@ async def _stream_once(
                                 if key.lower() not in {'range', 'if-range'}
                             }
                             break
-                        _finalize_completed_partial(
-                            partial, destination, downloaded, size, digest, oid, path, git_sha=git_sha
+                        await _finalize_completed_partial(
+                            partial,
+                            destination,
+                            downloaded,
+                            size,
+                            digest,
+                            oid,
+                            path,
+                            git_sha=git_sha,
+                            replace_retry_timeout=replace_retry_timeout,
                         )
                     if (
                         lfs
@@ -444,7 +466,11 @@ async def _stream_once(
                     if downloaded == size:
                         _verify_content_digest(digest, oid, git_sha, path)
                         # 文件句柄先关闭再替换（兼容 Windows，删除占用文件时才可成功替换）
-                        replace_downloaded(partial, destination)
+                        await replace_downloaded_async(
+                            partial,
+                            destination,
+                            retry_timeout=replace_retry_timeout,
+                        )
                         clear_resume_state(partial)
                         return
                     # 当前短区间已完整写盘；保留原校验器，从排他边界继续请求。
@@ -606,7 +632,7 @@ def _check_response_headers(response: httpx.Response, expected_bytes: int, path:
         raise DownloadSizeMismatch('下载响应长度或编码与预期不一致', path=path)
 
 
-def _finalize_completed_partial(
+async def _finalize_completed_partial(
     partial: Path,
     destination: Path,
     downloaded: int,
@@ -616,12 +642,13 @@ def _finalize_completed_partial(
     path: str,
     *,
     git_sha: str | None = None,
+    replace_retry_timeout: float = 0.0,
 ) -> None:
     """416：本地碎片已完整，只做校验和原子替换，零字节下载。"""
     if downloaded != size:
         raise DownloadSizeMismatch('续传碎片大小与期望不符', path=path)
     _verify_content_digest(digest, oid, git_sha, path)
-    replace_downloaded(partial, destination)
+    await replace_downloaded_async(partial, destination, retry_timeout=replace_retry_timeout)
     clear_resume_state(partial)
 
 
