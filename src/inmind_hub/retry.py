@@ -113,20 +113,80 @@ async def with_retry(
     """执行 func，可重试错误按指数退避重试，耗尽抛 InmindHubRetryExhausted。
 
     max_retries 为初始尝试之后的最大重试次数：max_retries=5 表示至多 6 次尝试。
+    这是固定预算入口；流式下载的进展续期走包内私有 ``_with_progress_retry``。
     """
+    return await _run_with_retry(
+        func,
+        max_retries=max_retries,
+        base=base,
+        cap=cap,
+        sleep=sleep,
+        random_fn=random_fn,
+        total_retries=max_retries,
+        claim_progress=None,
+    )
+
+
+async def _with_progress_retry(
+    func: Callable[[], Awaitable[T]],
+    *,
+    max_retries: int,
+    base: float,
+    cap: float,
+    claim_progress: Callable[[], bool],
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    random_fn: Callable[[], float] = random.random,
+) -> T:
+    """流式下载专用：有合格落盘进展时可补满基础额度，但累计重试不超过两倍。
+
+    ``claim_progress`` 仅在可重试失败且总预算尚有余量时调用；返回真表示领取
+    本轮进展并续期，由调用方负责在返回真时消费进展。每次获准重试都会消耗
+    一次额度；退避指数按累计重试序号递增，补额不重置等待。无进展或门槛
+    未达时的行为、异常包装均与 ``with_retry`` 一致。
+    """
+    return await _run_with_retry(
+        func,
+        max_retries=max_retries,
+        base=base,
+        cap=cap,
+        sleep=sleep,
+        random_fn=random_fn,
+        total_retries=max_retries * 2,
+        claim_progress=claim_progress,
+    )
+
+
+async def _run_with_retry(
+    func: Callable[[], Awaitable[T]],
+    *,
+    max_retries: int,
+    base: float,
+    cap: float,
+    sleep: Callable[[float], Awaitable[None]],
+    random_fn: Callable[[], float],
+    total_retries: int,
+    claim_progress: Callable[[], bool] | None,
+) -> T:
+    """共享重试循环：固定预算与进展续期只在剩余额度处理上不同。"""
     if max_retries < 0:
         raise ValueError('max_retries 不能为负')
-    attempt = 0
+    retries = 0
+    remaining = max_retries
     while True:
         try:
             return await func()
         except InmindHubError as exc:
             if not is_retryable(exc):
                 raise
-            if attempt >= max_retries:
-                raise InmindHubRetryExhausted(cause=exc, attempts=attempt + 1) from None
+            if retries >= total_retries:
+                raise InmindHubRetryExhausted(cause=exc, attempts=retries + 1) from None
+            if claim_progress is not None and claim_progress():
+                remaining = max_retries
+            elif remaining <= 0:
+                raise InmindHubRetryExhausted(cause=exc, attempts=retries + 1) from None
+            remaining -= 1
             delay = _retry_after_delay(exc)
             if delay is None:
-                delay = backoff_delay(base, cap, attempt, random_fn=random_fn)
+                delay = backoff_delay(base, cap, retries, random_fn=random_fn)
             await sleep(delay)
-            attempt += 1
+            retries += 1

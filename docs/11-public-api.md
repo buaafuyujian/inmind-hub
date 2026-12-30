@@ -75,10 +75,10 @@ resolved = config.resolve()
 | `max_workers` | `int \| None` | `4` | `INMIND_HUB_MAX_WORKERS` | 文件级并发数；`1` 为串行，大于 `1` 为并发，最小为 `1` |
 | `connect_timeout` | `float \| None` | `10.0` | `INMIND_HUB_CONNECT_TIMEOUT` | 建立连接的超时时间，单位秒，最小 `0.001` |
 | `read_timeout` | `float \| None` | `60.0` | `INMIND_HUB_READ_TIMEOUT` | 读取响应的超时时间，单位秒，最小 `0.001` |
-| `max_retries` | `int \| None` | `5` | `INMIND_HUB_MAX_RETRIES` | 可重试失败的最大重试次数；`0` 表示不自动重试 |
+| `max_retries` | `int \| None` | `5` | `INMIND_HUB_MAX_RETRIES` | 可重试失败的基础重试次数；`0` 表示不自动重试。仅流式 raw/LFS 下载有合格落盘进展时可补满基础额度，累计重试最多 `2 * max_retries`，详见[下载重试说明](02-download.md#m1-新增重试) |
 | `backoff_base` | `float \| None` | `0.5` | `INMIND_HUB_BACKOFF_BASE` | 指数退避的基础秒数，最小 `0.0` |
 | `backoff_cap` | `float \| None` | `8.0` | `INMIND_HUB_BACKOFF_CAP` | 单次退避等待的上限秒数，最小 `0.001` |
-| `chunk_size` | `int \| None` | `262144` | `INMIND_HUB_CHUNK_SIZE` | 流式读取和写入的块大小，单位字节，最小 `1` |
+| `chunk_size` | `int \| None` | `262144` | `INMIND_HUB_CHUNK_SIZE` | 流式读取和写入的块大小，也是流式下载按净新增进展续期的累计门槛，单位字节，最小 `1` |
 | `lfs_batch_size` | `int \| None` | `50` | `INMIND_HUB_LFS_BATCH_SIZE` | 每次 Git LFS Batch 请求包含的对象数，最小 `1` |
 | `lfs_threshold` | `int \| None` | `10485760` | `INMIND_HUB_LFS_THRESHOLD` | 未命中 LFS pattern 时，达到该字节数的文件也按 LFS 处理；默认 10 MiB |
 | `lfs_user_agent` | `str \| None` | `git-lfs/3.7.0 (inmind-hub basic transfer)` | `INMIND_HUB_LFS_USER_AGENT` | LFS 请求的 User-Agent；不能为空 |

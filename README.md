@@ -273,6 +273,11 @@ files = inmind_hub.download(config, repo, 'main', './dataset')
 
 布尔环境变量接受 `1/true/yes/on` 与 `0/false/no/off`（大小写不敏感），其余取值报错；空白值视为未设置。
 
+`max_retries` 是基础重试额度。流式 raw/LFS 下载仅将本次真实写入 `.part` 新最高位置的
+净新增按 `chunk_size` 累计；自上次续期达到一个块的可重试失败可补满基础额度，累计重试
+最多为 `2 * max_retries`，退避仍按累计次数递增。固定预算调用、`max_retries=0` 与上传重试
+不受进展续期影响，详见[下载设计](docs/02-download.md#m1-新增重试)。
+
 ### 内置 hosts
 
 内网环境可将 Base URL 或 LFS `href` 中的域名固定映射到内网 IP，避免请求绕到外网：

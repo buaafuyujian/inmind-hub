@@ -26,7 +26,15 @@ from inmind_hub.errors import (
     InmindHubError,
     InmindHubRetryExhausted,
 )
-from inmind_hub.retry import MAX_RETRY_AFTER, RetryPolicy, backoff_delay, is_retryable, parse_retry_after, with_retry
+from inmind_hub.retry import (
+    MAX_RETRY_AFTER,
+    RetryPolicy,
+    _with_progress_retry,
+    backoff_delay,
+    is_retryable,
+    parse_retry_after,
+    with_retry,
+)
 
 
 class FakeClock:
@@ -162,6 +170,147 @@ class TestWithRetry:
     async def test_negative_max_retries_rejected(self):
         with pytest.raises(ValueError):
             await with_retry(lambda: _ok(1), max_retries=-1, base=0.5, cap=8.0, sleep=FakeClock().sleep)
+
+
+class TestWithProgressRetry:
+    async def test_progress_refills_budget_without_resetting_backoff(self):
+        clock = FakeClock()
+        calls = {'n': 0, 'claims': 0}
+
+        def claim():
+            calls['claims'] += 1
+            return True
+
+        async def flaky():
+            calls['n'] += 1
+            if calls['n'] <= 4:
+                raise make_error(503)
+            return 'ok'
+
+        result = await _with_progress_retry(
+            flaky,
+            max_retries=2,
+            base=0.5,
+            cap=8.0,
+            claim_progress=claim,
+            sleep=clock.sleep,
+            random_fn=lambda: 0.0,
+        )
+        assert result == 'ok'
+        assert calls == {'n': 5, 'claims': 4}
+        # 每次进展都补满基础额度，但累计重试序号继续递增，等待不回到 0.5。
+        assert clock.delays == [0.5, 1.0, 2.0, 4.0]
+
+    async def test_unqualified_failures_still_consume_base_budget(self):
+        clock = FakeClock()
+        calls = {'n': 0}
+
+        async def flaky():
+            calls['n'] += 1
+            raise make_error(503)
+
+        with pytest.raises(InmindHubRetryExhausted) as info:
+            await _with_progress_retry(
+                flaky,
+                max_retries=2,
+                base=0.5,
+                cap=8.0,
+                claim_progress=lambda: False,
+                sleep=clock.sleep,
+                random_fn=lambda: 0.0,
+            )
+        assert info.value.attempts == 3
+        assert calls['n'] == 3
+        assert clock.delays == [0.5, 1.0]
+
+    async def test_progress_cannot_exceed_double_total_budget(self):
+        clock = FakeClock()
+        calls = {'n': 0, 'claims': 0}
+
+        def claim():
+            calls['claims'] += 1
+            return True
+
+        async def flaky():
+            calls['n'] += 1
+            raise make_error(503)
+
+        with pytest.raises(InmindHubRetryExhausted) as info:
+            await _with_progress_retry(
+                flaky,
+                max_retries=1,
+                base=0.5,
+                cap=8.0,
+                claim_progress=claim,
+                sleep=clock.sleep,
+                random_fn=lambda: 0.0,
+            )
+        assert info.value.attempts == 3
+        assert calls == {'n': 3, 'claims': 2}
+        assert clock.delays == [0.5, 1.0]
+
+    async def test_default_budget_allows_ten_retries_then_exhausts(self):
+        clock = FakeClock()
+        calls = {'n': 0}
+
+        async def flaky():
+            calls['n'] += 1
+            raise make_error(503)
+
+        with pytest.raises(InmindHubRetryExhausted) as info:
+            await _with_progress_retry(
+                flaky,
+                max_retries=5,
+                base=0.5,
+                cap=8.0,
+                claim_progress=lambda: True,
+                sleep=clock.sleep,
+                random_fn=lambda: 0.0,
+            )
+        assert info.value.attempts == 11
+        assert calls['n'] == 11
+        assert clock.delays == [0.5, 1.0, 2.0, 4.0, 8.0, 8.0, 8.0, 8.0, 8.0, 8.0]
+
+    async def test_zero_base_budget_never_claims_or_retries(self):
+        err = make_error(503)
+
+        async def fail():
+            raise err
+
+        def claim():
+            raise AssertionError('max_retries=0 时不得领取进展')
+
+        with pytest.raises(InmindHubRetryExhausted) as info:
+            await _with_progress_retry(
+                fail,
+                max_retries=0,
+                base=0.5,
+                cap=8.0,
+                claim_progress=claim,
+                sleep=FakeClock().sleep,
+            )
+        assert info.value.attempts == 1
+        assert info.value.cause is err
+
+    async def test_permanent_failure_does_not_claim_progress(self):
+        err = make_error(400)
+
+        async def fail():
+            raise err
+
+        def claim():
+            raise AssertionError('永久错误不得领取进展')
+
+        with pytest.raises(GiteaError) as info:
+            await _with_progress_retry(
+                fail,
+                max_retries=2,
+                base=0.5,
+                cap=8.0,
+                claim_progress=claim,
+                sleep=FakeClock().sleep,
+            )
+        assert info.value is err
 
 
 async def _ok(value):

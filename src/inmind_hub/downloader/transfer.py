@@ -28,10 +28,12 @@
   206 追加写、200 截断重写（内容已变或服务端忽略 Range）、416 直接校验收尾；
 - 进度只上报新增字节，续传不重报已有部分。
 
-重试（C12）：可重试错误（429/5xx、连接类失败）由外层 with_retry 按指数
-退避重试；每次重试重新进入传输，C11 sidecar 自动断点续传，已下载字节不
-重复传输；大小/哈希校验失败与重定向链错误是永久性错误（retryable=False），
-立即上抛，不烧重试预算。
+重试（C12）：可重试错误（429/5xx、连接类失败）由外层按指数退避重试；每次
+重试重新进入传输，C11 sidecar 自动断点续传，已下载字节不重复传输；大小/哈希
+校验失败与重定向链错误是永久性错误（retryable=False），立即上抛，不烧重试预算。
+流式下载只把本次真实写到 .part 新最高位置的净新增按 chunk_size 累计；自上次
+续期达到门槛时，可重试失败把剩余额度补回 max_retries，累计重试硬上限仍是
+2 * max_retries，退避按累计次数递增。旧检查点与回退重放不产生进展。
 """
 
 from __future__ import annotations
@@ -58,7 +60,7 @@ from ..errors import (
     RepositoryAuthenticationError,
     RepositoryPermissionDenied,
 )
-from ..retry import RetryPolicy, parse_retry_after, with_retry
+from ..retry import RetryPolicy, _with_progress_retry, parse_retry_after
 from .cleanup import remove_local_path
 from .hashes import new_git_blob_digest
 from .resume import (
@@ -75,6 +77,39 @@ from .rules import MAX_REDIRECT_HOPS, REDIRECT_STATUSES, http_url, origin
 # 三个数字都捕获下来逐项检查；fullmatch 负责拒绝尾随文本等非法格式。
 _CONTENT_RANGE_RE = re.compile(r'bytes (\d+)-(\d+)/(\d+)')
 _CHECKPOINT_BYTES = 8 * 1024 * 1024
+
+
+class _WrittenProgress:
+    """本次流式下载的最高已写位置与已兑换进展，仅用于重试预算续期。
+
+    基线从成功准备续传现场后的偏移开始，旧检查点不算本次进展；只记录
+    已成功写入正文的绝对位置，回退重写到旧位置不会增加净进展。
+    """
+
+    def __init__(self) -> None:
+        self._started = False
+        self._highest = 0
+        self._claimed = 0
+
+    def start(self, offset: int) -> None:
+        """仅第一次尝试建立基线，后续重试的既有字节不计为新进展。"""
+        if self._started:
+            return
+        self._started = True
+        self._highest = offset
+        self._claimed = offset
+
+    def observe(self, offset: int) -> None:
+        """记录已成功写入的正文位置；回退重写低于历史最高位置时忽略。"""
+        if offset > self._highest:
+            self._highest = offset
+
+    def claim(self, required: int) -> bool:
+        """累计净新增达到门槛时领取并清空已兑换进展，返回是否准予续期。"""
+        if not self._started or required <= 0 or self._highest - self._claimed < required:
+            return False
+        self._claimed = self._highest
+        return True
 
 
 def _new_content_digest(size: int, oid: str | None, git_sha: str | None) -> hashlib._Hash | None:
@@ -145,7 +180,7 @@ async def stream_file_to_disk(
     lfs_user_agent:
         LFS 跨源统一使用的 User-Agent（git-lfs 伪装，供存储侧识别）
     chunk_size:
-        流式读取的内存字节上限
+        流式读取的内存字节上限，也是重试续期所需的累计净新增门槛
     on_bytes:
         每收到一个非空 chunk 时同步调用，参数为字节数；仅上报续传新增部分
     part_suffix:
@@ -153,9 +188,10 @@ async def stream_file_to_disk(
         ``.part`` 隔离——否则续传重下 pointer 时会按"残留垃圾"清掉已保留的
         实体碎片（真实仓库 e2e 发现的 bug）
     retry:
-        重试策略（None 取模块默认：5 次重试、0.5s 起步、8s 封顶）；只重试
+        重试策略（None 取模块默认：基础额度 5 次、0.5s 起步、8s 封顶）；只重试
         429/5xx 与连接类失败，校验失败与重定向错误立即上抛（errors.py 的
-        retryable 约定）；每次重试重新进入传输，C11 sidecar 自动断点续传
+        retryable 约定）；每次重试重新进入传输，C11 sidecar 自动断点续传。
+        合格落盘进展可补满基础额度，累计重试最多为基础额度两倍；0 不重试
     follow_lfs_redirects:
         C18：LFS 实体是否跟随 3xx 重定向（默认 True）；False 时遇重定向抛
         ``LfsDownloadError(retryable=False)``，供网关存储不跳转/安全审计场景
@@ -163,7 +199,8 @@ async def stream_file_to_disk(
         C18：重定向链最多允许的总跳数（默认 ``rules.MAX_REDIRECT_HOPS``=5）
     """
     policy = retry if retry is not None else RetryPolicy()
-    await with_retry(
+    written = _WrittenProgress()
+    await _with_progress_retry(
         lambda: _stream_once(
             client,
             url,
@@ -180,10 +217,12 @@ async def stream_file_to_disk(
             part_suffix=part_suffix,
             follow_lfs_redirects=follow_lfs_redirects,
             max_redirect_hops=max_redirect_hops,
+            written=written,
         ),
         max_retries=policy.max_retries,
         base=policy.base,
         cap=policy.cap,
+        claim_progress=lambda: written.claim(chunk_size),
     )
 
 
@@ -204,6 +243,7 @@ async def _stream_once(
     part_suffix: str = '.part',
     follow_lfs_redirects: bool = True,
     max_redirect_hops: int = MAX_REDIRECT_HOPS,
+    written: _WrittenProgress | None = None,
 ) -> None:
     """单次传输尝试（不带重试）；短 206 区间在一次尝试内顺序续完。"""
     # 追加而非替换后缀：a.bin 与 a.txt 的碎片不能都退化成 a.part。
@@ -234,6 +274,8 @@ async def _stream_once(
             downloaded = 0
             digest = _new_content_digest(size, oid, git_sha)
             prefix_digest = hashlib.sha256()
+    if written is not None:
+        written.start(downloaded)
     since_checkpoint = 0
     full_restart_attempted = False
     request_headers = dict(headers)
@@ -337,6 +379,8 @@ async def _stream_once(
                                 if downloaded > range_end:
                                     raise DownloadSizeMismatch('下载文件大小不匹配', path=path)
                                 await asyncio.to_thread(output.write, chunk)
+                                if written is not None:
+                                    written.observe(downloaded)
                                 if on_bytes is not None:
                                     on_bytes(len(chunk))
                                 if digest is not None:

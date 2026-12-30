@@ -9,6 +9,12 @@
 
 ### 新增
 
+- **流式下载按有效进展续期重试**：默认启用，无新增公开签名或配置。raw 与 LFS 实体
+  共用流式传输规则：只按成功写入 `.part` 且超过此前最高已写位置的净新增字节累计，
+  自最近一次续期达到至少一个 `chunk_size` 的可重试失败可把剩余额度补回
+  `max_retries`；累计重试最多 `2 * max_retries`，退避指数按累计重试次数递增。
+  `max_retries=0` 仍不自动重试；旧检查点、回退重放、永久校验失败及上传/元数据
+  重试不触发续期，既有续传校验、错误包装、清理与发布语义不变。
 - **下载版本选择**：下载 API、请求对象与 Builder 新增可选 `commit`（完整 Git SHA），可直接下载
   历史不可变提交；`branch` 与 `commit` 均省略时通过新增公开可选协议 `DefaultBranchProvider`
   解析默认分支并固定 HEAD。新增 `CommitLookupProvider` 和 `CommitNotFound` 错误，分支下载原

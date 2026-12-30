@@ -8,12 +8,14 @@
 | chunk_size | 256 KiB | 流式读写块大小，沿用现有值 |
 | connect_timeout | 10s | 连接超时 |
 | read_timeout | 60s | 读超时（分块间） |
-| max_retries | 5 | 指数退避最大次数 |
+| max_retries | 5 | 固定预算重试入口的基础次数；流式下载可按有效进展补额，累计最多两倍 |
 | backoff_base | 0.5s | 退避基数 |
 | backoff_cap | 8s | 单次退避上限 |
 | lfs_batch_size | 50 | LFS Batch 每组对象数 |
 
 退避公式：`min(cap, base * 2**attempt) + uniform(0, base)`，异步实现（asyncio.sleep）。
+流式 raw/LFS 下载的退避指数按累计重试次数递增；自上次续期累计净新增至少一个
+`chunk_size` 的可重试失败可补满基础额度，累计重试硬上限仍为 `2 * max_retries`。
 
 ## 并发模型（D4 修订后）
 
