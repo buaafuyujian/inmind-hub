@@ -28,6 +28,7 @@ class TestResolvePrecedence:
         assert cfg.lfs_threshold == DEFAULT_LFS_THRESHOLD
         assert cfg.lfs_user_agent == DEFAULT_LFS_USER_AGENT
         assert cfg.raw_user_agent == DEFAULT_RAW_USER_AGENT
+        assert cfg.hf_checkpointed_upload_optimization is False
         assert cfg.base_url is None
         assert cfg.token is None
         assert cfg.hosts == {}
@@ -48,6 +49,22 @@ class TestResolvePrecedence:
         assert cfg.raw_user_agent == 'git/9.9.9 (custom)'
         assert cfg.lfs_batch_size == 20
         assert cfg.download_lock_timeout == 12.5
+
+    def test_hf_checkpointed_upload_optimization_bool_and_env(self):
+        enabled = {
+            'INMIND_HUB_HF_CHECKPOINTED_UPLOAD_OPTIMIZATION': 'Yes',
+        }
+        assert HubConfig().resolve(env=enabled).hf_checkpointed_upload_optimization is True
+        assert (
+            HubConfig(hf_checkpointed_upload_optimization=True).resolve(env={}).hf_checkpointed_upload_optimization
+            is True
+        )
+        assert (
+            HubConfig(hf_checkpointed_upload_optimization=False)
+            .resolve(env={'INMIND_HUB_HF_CHECKPOINTED_UPLOAD_OPTIMIZATION': 'true'})
+            .hf_checkpointed_upload_optimization
+            is False
+        )
 
     def test_download_lock_timeout_explicit_beats_env(self):
         cfg = HubConfig(download_lock_timeout=3.0).resolve(env={'INMIND_HUB_DOWNLOAD_LOCK_TIMEOUT': '9'})

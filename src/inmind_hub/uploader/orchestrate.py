@@ -318,22 +318,34 @@ async def upload_files(
         owned = create_backend(config)
         backend = owned
     try:
-        return await _upload_files_impl(
-            config,
-            repo,
-            branch,
-            message,
-            author_name,
-            author_email,
-            files,
+        # 两种工作流的选择只发生在这一个边界；下游组件不感知优化开关。
+        from .workflows import SingleCommitUpload, UploadInvocation, UploadWorkflow
+
+        active_committer = committer if committer is not None else create_committer(config, backend=backend)
+        invocation = UploadInvocation(
+            config=config,
+            repo=repo,
+            branch=branch,
+            message=message,
+            author_name=author_name,
+            author_email=author_email,
+            files=files,
             policy=policy,
             gitattributes_content=gitattributes_content,
-            committer=committer,
+            committer=active_committer,
             probe=probe,
             progress=progress,
             backend=backend,
             mode=mode,
         )
+        workflow: UploadWorkflow
+        if config.hf_checkpointed_upload_optimization is True and is_builtin_committer(active_committer):
+            from .batched import BatchedUpload
+
+            workflow = BatchedUpload(invocation)
+        else:
+            workflow = SingleCommitUpload(invocation)
+        return await workflow.run()
     finally:
         if owned is not None:
             await owned.aclose()

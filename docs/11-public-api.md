@@ -88,6 +88,7 @@ resolved = config.resolve()
 | `http_log` | `bool \| None` | `False` | `INMIND_HUB_HTTP_LOG` | 是否启用 DEBUG 级脱敏 HTTP 日志；不会记录 token 或敏感请求头 |
 | `verify_remote` | `bool \| RemoteVerifyLevel \| None` | `OFF` | `INMIND_HUB_VERIFY_REMOTE` | 上传后核验深度；`resolve()` 后为枚举，旧 `True→METADATA`、`False→OFF` |
 | `reuse_identical_commit` | `bool \| None` | `False` | `INMIND_HUB_REUSE_IDENTICAL_COMMIT` | 开启后，内置提交器发现最终完整树与目标 HEAD 相同则复用已有提交，不建提交/不推送/不核验 |
+| `hf_checkpointed_upload_optimization` | `bool \| None` | `False` | `INMIND_HUB_HF_CHECKPOINTED_UPLOAD_OPTIMIZATION` | 借鉴 Hugging Face 的可选分批检查点上传优化。开启后所有上传入口在内置 Gitea/Dulwich 提交器下逐批扫描、上传并直接提交到目标分支；支持 `replace`/`merge`。失败保留已成功批次，重跑按远端内容跳过已完成文件。自定义提交器自动回退单提交。无临时引用或任务标识 |
 | `cache_dir` | `str \| Path \| None` | `None` | `INMIND_HUB_CACHE_DIR` | 共享缓存根：普通大文件目录；也是 `cache_lfs_dir` 未设置时的 LFS 兼容回退目录。None=两类共享缓存均不启用（仅设 `cache_lfs_dir` 时只开 LFS） |
 | `cache_lfs_dir` | `str \| Path \| None` | `None` | `INMIND_HUB_CACHE_LFS_DIR` | 显式 LFS 对象缓存目录；只填写它不启用普通文件缓存 |
 | `cache_size_threshold` | `int \| None` | `1048576` | `INMIND_HUB_CACHE_SIZE_THRESHOLD` | 普通非 LFS 文件的缓存阈值（字节），严格 `size > threshold`；`0` 缓存所有非空普通文件。显式设置非默认值但无 `cache_dir` 报错 |

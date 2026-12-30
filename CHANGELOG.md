@@ -9,6 +9,12 @@
 
 ### 新增
 
+- **HF 风格分批检查点上传优化（可选，默认关闭）**：新增 `HubConfig.hf_checkpointed_upload_optimization`／
+  `INMIND_HUB_HF_CHECKPOINTED_UPLOAD_OPTIMIZATION`，沿用宽松布尔解析。开启后所有上传入口经
+  私有 `UploadWorkflow` 策略选择 `BatchedUpload`：有界批次依次扫描、上传 LFS 实体并直接提交到目标分支，
+  普通文件按批推送，后续提交说明追加 `(part N)`；支持 `replace`/`merge`，重跑按远端树内容跳过已完成路径。
+  已成功批次留在正式历史中，失败不回滚；不创建临时引用或任务标识，最终仍返回 `UploadOutcome`。
+  自定义提交器或开关关闭时继续原 `SingleCommitUpload`；公开函数签名与默认单提交行为不变。
 - **流式下载按有效进展续期重试**：默认启用，无新增公开签名或配置。raw 与 LFS 实体
   共用流式传输规则：只按成功写入 `.part` 且超过此前最高已写位置的净新增字节累计，
   自最近一次续期达到至少一个 `chunk_size` 的可重试失败可把剩余额度补回

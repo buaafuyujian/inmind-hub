@@ -125,6 +125,7 @@ _DEFAULTS: dict[str, object] = {
     'http_log': False,
     'verify_remote': RemoteVerifyLevel.OFF,
     'reuse_identical_commit': False,
+    'hf_checkpointed_upload_optimization': False,
     'cache_dir': None,
     'cache_lfs_dir': None,
     'cache_size_threshold': DEFAULT_CACHE_SIZE_THRESHOLD,
@@ -141,7 +142,7 @@ _INT_FIELDS = {
     'cache_size_threshold',
 }
 _FLOAT_FIELDS = {'connect_timeout', 'read_timeout', 'download_lock_timeout', 'backoff_base', 'backoff_cap'}
-_BOOL_FIELDS = {'lfs_follow_redirects', 'http_log', 'reuse_identical_commit'}
+_BOOL_FIELDS = {'lfs_follow_redirects', 'http_log', 'reuse_identical_commit', 'hf_checkpointed_upload_optimization'}
 
 # 凭证字段也有环境变量默认值（D7 修订）：显式参数 > env > None，空白 env 视为未设置
 _ENV_VARS: dict[str, str] = {
@@ -164,6 +165,7 @@ _ENV_VARS: dict[str, str] = {
     'http_log': 'INMIND_HUB_HTTP_LOG',
     'verify_remote': 'INMIND_HUB_VERIFY_REMOTE',
     'reuse_identical_commit': 'INMIND_HUB_REUSE_IDENTICAL_COMMIT',
+    'hf_checkpointed_upload_optimization': 'INMIND_HUB_HF_CHECKPOINTED_UPLOAD_OPTIMIZATION',
     'cache_dir': 'INMIND_HUB_CACHE_DIR',
     'cache_lfs_dir': 'INMIND_HUB_CACHE_LFS_DIR',
     'cache_size_threshold': 'INMIND_HUB_CACHE_SIZE_THRESHOLD',
@@ -221,6 +223,8 @@ class HubConfig:
     http_log: bool | None = None  # 内建脱敏 HTTP 日志 filter，None=默认关闭
     verify_remote: bool | RemoteVerifyLevel | None = None  # None=默认 OFF；True 兼容映射 METADATA
     reuse_identical_commit: bool | None = None  # 最终树与目标 HEAD 相同时复用已有提交，None=默认关闭
+    # 借鉴 Hugging Face 流的可选优化：内置提交器按批上传并提交到目标分支；默认关闭，自定义提交器回退原路径。
+    hf_checkpointed_upload_optimization: bool | None = None
     cache_dir: str | Path | None = None  # 共享缓存根：普通大文件目录；也是 LFS 目录兼容回退
     cache_lfs_dir: str | Path | None = None  # 可选显式 LFS 缓存目录；None 时回退 cache_dir
     cache_size_threshold: int | None = None  # 普通文件缓存阈值（严格大于），None 解析为默认 1 MiB

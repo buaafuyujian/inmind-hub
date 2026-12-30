@@ -146,3 +146,18 @@ Batch 响应中对象无 `upload` action 即服务端已有该 oid，跳过 PUT�
 3. 重复上传同一批文件，第二次 PUT 次数为 0。
 4. PUT 注入 2 次连接重置后成功；注入 400 立即失败不重试。
 5. 同步与异步 API 各跑通一次完整上传。
+
+## 可选：HF 风格分批检查点上传优化
+
+- `HubConfig.hf_checkpointed_upload_optimization=True`（环境变量
+  `INMIND_HUB_HF_CHECKPOINTED_UPLOAD_OPTIMIZATION`）默认关闭。开启后所有上传入口只多一个配置开关，
+  不新增调用参数；仅内置 Gitea/Dulwich 提交器生效，自定义提交器自动回退原单提交路径。
+- 私有 `UploadWorkflow` 策略由 `SingleCommitUpload`（默认原流程）与 `BatchedUpload`（逐批直提交）实现，
+  选择集中于 `upload_files` 边界。批量默认上限 250 文件、普通文件载荷 100 MiB，均为内部默认值。
+  生产者扫描并上传一批 LFS 实体，消费者等待并提交该批；队列容量为 1 形成背压。
+- 每批是目标分支上的真实提交：首批不带后缀，后续自动追加 `(part N)`。中途失败不回滚已完成提交，
+  也不使用临时引用、`upload_id` 或后台清理。
+- 重跑直接以目标分支当前树判断：普通文件与 LFS pointer 按 Git blob 身份比较，已满足路径不再上传、不再提交；
+  未满足路径按计划重新分批，已存在 LFS 实体仍由服务端 Batch 去重。
+- `replace` 在目标存在清单外旧条目时，首批用现有 replace 提交清场并安装首批文件，后续批次用 merge 增量追加；
+  清场完成的后续调用按远端内容续传。`merge` 全程增量保留未选文件。最终仍经可选远端核验并返回最后提交的 `UploadOutcome`。
