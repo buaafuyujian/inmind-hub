@@ -1,8 +1,9 @@
-"""上传方向重试（C15）契约测试：5xx 退避重试、4xx 不重试、耗尽包装、断连重发、重试下进度不越界。
+"""上传方向重试（C15）契约测试：5xx 退避重试、4xx 不重试、耗尽包装、断连恢复、重试下进度不越界。
 
 与下载侧 test_downloader_retry.py 对位，覆盖上传特有的差异：
 
-- PUT 没有 Range 续传语义：每次重试从头重发整个实体（不是续传）；
+- PUT 没有 Range 续传语义：每次重试从头重发整个实体（不是续传）；已交出
+  内容但结果未知时先重询 Batch，已有对象不再重发，仍缺失才用新动作重发；
 - 进度句柄按"每次尝试重新 file_start"回滚上一轮计数，
   重试成功后 snapshot.bytes_done 必须等于文件大小（不重复累计）；
 - verify（POST 二次确认）与 PUT 共用同一重试策略。
@@ -23,6 +24,7 @@ from werkzeug import Response
 from inmind_hub.config import HubConfig
 from inmind_hub.errors import GiteaLfsUploadError, GiteaLfsVerifyError, InmindHubRetryExhausted
 from inmind_hub.progress import TransferHandle
+from inmind_hub.uploader import LfsUploader, UploadResult
 from inmind_hub.uploader.transfer import put_entity, verify_object
 from tests.uploader.support import (
     BATCH_URI,
@@ -61,6 +63,13 @@ class _CookieJar:
         pass
 
 
+class _FailAfterBody:
+    """请求体已全部交给传输层后才出现的异常，模拟服务端已收妥但响应丢失。"""
+
+    def __init__(self, error: Exception):
+        self.error = error
+
+
 class _ScriptedClient:
     """按序消费预编排结果（响应或异常）；记录每次 put/post 供断言。
 
@@ -76,6 +85,12 @@ class _ScriptedClient:
     async def put(self, url: str, **kwargs: object) -> _StubResponse:
         self.puts.append(url)
         outcome = self.outcomes.pop(0)
+        if isinstance(outcome, _FailAfterBody):
+            content = kwargs.get('content')
+            if content is not None and hasattr(content, '__aiter__'):
+                async for _chunk in content:
+                    pass
+            raise outcome.error
         if isinstance(outcome, Exception):
             raise outcome
         content = kwargs.get('content')
@@ -100,7 +115,7 @@ class _ScriptedClient:
         pass
 
 
-def _uploader_with_stub(httpserver, tmp_path, stub: _ScriptedClient, **retry_kwargs):
+def _uploader_with_stub(httpserver, tmp_path, stub: _ScriptedClient, *, progress=None, **retry_kwargs):
     """串行路径（max_workers=1）+ 替换传输客户端为脚本化 stub 的上传器。
 
     串行路径的 PUT/verify 直接用 uploader._client，stub 才能生效；
@@ -113,9 +128,7 @@ def _uploader_with_stub(httpserver, tmp_path, stub: _ScriptedClient, **retry_kwa
         max_workers=1,
         **retry_kwargs,
     ).resolve(env={})
-    from inmind_hub.uploader import LfsUploader
-
-    uploader = LfsUploader(cfg, REPO, 'out')
+    uploader = LfsUploader(cfg, REPO, 'out', progress=progress)
     uploader._client = stub  # type: ignore[assignment]
     return uploader
 
@@ -518,3 +531,184 @@ async def test_lfs_batch_transient_500_is_retried(httpserver, tmp_path):
         result = await uploader.upload([make_artifact(tmp_path)])
     assert result.skipped == 1
     assert attempts == 2
+
+
+# ---------------------------------------------------------------------------
+# PUT 结果不明：先重询动作，再决定跳过实体或使用新动作重试
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    'error',
+    [httpx.ReadTimeout('response lost'), httpx.RemoteProtocolError('connection lost')],
+    ids=['timeout', 'connection'],
+)
+async def test_lost_put_response_reconciles_without_resend(httpserver, tmp_path, error):
+    """实体已全部交出但响应丢失：刷新后服务端已有则零重发，并调用新 verify。"""
+    stale_verify = 'https://objects.example/verify-stale'
+    fresh_verify = 'https://objects.example/verify-fresh'
+    batches: list[dict] = []
+
+    def batch_handler(request) -> Response:
+        batches.append(request.json)
+        if len(batches) == 1:
+            row = upload_row(href='https://objects.example/upload-original', verify_href=stale_verify)
+        else:
+            row = {
+                'oid': OID,
+                'size': SIZE,
+                'actions': {'verify': {'href': fresh_verify, 'header': {}}},
+            }
+        return Response(
+            response=json.dumps({'objects': [row]}),
+            content_type='application/vnd.git-lfs+json',
+        )
+
+    httpserver.expect_request(re.compile(BATCH_URI)).respond_with_handler(batch_handler)
+    stub = _ScriptedClient([_FailAfterBody(error), _StubResponse(200)])
+    handle = TransferHandle()
+    events: list = []
+    handle.on_event(events.append)
+    async with _uploader_with_stub(httpserver, tmp_path, stub, progress=handle, **FAST_RETRY) as uploader:
+        result = await uploader.upload([make_artifact(tmp_path)])
+
+    assert result == UploadResult(uploaded=1, skipped=0, bytes_sent=SIZE)
+    assert stub.puts == ['https://objects.example/upload-original']
+    assert stub.posts == [fresh_verify]
+    assert [batch['objects'] for batch in batches] == [[{'oid': OID, 'size': SIZE}]] * 2
+    assert [event.kind for event in events] == ['file_start', 'file_bytes', 'file_bytes', 'file_done']
+    assert [event.kind for event in events].count('file_start') == 1
+    assert [event.kind for event in events].count('file_failed') == 0
+    assert handle.snapshot().bytes_done == SIZE
+    assert handle.snapshot().files_done == 1
+
+
+async def test_ambiguous_put_retries_with_refreshed_upload_action(httpserver, tmp_path):
+    """刷新后仍要求上传：下一次 PUT 必须用新 href，成功后沿用新 verify。"""
+    original_upload = 'https://objects.example/upload-original'
+    fresh_upload = 'https://objects.example/upload-fresh'
+    fresh_verify = 'https://objects.example/verify-fresh'
+    calls = 0
+
+    def batch_handler(request) -> Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            row = upload_row(href=original_upload, verify_href='https://objects.example/verify-stale')
+        else:
+            row = upload_row(href=fresh_upload, verify_href=fresh_verify)
+        return Response(
+            response=json.dumps({'objects': [row]}),
+            content_type='application/vnd.git-lfs+json',
+        )
+
+    httpserver.expect_request(re.compile(BATCH_URI)).respond_with_handler(batch_handler)
+    stub = _ScriptedClient(
+        [
+            _FailAfterBody(httpx.ReadTimeout('response lost')),
+            _StubResponse(200),
+            _StubResponse(200),
+        ]
+    )
+    async with _uploader_with_stub(httpserver, tmp_path, stub, **FAST_RETRY) as uploader:
+        result = await uploader.upload([make_artifact(tmp_path)])
+
+    assert result == UploadResult(uploaded=1, skipped=0, bytes_sent=SIZE)
+    assert calls == 2
+    assert stub.puts == [original_upload, fresh_upload]
+    assert stub.posts == [fresh_verify]
+
+
+async def test_repeated_ambiguous_put_is_bounded_and_refreshes_each_action(httpserver, tmp_path):
+    """每次结果不明都先重询；仍缺失时最多原重试次数加一次 PUT，耗尽不 verify。"""
+    batch_count = 0
+
+    def batch_handler(request) -> Response:
+        nonlocal batch_count
+        batch_count += 1
+        row = upload_row(
+            href=f'https://objects.example/upload-{batch_count}',
+            verify_href=f'https://objects.example/verify-{batch_count}',
+        )
+        return Response(
+            response=json.dumps({'objects': [row]}),
+            content_type='application/vnd.git-lfs+json',
+        )
+
+    httpserver.expect_request(re.compile(BATCH_URI)).respond_with_handler(batch_handler)
+    stub = _ScriptedClient([_FailAfterBody(httpx.ReadTimeout('still missing')) for _ in range(3)])
+    async with _uploader_with_stub(
+        httpserver, tmp_path, stub, max_retries=2, backoff_base=0.001, backoff_cap=0.001
+    ) as uploader:
+        with pytest.raises(InmindHubRetryExhausted) as info:
+            await uploader.upload([make_artifact(tmp_path)])
+
+    assert info.value.original_code == 'INMIND_EXPORT_TIMEOUT'
+    assert info.value.attempts == 3
+    assert batch_count == 4
+    assert stub.puts == [f'https://objects.example/upload-{index}' for index in range(1, 4)]
+    assert stub.posts == []
+
+
+async def test_reconciliation_query_failure_does_not_resend(httpserver, tmp_path):
+    """PUT 已交出内容但重询失败：及时失败，不把重询异常当作再次 PUT 的理由。"""
+    batch_count = 0
+
+    def batch_handler(request) -> Response:
+        nonlocal batch_count
+        batch_count += 1
+        if batch_count == 1:
+            return Response(
+                response=json.dumps({'objects': [upload_row(href='https://objects.example/upload-original')]}),
+                content_type='application/vnd.git-lfs+json',
+            )
+        return Response(status=500, content_type='application/json')
+
+    httpserver.expect_request(re.compile(BATCH_URI)).respond_with_handler(batch_handler)
+    stub = _ScriptedClient([_FailAfterBody(httpx.ReadTimeout('response lost'))])
+    handle = TransferHandle()
+    events: list = []
+    handle.on_event(events.append)
+    async with _uploader_with_stub(httpserver, tmp_path, stub, progress=handle, max_retries=0) as uploader:
+        with pytest.raises(InmindHubRetryExhausted) as info:
+            await uploader.upload([make_artifact(tmp_path)])
+
+    assert info.value.original_code == 'GITEA_LFS_UPLOAD_ERROR'
+    assert info.value.status_code == 500
+    assert info.value.attempts == 1
+    assert batch_count == 2
+    assert stub.puts == ['https://objects.example/upload-original']
+    assert stub.posts == []
+    assert [event.kind for event in events].count('file_failed') == 1
+    assert handle.snapshot().files_done == 0
+
+
+async def test_invalid_refreshed_action_is_not_retried(httpserver, tmp_path):
+    """刷新动作也经过原 URL/凭证安全校验；非法动作立即失败且不泄露地址。"""
+    batch_count = 0
+
+    def batch_handler(request) -> Response:
+        nonlocal batch_count
+        batch_count += 1
+        href = (
+            'https://objects.example/upload-original'
+            if batch_count == 1
+            else 'https://user:pass@objects.example/upload-refreshed'
+        )
+        return Response(
+            response=json.dumps({'objects': [upload_row(href=href)]}),
+            content_type='application/vnd.git-lfs+json',
+        )
+
+    httpserver.expect_request(re.compile(BATCH_URI)).respond_with_handler(batch_handler)
+    stub = _ScriptedClient([_FailAfterBody(httpx.ReadTimeout('response lost'))])
+    async with _uploader_with_stub(httpserver, tmp_path, stub, **FAST_RETRY) as uploader:
+        with pytest.raises(GiteaLfsUploadError) as info:
+            await uploader.upload([make_artifact(tmp_path)])
+
+    assert str(info.value) == 'Git LFS 上传地址无效'
+    assert info.value.retryable is False
+    assert 'user:pass' not in str(info.value)
+    assert batch_count == 2
+    assert stub.puts == ['https://objects.example/upload-original']
+    assert stub.posts == []

@@ -35,6 +35,8 @@ class InmindHubError(Exception):
     retryable: bool | None = None
     # 传输层命中 429 Retry-After 时挂载的秒数（retry.py 据此优先于指数退避）。
     retry_after: float | None = None
+    # 传输层内部标记：请求可能已到达服务端但没有确定 HTTP 结果，供上传编排决定是否重询 Batch。
+    _transport_outcome_unknown: bool = False
 
     # 注意：首个位置参数是展示文案 message（与全部调用点一致），code 只能关键字传入。
     def __init__(

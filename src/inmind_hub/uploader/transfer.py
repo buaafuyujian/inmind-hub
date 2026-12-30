@@ -114,10 +114,14 @@ async def put_entity(
         if sent != size or (digest is not None and digest.hexdigest() != oid):
             raise LfsUploadError('本地文件在扫描后发生变化，已停止发布', path=path, retryable=False)
     except httpx.TimeoutException:
-        raise PublishTimeout('Git LFS 实体上传超时，尚未发布分支') from None
+        timeout_error = PublishTimeout('Git LFS 实体上传超时，尚未发布分支')
+        timeout_error._transport_outcome_unknown = True
+        raise timeout_error from None
     except httpx.HTTPError:
         # S5：原始异常可能携带签名 URL / 凭证头，统一映射且不携带原文。
-        raise LfsUploadError('Git LFS 实体上传失败', path=path) from None
+        transport_error = LfsUploadError('Git LFS 实体上传失败', path=path)
+        transport_error._transport_outcome_unknown = True
+        raise transport_error from None
     finally:
         if response is not None:
             await response.aclose()

@@ -44,7 +44,15 @@ def make_artifact(tmp_path, name: str, content: bytes = PAYLOAD, lfs: bool = Tru
     )
 
 
-def make_uploader(server: HTTPServer, *, max_workers, max_retries=None, backoff_base=None, backoff_cap=None):
+def make_uploader(
+    server: HTTPServer,
+    *,
+    max_workers,
+    max_retries=None,
+    backoff_base=None,
+    backoff_cap=None,
+    read_timeout=None,
+):
     cfg = HubConfig(
         base_url=server.url_for('/'),
         token=TOKEN,
@@ -52,6 +60,7 @@ def make_uploader(server: HTTPServer, *, max_workers, max_retries=None, backoff_
         max_retries=max_retries,
         backoff_base=backoff_base,
         backoff_cap=backoff_cap,
+        read_timeout=read_timeout,
     ).resolve(env={})
     return LfsUploader(cfg, REPO, BRANCH)
 
@@ -163,6 +172,48 @@ async def test_existing_object_skips_put(threaded_server, object_server, tmp_pat
 
     assert result == UploadResult(uploaded=0, skipped=1, bytes_sent=0)
     assert meter.total == 0
+
+
+async def test_concurrent_worker_reconciles_lost_put_response(threaded_server, object_server, tmp_path):
+    """并发路径的池客户端 PUT 超时后，经共享 Batch 客户端对账，不再发第二份实体。"""
+    batches: list[dict] = []
+    puts: list[bytes] = []
+
+    def storing_batch(request: Request) -> Response:
+        batches.append(request.json)
+        rows = []
+        for obj in request.json['objects']:
+            row: dict = {'oid': obj['oid'], 'size': obj['size']}
+            if len(batches) == 1:
+                row['actions'] = {'upload': {'href': object_server.url_for(f'/obj/{obj["oid"]}')}}
+            rows.append(row)
+        return Response(
+            response=json.dumps({'objects': rows}),
+            content_type='application/vnd.git-lfs+json',
+        )
+
+    def store_then_answer_late(request: Request) -> Response:
+        puts.append(request.data)
+        time.sleep(0.2)
+        return Response(status=200)
+
+    threaded_server.expect_request(BATCH_RE).respond_with_handler(storing_batch)
+    object_server.expect_request(re.compile(r'^/obj/')).respond_with_handler(store_then_answer_late)
+    artifact = make_artifact(tmp_path, 'weights.bin')
+    async with make_uploader(
+        threaded_server,
+        max_workers=2,
+        max_retries=0,
+        read_timeout=0.05,
+    ) as uploader:
+        result = await uploader.upload([artifact])
+
+    assert result == UploadResult(uploaded=1, skipped=0, bytes_sent=artifact.size)
+    assert puts == [PAYLOAD]
+    assert [batch['objects'] for batch in batches] == [
+        [{'oid': artifact.sha256, 'size': artifact.size}],
+        [{'oid': artifact.sha256, 'size': artifact.size}],
+    ]
 
 
 # ---------------------------------------------------------------------------

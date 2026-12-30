@@ -18,7 +18,8 @@ Git 只接收 pointer 文本，实体由本包按 LFS basic transfer 协议直�
   无副作用，可独立单测；
 - ``batch``       —— LFS Batch 协议交互（请求、整批响应校验）；
 - ``transfer``    —— 单对象传输的全部网络行为（PUT 成功码白名单、禁跳、verify）；
-- ``core``        —— LFS 实体编排与状态（去重表、分批、并发调度、重试、进度事件）；
+- ``recovery``    —— 包内私有的单对象 PUT 对账恢复重试（组合 ``retry.with_retry``）；
+- ``core``        —— LFS 实体编排与状态（去重表、分批、并发调度、进度事件及恢复回调接线）；
 - ``orchestrate`` —— 发布级编排（建树、提交、candidate_commit 核对重试；扫描委托 scanning）。
 
 安全约束总览（逐条对应 LS test_inmind_lfs.py，细节见各模块 docstring）：

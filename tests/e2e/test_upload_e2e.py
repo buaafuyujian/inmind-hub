@@ -94,6 +94,18 @@ def temp_lfs_branch(config: HubConfig, lfs_repo: str):
     delete_branch(config, lfs_repo, branch)
 
 
+def _assert_lfs_object_stored(config: HubConfig, repo: str, oid: str, size: int) -> None:
+    """经服务端 verify 端点确认对象真实落地；只报告状态码，不输出响应正文或地址。"""
+    headers = authorized_headers(config)
+    headers['Content-Type'] = 'application/vnd.git-lfs+json'
+    # Gitea 1.24 的 LFS 媒体类型校验要求 Accept 同媒型，缺一即 415。
+    headers['Accept'] = 'application/vnd.git-lfs+json'
+    url = f'{config.base_url.rstrip("/")}/{repo}/info/lfs/verify'
+    with httpx.Client(timeout=30) as client:
+        response = client.post(url, headers=headers, json={'oid': oid, 'size': size})
+    assert response.status_code == 200, f'LFS 实体未落地，verify HTTP {response.status_code}'
+
+
 # ---------------------------------------------------------------------------
 # 用例 1：非 LFS 小文件全链路（fyjuser/fyj-test）
 # ---------------------------------------------------------------------------
@@ -187,18 +199,60 @@ def test_upload_lfs_entity_full_chain(config, lfs_repo, temp_lfs_branch, tmp_pat
 
     # 实体真实落地：LFS verify 端点（git-lfs 规范路由，非 /api/v1）对
     # {oid, size} 返回 200；对象不存在时 Gitea 返回 404。
-    headers = authorized_headers(config)
-    headers['Content-Type'] = 'application/vnd.git-lfs+json'
-    # Gitea 1.24 的 LFS 媒体类型校验要求 Accept 同媒型，缺一即 415
-    # （实测探明；SDK 传输层不需要是因为 Gitea 上传不返回 verify action）。
-    headers['Accept'] = 'application/vnd.git-lfs+json'
-    url = f'{config.base_url.rstrip("/")}/{lfs_repo}/info/lfs/verify'
-    with httpx.Client(timeout=30) as client:
-        resp = client.post(url, headers=headers, json={'oid': oid, 'size': len(content)})
-    assert resp.status_code == 200, f'LFS 实体未落地: {resp.status_code} {resp.text}'
+    _assert_lfs_object_stored(config, lfs_repo, oid, len(content))
 
     downloaded = sync_download(config, lfs_repo, temp_lfs_branch, tmp_path / 'downloaded-lfs')
     by_path = {item.path: item for item in downloaded}
     local_image = by_path['images/sample.png'].local
     assert local_image == tmp_path / 'downloaded-lfs' / 'images' / 'sample.png'
     assert local_image.read_bytes() == content
+
+
+def test_upload_lfs_reconciles_stored_object_after_response_lost(
+    config, lfs_repo, temp_lfs_branch, tmp_path, monkeypatch
+):
+    """真实 Gitea 已保存实体但响应丢失：重询后零重发，仍完成提交和实体落地。"""
+    content = bytes(range(256)) * 8 + uuid.uuid4().hex.encode()
+    image = tmp_path / 'recovered.png'
+    image.write_bytes(content)
+    oid = hashlib.sha256(content).hexdigest()
+    real_handle = httpx.AsyncHTTPTransport.handle_async_request
+    lfs_puts = 0
+    dropped = 0
+
+    async def drop_first_stored_response(transport, request):
+        nonlocal dropped, lfs_puts
+        response = await real_handle(transport, request)
+        if request.method == 'PUT' and '/info/lfs/objects/' in request.url.path:
+            lfs_puts += 1
+            if dropped == 0 and response.is_success:
+                dropped += 1
+                await response.aclose()
+                # 内层传输已经拿到真实 Gitea 的成功响应，此时实体已保存；只让 SDK 丢失响应。
+                raise httpx.ReadTimeout('injected response loss after storage', request=request)
+        return response
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, 'handle_async_request', drop_first_stored_response)
+    outcome = sync_upload(
+        config,
+        lfs_repo,
+        temp_lfs_branch,
+        {'images/recovered.png': image},
+        message=f'{MESSAGE} recover lost response',
+        author_name=AUTHOR[0],
+        author_email=AUTHOR[1],
+        mode='replace',
+    )
+
+    assert dropped == 1
+    assert lfs_puts == 1
+    assert outcome.uploaded == 1
+    assert outcome.skipped == 0
+    assert outcome.bytes_sent == len(content)
+    assert branch_head(config, lfs_repo, temp_lfs_branch) == outcome.commit_sha
+    pointer = (f'version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {len(content)}\n').encode()
+    assert raw_file(config, lfs_repo, temp_lfs_branch, 'images/recovered.png').content == pointer
+    _assert_lfs_object_stored(config, lfs_repo, oid, len(content))
+    downloaded = sync_download(config, lfs_repo, temp_lfs_branch, tmp_path / 'downloaded-recovered-lfs')
+    by_path = {item.path: item for item in downloaded}
+    assert by_path['images/recovered.png'].local.read_bytes() == content

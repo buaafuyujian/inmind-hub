@@ -96,7 +96,8 @@ inmind_hub/
 │   │   ├── __init__.py         # 上传器公开导出
 │   │   ├── orchestrate.py      # 发布级编排（LFS、建树、提交、恢复与远端核验），扫描委托 scanning
 │   │   ├── scanning.py         # 包内私有本地扫描：清单规整、LFS 判定/哈希、有界并发与阈值字面模式
-│   │   ├── core.py             # LFS 实体去重、分批与并发上传
+│   │   ├── core.py             # LFS 实体去重、分批与并发上传，装配传输与进度回调
+│   │   ├── recovery.py         # 包内私有：单对象 PUT 对账恢复重试，组合通用 with_retry
 │   │   ├── transfer.py         # 单对象 PUT 与 verify
 │   │   ├── batch.py            # 上传方向 LFS Batch 协议
 │   │   ├── rules.py            # 上传输入、URL、请求头与动作安全规则

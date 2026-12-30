@@ -17,6 +17,10 @@
   file_failed 只在最终失败时发一次。重试放在本模块而非 transfer 的
   原因：进度生命周期（start 回滚）必须与重试闭包同层。并发路径在整次
   upload() 中复用一个客户端池，Batch 分组不会反复断开 TLS 连接。
+  PUT 已交出内容块却没有确定 HTTP 结果时，先用同一 OID/size 重询 Batch：
+  服务端已有则不再重发并沿用刷新后的 verify 动作，仍要求上传则下一次
+  尝试使用刷新后的 upload 动作。重询有自己的重试预算，其失败不会退回
+  盲目重发；明确 HTTP 响应、未交出内容块和本地校验失败不重询。
 
 范围说明：本模块只负责"LFS 实体就绪"；pointer 生成、本地文件扫描与
 分支创建/覆盖由 ``orchestrate.upload_files`` 全链路编排（C15）。
@@ -25,7 +29,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
@@ -50,6 +54,7 @@ from ..retry import RetryPolicy, with_retry
 from . import batch as _batch
 from . import rules as _rules
 from . import transfer as _transfer
+from .recovery import put_with_action_recovery
 
 
 @dataclass(frozen=True)
@@ -249,7 +254,7 @@ class LfsUploader:
         实体都没传成功时谈 verify 没有意义。
         """
         if 'upload' in actions:
-            sent = await self._put(item, actions['upload'], client)
+            sent, actions = await self._put(item, actions, client)
         else:
             return 0, True  # 服务端已有该对象，零流量跳过
         if 'verify' in actions:
@@ -262,25 +267,37 @@ class LfsUploader:
         """委托 batch.LfsBatchRequester；保留方法以与下载侧结构对齐。"""
         return await self._batch.request_upload_actions(group)
 
-    async def _put(self, item: UploadArtifact, action: object, client: httpx.AsyncClient) -> int:
-        """PUT 实体（含退避重试）；进度生命周期 start→bytes→done/failed 由本方法维护。
+    async def _refresh_upload_actions(self, item: UploadArtifact) -> LfsActionMap:
+        """PUT 结果不明时重新申请单个对象的动作；沿用 Batch 的严格校验与重试。"""
+        pairs = await self._request_batch([item])
+        return pairs[0][1]
 
-        重试闭包内每次尝试重新 file_start：句柄会回滚上一轮计数，重发
-        字节重新累计，done <= total 恒成立；file_failed 只在最终失败
-        （含重试耗尽）时发一次。
-        """
-        plan = _rules.decide_action(
+    def _action_plan(self, item: UploadArtifact, action: object, *, verify: bool) -> _rules.ActionPlan:
+        """按方向共用的安全规则校验 action，得到不可变请求计划。"""
+        return _rules.decide_action(
             action,
             item.path,
-            verify=False,
+            verify=verify,
             token=self._token,
             base_origin=self._base_origin,
             auth_headers=self._auth_headers,
             lfs_user_agent=self._lfs_ua,
         )
 
-        async def attempt() -> int:
-            self.progress.file_start(self._repo, item.path, item.size)
+    async def _put(
+        self, item: UploadArtifact, actions: LfsActionMap, client: httpx.AsyncClient
+    ) -> tuple[int, LfsActionMap]:
+        """PUT 实体（含退避对账重试）；返回已发送字节数和最新动作集合。
+
+        重试闭包内每次尝试重新 file_start：句柄会回滚上一轮计数，重发
+        字节重新累计，done <= total 恒成立；file_failed 只在最终失败
+        （含重试耗尽）时发一次。已交出至少一个内容块后出现无确定 HTTP
+        结果的传输异常时，先重询该对象：响应不再要求 upload 表示先前实体
+        已就绪，返回已交字节数并更新动作集合；仍要求 upload 时校验并使用
+        新动作，再把原异常交给外层重试。每个 PUT 尝试至多重询一次。
+        """
+
+        async def put_once(plan: _rules.ActionPlan, on_bytes: Callable[[int], None]) -> int:
             return await _transfer.put_entity(
                 client,
                 plan.url,
@@ -290,34 +307,41 @@ class LfsUploader:
                 oid=item.sha256,
                 path=item.path,
                 chunk_size=self._chunk_size,
-                on_bytes=self._tick(item),
+                on_bytes=on_bytes,
             )
 
+        async def refresh_actions() -> LfsActionMap:
+            return await self._refresh_upload_actions(item)
+
+        def plan_action(action: object) -> _rules.ActionPlan:
+            return self._action_plan(item, action, verify=False)
+
+        def on_attempt_start() -> None:
+            self.progress.file_start(self._repo, item.path, item.size)
+
+        def on_bytes(count: int) -> None:
+            self.progress.file_bytes(self._repo, item.path, count)
+
         try:
-            sent = await with_retry(
-                attempt,
-                max_retries=self._retry.max_retries,
-                base=self._retry.base,
-                cap=self._retry.cap,
+            sent, current = await put_with_action_recovery(
+                actions,
+                plan_action=plan_action,
+                refresh_actions=refresh_actions,
+                put_once=put_once,
+                retry=self._retry,
+                on_attempt_start=on_attempt_start,
+                on_bytes=on_bytes,
             )
         except Exception:
             # 观测与传输解耦：进度条坏了不该影响上传结果，反之亦然。
             self.progress.file_failed(self._repo, item.path)
             raise
         self.progress.file_done(self._repo, item.path)
-        return sent
+        return sent, current
 
     async def _verify(self, item: UploadArtifact, action: object, client: httpx.AsyncClient) -> None:
         """verify 二次确认（含退避重试）；无进度事件（done 已由 _put 发出）。"""
-        plan = _rules.decide_action(
-            action,
-            item.path,
-            verify=True,
-            token=self._token,
-            base_origin=self._base_origin,
-            auth_headers=self._auth_headers,
-            lfs_user_agent=self._lfs_ua,
-        )
+        plan = self._action_plan(item, action, verify=True)
         await with_retry(
             lambda: _transfer.verify_object(
                 client,
@@ -331,13 +355,3 @@ class LfsUploader:
             base=self._retry.base,
             cap=self._retry.cap,
         )
-
-    # ---- 小工具 ----
-
-    def _tick(self, item: UploadArtifact):
-        """构造逐 chunk 进度回调；PUT 的上行进度与下载的下行进度共用同一套语义。"""
-
-        def tick(count: int) -> None:
-            self.progress.file_bytes(self._repo, item.path, count)
-
-        return tick

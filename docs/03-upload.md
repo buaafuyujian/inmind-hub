@@ -99,7 +99,14 @@
 ## M2 新增：重试边界
 
 - PUT/verify：连接错误、超时、5xx 可重试（指数退避）；4xx、结构非法及扫描后本地内容变化不重试。
-- LFS basic PUT 是整对象语义，无 Range 上传，失败整对象重传。
+- LFS basic PUT 是整对象语义，无 Range 上传。PUT 已向传输层交出至少一个内容块，却因连接失败或超时
+  没有拿到确定 HTTP 结果时，先用同一 OID/size 重询 upload Batch：响应不再要求 `upload` 表示实体已就绪，
+  不再重发，并按刷新后的动作执行可选 verify；仍要求上传时，下一次尝试使用刷新后的 action，整对象重发
+  并继续受原重试次数和退避约束。每次 PUT 尝试至多重询一次；重询沿用 Batch 的严格校验与重试预算，
+  重询失败直接上抛，不退回盲目重发。明确 HTTP 响应、尚未交出内容块、非法动作以及本地哈希变化不重询。
+  对账确认由本次 PUT 产生的对象计入 `uploaded`，`bytes_sent` 为该次实际交出字节数。该状态机封装在
+  包内私有 `uploader/recovery.py::put_with_action_recovery`，通用退避继续复用 `retry.with_retry`；
+  `core.py` 只注入 HTTP、动作校验和进度回调，串行与并发路径共用。
 - 提交器：push/HTTP 提交结果不确定（含超时）时返回 `candidate_commit` 并先核对；已落地直接返回，有效且不同的 HEAD 才可重试，探测失败保持结果未知并停止。
 - 目标分支发生并发变化时抛 `BranchChanged`，默认不自动重试，避免整树覆盖他人修改。
 
