@@ -11,7 +11,8 @@
 | max_retries | 5 | 固定预算重试入口的基础次数；流式下载可按有效进展补额，累计最多两倍 |
 | backoff_base | 0.5s | 退避基数 |
 | backoff_cap | 8s | 单次退避上限 |
-| lfs_batch_size | 50 | LFS Batch 每组对象数 |
+| lfs_upload_batch_size | 50 | 上传方向每次 LFS Batch 的对象数 |
+| lfs_download_batch_size | 50 | 下载方向每次 LFS Batch 的对象数 |
 
 退避公式：`min(cap, base * 2**attempt) + uniform(0, base)`，异步实现（asyncio.sleep）。
 流式 raw/LFS 下载的退避指数按累计重试次数递增；自上次续期累计净新增至少一个

@@ -7,12 +7,17 @@ Downloader 只负责传输、校验、并发和进度，不决定哪些路径可
 pointer 文本而不是实体，pointer 只有 100+ 字节，这一跳成本很低；而是否
 走 LFS 由仓库 .gitattributes 决定，SDK 无法也不应预先知道。
 
-并发语义（C10，相对串行版的唯一行为变化是"速度"）：
+调度分为有界窗口内的准备、批量协商和实体物化三个阶段：普通文件与 LFS pointer
+先完成校验，窗口内不同 OID 按 ``lfs_download_batch_size`` 一次申请下载 action，
+再进入 owner/waiter 实体下载。串行与并发共用该流程，后者仅并行准备与物化。
+
+并发与失败语义（C10）：
 
 - 并发度 = ``config.max_workers``（默认 4）；池化客户端互不共享
   （transfer 每跳清 cookie jar），池大小即并发上限。
-- 任一文件失败即 fail-fast：取消其余在途任务、未开始的不再下载，
-  向上抛"序号最小"的那个失败（带 path，与串行版先撞上的错误一致）。
+- 每个文件的实体可重试失败只在自身重试并退避，其他文件继续；共享 Batch 的
+  临时失败也只重试该共享请求。失败预算耗尽或结构/对象错误才 fail-fast：
+  取消其余在途任务、未开始的不再下载，向上抛"序号最小"的最终失败。
 - 同一 oid 的并发 pointer：owner 下载、waiter 复用（见 registry 模块）。
 - download() 自身被取消时同样取消全部任务并等待收尾，不泄漏协程。
 
@@ -26,7 +31,9 @@ from __future__ import annotations
 import asyncio
 import shutil
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 from urllib.parse import quote
 
 import httpx
@@ -36,6 +43,7 @@ from ..config import (
     DEFAULT_CHUNK_SIZE,
     DEFAULT_DOWNLOAD_LOCK_TIMEOUT,
     DEFAULT_DOWNLOAD_REPLACE_RETRY_TIMEOUT,
+    DEFAULT_LFS_DOWNLOAD_BATCH_SIZE,
     DEFAULT_LFS_USER_AGENT,
     DEFAULT_MAX_WORKERS,
     HubConfig,
@@ -50,7 +58,7 @@ from ..progress import TransferHandle
 from ..providers.base import FileEntry, RepoBackend, TransportProvider
 from ..retry import RetryPolicy
 from .artifacts import DownloadedFile, FetchRequest, VerifiedArtifact
-from .batch import LfsBatchRequester
+from .batch import DownloadActions, LfsBatchRequester
 from .cache import LfsCache, RegularFileCache
 from .manifest import ManifestEntry, file_sha256
 from .registry import OidRegistry
@@ -68,6 +76,15 @@ def _copy_file(source: Path, destination: Path) -> None:
     """把去重命中的实体复制到另一个仓库路径，保持各返回产物相互独立。"""
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, destination)
+
+
+@dataclass(frozen=True)
+class _PendingLfs:
+    """已取得并校验 pointer、等待批量协商后物化实体的文件。"""
+
+    request: FetchRequest
+    pointer: LfsPointer
+    pointer_text: str
 
 
 class Downloader:
@@ -107,6 +124,7 @@ class Downloader:
         self._follow_lfs_redirects = True if config.lfs_follow_redirects is None else config.lfs_follow_redirects
         self._max_redirect_hops = config.max_redirect_hops or MAX_REDIRECT_HOPS
         self._max_workers = max(1, config.max_workers or DEFAULT_MAX_WORKERS)
+        self._download_batch_size = max(1, config.lfs_download_batch_size or DEFAULT_LFS_DOWNLOAD_BATCH_SIZE)
         self._download_lock_timeout = (
             DEFAULT_DOWNLOAD_LOCK_TIMEOUT if config.download_lock_timeout is None else config.download_lock_timeout
         )
@@ -219,14 +237,25 @@ class Downloader:
         *,
         client: httpx.AsyncClient | None = None,
     ) -> tuple[str, dict[str, str]]:
-        """委托 LfsBatchRequester；保留方法以兼容既有契约测试。
+        """申请单个对象的下载 action；保留方法以兼容既有调用与契约测试。"""
+        actions = await self._lfs_actions([pointer], paths={pointer['oid']: path}, client=client)
+        return actions[pointer['oid']]
+
+    async def _lfs_actions(
+        self,
+        pointers: Sequence[LfsPointer],
+        *,
+        paths: dict[str, str],
+        client: httpx.AsyncClient | None = None,
+    ) -> DownloadActions:
+        """按有界对象列表申请下载 action。
 
         client 为 None（默认）时复用构造期的 batch 请求器；并发路径为池
         客户端临时构造请求器（构造只是拼 URL，无网络副作用）。
         """
         if client is None or client is self._client:
-            return await self._batch.request_download_action(pointer, path=path)
-        return await self._make_batch_requester(client).request_download_action(pointer, path=path)
+            return await self._batch.request_download_actions(pointers, paths=paths)
+        return await self._make_batch_requester(client).request_download_actions(pointers, paths=paths)
 
     @property
     def lock_timeout(self) -> float:
@@ -266,69 +295,124 @@ class Downloader:
         return await self._fetch_concurrent(requests)
 
     async def _fetch_serial(self, requests: Sequence[FetchRequest]) -> list[VerifiedArtifact]:
+        """按有界窗口准备普通文件与 pointer，批量协商后再逐项物化。"""
         registry = OidRegistry()
-        return [await self._fetch_one(request, registry, self._client) for request in requests]
+        results: list[VerifiedArtifact] = []
+        window_size = max(self._download_batch_size, 1)
+        for offset in range(0, len(requests), window_size):
+            window = list(requests[offset : offset + window_size])
+            prepared: list[VerifiedArtifact | _PendingLfs] = []
+            try:
+                for request in window:
+                    prepared.append(await self._prepare_one(request, self._client))
+            except Exception:
+                self._fail_pending(prepared)
+                raise
+            pending = [item for item in prepared if isinstance(item, _PendingLfs)]
+            if pending:
+                try:
+                    actions = await self._request_actions(pending, self._client)
+                    for position, item in enumerate(prepared):
+                        if isinstance(item, _PendingLfs):
+                            prepared[position] = await self._finish_lfs(
+                                item, actions[item.pointer['oid']], registry, self._client
+                            )
+                except Exception:
+                    self._fail_pending(pending)
+                    raise
+            results.extend(cast(list[VerifiedArtifact], prepared))
+        return results
 
     async def _fetch_concurrent(self, requests: Sequence[FetchRequest]) -> list[VerifiedArtifact]:
+        """窗口内先并发准备并批量协商，再按原客户端池并发物化实体。"""
         worker_count = min(self._max_workers, len(requests))
         pool = ClientPool(self._config, worker_count)
         registry = OidRegistry()
         results: list[VerifiedArtifact | None] = [None] * len(requests)
+        window_size = max(self._download_batch_size, worker_count)
+        try:
+            for offset in range(0, len(requests), window_size):
+                window = list(requests[offset : offset + window_size])
+                prepared: list[VerifiedArtifact | _PendingLfs | None] = [None] * len(window)
+                try:
+                    await self._prepare_window(window, pool, worker_count, prepared)
+                except Exception:
+                    self._fail_pending(prepared)
+                    raise
+                pending = [item for item in prepared if isinstance(item, _PendingLfs)]
+                if pending:
+                    try:
+                        async with pool.checkout() as batch_client:
+                            actions = await self._request_actions(pending, batch_client)
+                    except Exception:
+                        self._fail_pending(pending)
+                        raise
+                    try:
+                        window_results = await self._finish_window(prepared, actions, registry, pool, worker_count)
+                    except Exception:
+                        self._fail_pending(pending)
+                        raise
+                else:
+                    window_results = cast(list[VerifiedArtifact], prepared)
+                results[offset : offset + len(window)] = window_results
+        finally:
+            await pool.aclose()
+        return [result for result in results if result is not None]
+
+    async def _prepare_window(
+        self,
+        window: Sequence[FetchRequest],
+        pool: ClientPool,
+        worker_count: int,
+        prepared: list[VerifiedArtifact | _PendingLfs | None],
+    ) -> None:
         failures: dict[int, BaseException] = {}
         next_index = 0
 
         async def worker() -> None:
-            """循环领取文件，避免为整个清单预建协程。"""
             nonlocal next_index
-            while next_index < len(requests):
-                # 单事件循环内领取与递增之间没有 await，无需额外加锁。
+            while next_index < len(window):
                 index = next_index
                 next_index += 1
                 try:
-                    await self._run_one(index, requests[index], registry, pool, results)
+                    await self._run_one(index, window[index], pool, prepared)
                 except asyncio.CancelledError:
                     raise
                 except BaseException as exc:
                     failures[index] = exc
                     raise
 
+        tasks = [asyncio.ensure_future(worker()) for _ in range(worker_count)]
         try:
-            tasks = [asyncio.ensure_future(worker()) for _ in range(worker_count)]
-            try:
-                await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
-            except BaseException:
-                for task in tasks:
-                    task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
-                raise
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+        except BaseException:
             for task in tasks:
-                if not task.done():
-                    task.cancel()
+                task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            if failures:
-                raise failures[min(failures)]
-            return [result for result in results if result is not None]
-        finally:
-            await pool.aclose()
+            raise
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if failures:
+            raise failures[min(failures)]
 
     async def _run_one(
         self,
         index: int,
         request: FetchRequest,
-        registry: OidRegistry,
         pool: ClientPool,
-        results: list[VerifiedArtifact | None],
+        prepared: list[VerifiedArtifact | _PendingLfs | None],
     ) -> None:
         async with pool.checkout() as client:
-            results[index] = await self._fetch_one(request, registry, client)
+            prepared[index] = await self._prepare_one(request, client)
 
-    async def _fetch_one(
+    async def _prepare_one(
         self,
         request: FetchRequest,
-        registry: OidRegistry,
         client: httpx.AsyncClient,
-    ) -> VerifiedArtifact:
-        """下载并核验单个条目到明确目标，返回实体身份记录而不写 manifest。"""
+    ) -> VerifiedArtifact | _PendingLfs:
+        """下载普通文件或取得 LFS pointer；LFS 实体留待批量协商后物化。"""
         entry = request.entry
         path = entry.path
         size = entry.size if type(entry.size) is int else _raise_not_file(path)
@@ -368,12 +452,10 @@ class Downloader:
                     client=client,
                 )
             pointer, pointer_document = await read_pointer_document(destination, path=path)
-            pointer_text: str | None = None
-            if pointer:
+            if pointer is not None:
                 assert pointer_document is not None
-                pointer_text = pointer_document.decode('ascii')
-                destination = await self._materialize_lfs(pointer, destination, registry, path, client)
-            elif cacheable and not cache_hit:
+                return _PendingLfs(request, pointer, pointer_document.decode('ascii'))
+            if cacheable and not cache_hit:
                 assert regular_cache is not None and isinstance(git_sha, str)
                 async with regular_cache.lock(git_sha):
                     cached = await asyncio.to_thread(regular_cache.valid_object, git_sha, size)
@@ -392,14 +474,120 @@ class Downloader:
             record: ManifestEntry = {
                 'size': local_size,
                 'sha256': digest,
-                'lfs': pointer is not None,
-                'pointer': pointer_text,
+                'lfs': False,
+                'pointer': None,
             }
         except Exception:
             self.progress.file_failed(self._repo, path)
             raise
         self.progress.file_done(self._repo, path)
         return VerifiedArtifact(path=path, destination=destination, size=local_size, record=record)
+
+    async def _request_actions(self, pending: Sequence[_PendingLfs], client: httpx.AsyncClient) -> DownloadActions:
+        """按 OID 去重并校验大小冲突，按下载批次大小申请 action。"""
+        grouped: dict[str, list[_PendingLfs]] = {}
+        for item in pending:
+            oid = item.pointer['oid']
+            group = grouped.setdefault(oid, [])
+            if group and group[0].pointer['size'] != item.pointer['size']:
+                raise LfsInvalidPointer(path=item.request.entry.path)
+            group.append(item)
+        actions: DownloadActions = {}
+        entries = list(grouped.items())
+        for offset in range(0, len(entries), self._download_batch_size):
+            chunk = entries[offset : offset + self._download_batch_size]
+            pointers = [group[0].pointer for _, group in chunk]
+            paths = {oid: group[0].request.entry.path for oid, group in chunk}
+            actions.update(await self._lfs_actions(pointers, paths=paths, client=client))
+        return actions
+
+    async def _finish_lfs(
+        self,
+        pending: _PendingLfs,
+        action: tuple[str, dict[str, str]],
+        registry: OidRegistry,
+        client: httpx.AsyncClient,
+    ) -> VerifiedArtifact:
+        """按已协商 action 物化一个 LFS 路径，保留 owner/waiter 与进度收尾。"""
+        entry = pending.request.entry
+        path = entry.path
+        try:
+            destination = await self._materialize_lfs(
+                pending.pointer,
+                pending.request.destination,
+                registry,
+                path,
+                client,
+                action=action,
+            )
+            local_size = destination.stat().st_size
+            digest = await asyncio.to_thread(file_sha256, destination)
+            record: ManifestEntry = {
+                'size': local_size,
+                'sha256': digest,
+                'lfs': True,
+                'pointer': pending.pointer_text,
+            }
+        except Exception:
+            self.progress.file_failed(self._repo, path)
+            raise
+        self.progress.file_done(self._repo, path)
+        return VerifiedArtifact(path=path, destination=destination, size=local_size, record=record)
+
+    async def _finish_window(
+        self,
+        prepared: Sequence[VerifiedArtifact | _PendingLfs | None],
+        actions: DownloadActions,
+        registry: OidRegistry,
+        pool: ClientPool,
+        worker_count: int,
+    ) -> list[VerifiedArtifact]:
+        artifacts: list[VerifiedArtifact | None] = [
+            item if isinstance(item, VerifiedArtifact) else None for item in prepared
+        ]
+        positions = [index for index, item in enumerate(prepared) if isinstance(item, _PendingLfs)]
+        failures: dict[int, BaseException] = {}
+        next_position = 0
+
+        async def worker() -> None:
+            nonlocal next_position
+            while next_position < len(positions):
+                position = positions[next_position]
+                next_position += 1
+                item = prepared[position]
+                assert isinstance(item, _PendingLfs)
+                try:
+                    async with pool.checkout() as client:
+                        artifacts[position] = await self._finish_lfs(
+                            item, actions[item.pointer['oid']], registry, client
+                        )
+                except asyncio.CancelledError:
+                    raise
+                except BaseException as exc:
+                    failures[position] = exc
+                    raise
+
+        tasks = [asyncio.ensure_future(worker()) for _ in range(min(worker_count, len(positions)))]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+        except BaseException:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if failures:
+            raise failures[min(failures)]
+        return [artifact for artifact in artifacts if artifact is not None]
+
+    def _fail_pending(self, prepared: Iterable[VerifiedArtifact | _PendingLfs | None]) -> None:
+        """登记后尚未完成物化的 LFS 进度在窗口失败时统一注销。"""
+        for item in prepared:
+            if isinstance(item, _PendingLfs):
+                self.progress.file_failed(self._repo, item.request.entry.path)
 
     async def _materialize_lfs(
         self,
@@ -408,13 +596,16 @@ class Downloader:
         registry: OidRegistry,
         path: str,
         client: httpx.AsyncClient,
+        *,
+        action: tuple[str, dict[str, str]] | None = None,
     ) -> Path:
         """把 pointer 文件替换为真实 LFS 实体；同一 oid 只下载一次。
 
-        owner（首个登记者）唯一负责 batch + 实体下载，成功后发布产物路径；
+        owner（首个登记者）唯一负责实体下载，成功后发布产物路径；
         waiter 等待 owner 的结果：成功则把产物复制到本 entry 的目录树路径
         并上报 file_skip；失败则拿到同一异常上抛（owner 已注销
-        登记，后续 entry 可重试）。大小声明不一致说明 pointer 被篡改。
+        登记，后续 entry 可重试）。action 由编排层批量取得；直接调用时可由
+        owner 现场申请。大小声明不一致说明 pointer 被篡改。
         """
         oid = pointer['oid']
         is_owner, pending = await registry.start_or_wait(oid)
@@ -434,9 +625,10 @@ class Downloader:
         # 的 pointer 字节不计入（可忽略开销），让 UI 显示"实体下载进度"。
         self.progress.file_resize(self._repo, path, pointer['size'])
         try:
-            # Batch 申请也属于 owner 职责：这一步失败/取消时同样必须释放登记，
-            # 否则同 oid 的 waiter 会永远等不到结果。
-            href, action_headers = await self._lfs_action(pointer, path, client=client)
+            # 现场申请失败/取消时也必须释放登记，否则同 oid 的 waiter 会永远等不到结果。
+            href, action_headers = (
+                action if action is not None else await self._lfs_action(pointer, path, client=client)
+            )
 
             async def download_entity(target: Path) -> None:
                 await self._stream(

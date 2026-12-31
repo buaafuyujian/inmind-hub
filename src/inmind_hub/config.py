@@ -84,7 +84,8 @@ DEFAULT_RAW_USER_AGENT = 'git/2.40.0 (inmind-hub)'
 DEFAULT_LFS_THRESHOLD = 10 * 1024 * 1024  # 10 MiB，D9 沿用
 DEFAULT_CHUNK_SIZE = 262144  # 流式读写块大小（256 KiB）
 DEFAULT_MAX_WORKERS = 4  # 文件级并发度
-DEFAULT_LFS_BATCH_SIZE = 50  # LFS Batch 协议单批对象数
+DEFAULT_LFS_UPLOAD_BATCH_SIZE = 50  # 上传方向 LFS Batch 单批对象数
+DEFAULT_LFS_DOWNLOAD_BATCH_SIZE = 50  # 下载方向 LFS Batch 单批对象数
 DEFAULT_DOWNLOAD_LOCK_TIMEOUT = 60.0  # 等待同目录下载锁的默认秒数
 DEFAULT_DOWNLOAD_REPLACE_RETRY_TIMEOUT = 1.0  # 下载最终 os.replace 的总重试预算（秒）
 DEFAULT_CACHE_SIZE_THRESHOLD = 1024 * 1024  # 普通文件缓存默认阈值 1 MiB
@@ -127,7 +128,8 @@ _DEFAULTS: dict[str, object] = {
     'backoff_base': _DEFAULT_BACKOFF_BASE,
     'backoff_cap': _DEFAULT_BACKOFF_CAP,
     'chunk_size': DEFAULT_CHUNK_SIZE,
-    'lfs_batch_size': DEFAULT_LFS_BATCH_SIZE,
+    'lfs_upload_batch_size': DEFAULT_LFS_UPLOAD_BATCH_SIZE,
+    'lfs_download_batch_size': DEFAULT_LFS_DOWNLOAD_BATCH_SIZE,
     'lfs_threshold': DEFAULT_LFS_THRESHOLD,
     'lfs_user_agent': DEFAULT_LFS_USER_AGENT,
     'raw_user_agent': DEFAULT_RAW_USER_AGENT,
@@ -150,7 +152,8 @@ _INT_FIELDS = {
     'max_workers',
     'max_retries',
     'chunk_size',
-    'lfs_batch_size',
+    'lfs_upload_batch_size',
+    'lfs_download_batch_size',
     'lfs_threshold',
     'max_redirect_hops',
     'cache_size_threshold',
@@ -178,7 +181,8 @@ _ENV_VARS: dict[str, str] = {
     'backoff_base': 'INMIND_HUB_BACKOFF_BASE',
     'backoff_cap': 'INMIND_HUB_BACKOFF_CAP',
     'chunk_size': 'INMIND_HUB_CHUNK_SIZE',
-    'lfs_batch_size': 'INMIND_HUB_LFS_BATCH_SIZE',
+    'lfs_upload_batch_size': 'INMIND_HUB_LFS_UPLOAD_BATCH_SIZE',
+    'lfs_download_batch_size': 'INMIND_HUB_LFS_DOWNLOAD_BATCH_SIZE',
     'lfs_threshold': 'INMIND_HUB_LFS_THRESHOLD',
     'lfs_user_agent': 'INMIND_HUB_LFS_USER_AGENT',
     'raw_user_agent': 'INMIND_HUB_RAW_USER_AGENT',
@@ -205,7 +209,8 @@ _MIN_VALUES = {
     'backoff_base': 0.0,
     'backoff_cap': 0.001,
     'chunk_size': 1,
-    'lfs_batch_size': 1,
+    'lfs_upload_batch_size': 1,
+    'lfs_download_batch_size': 1,
     'lfs_threshold': 0,
     'max_redirect_hops': 1,
     'cache_size_threshold': 0,
@@ -239,7 +244,8 @@ class HubConfig:
     backoff_base: float | None = None
     backoff_cap: float | None = None
     chunk_size: int | None = None
-    lfs_batch_size: int | None = None
+    lfs_upload_batch_size: int | None = None
+    lfs_download_batch_size: int | None = None
     lfs_threshold: int | None = None
     lfs_user_agent: str | None = None
     raw_user_agent: str | None = None  # raw 下载请求 UA（网关分流，S3 同款）

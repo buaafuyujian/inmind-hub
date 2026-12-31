@@ -3,12 +3,12 @@
 下载一条文件要先后经过四个阶段，本包按阶段拆成模块：
 
     policy.*SyncPolicy.run()             落地：目录锁、恢复、复用/精确发布与结果汇总
-      └─ core.Downloader.fetch()          传输：并发调度、pointer 去重、核验并返回产物
+      └─ core.Downloader.fetch()          传输：有界窗口准备、批量协商、实体物化与核验
       └─ pool.ClientPool                  限流：max_workers 个长驻客户端的检出/归还
       └─ registry.OidRegistry             去重：同一 LFS oid 的 owner/waiter 协作
       └─ transfer.stream_file_to_disk()   阶段一：raw 内容流式落盘（REST 下载）
       └─ lfs.read_pointer()               阶段二：识别 LFS pointer（lfs 模块）
-      └─ batch.LfsBatchRequester          阶段三：按 LFS Batch 协议申请对象地址
+      └─ batch.LfsBatchRequester          阶段三：按有界对象列表批量申请 LFS action
       └─ transfer.stream_file_to_disk()   阶段四：LFS 实体下载（逐跳校验的重定向链）
 
 模块边界刻意与职责一一对应，方便逐条对照 Label Studio 的契约测试：
@@ -24,9 +24,10 @@
 - ``publication`` —— 强制全量的独立目录事务，不接触网络。
 - ``cleanup``  —— 本地文件、目录与链接的统一删除入口及 Windows/POSIX 差异封装。
 
-并发语义（C10）：并发度 = config.max_workers（默认 4）；任一文件失败即
-fail-fast（取消在途、未开始不再下载、抛序号最小的失败）。除此之外与串行
-版行为完全一致——返回值、进度事件、错误归属都不变。
+并发语义（C10）：并发度 = config.max_workers（默认 4）；可重试失败先只在所属
+文件或共享 Batch 请求内重试，耗尽或其他最终错误才 fail-fast（取消在途、未开始
+不再下载、抛序号最小的失败）。串行与并发都批量协商，返回值、进度事件和错误
+归属口径不变。
 
 安全约束总览（逐条对应 LS 下载契约测试，细节见各模块 docstring）：
 

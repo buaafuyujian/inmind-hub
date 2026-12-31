@@ -256,7 +256,8 @@ files = inmind_hub.download(config, repo, 'main', './dataset')
 | `INMIND_HUB_BACKOFF_BASE` | backoff_base | 0.5 |
 | `INMIND_HUB_BACKOFF_CAP` | backoff_cap | 8 |
 | `INMIND_HUB_CHUNK_SIZE` | chunk_size | 262144 |
-| `INMIND_HUB_LFS_BATCH_SIZE` | lfs_batch_size | 50 |
+| `INMIND_HUB_LFS_UPLOAD_BATCH_SIZE` | lfs_upload_batch_size | 50（上传 Batch 对象数） |
+| `INMIND_HUB_LFS_DOWNLOAD_BATCH_SIZE` | lfs_download_batch_size | 50（下载 Batch 对象数） |
 | `INMIND_HUB_LFS_THRESHOLD` | lfs_threshold | 10485760（10 MiB） |
 | `INMIND_HUB_LFS_USER_AGENT` | lfs_user_agent | `git-lfs/3.7.0 (inmind-hub basic transfer)` |
 | `INMIND_HUB_RAW_USER_AGENT` | raw_user_agent | `git/2.40.0 (inmind-hub)` |

@@ -365,7 +365,7 @@ async def test_client_pool_is_reused_across_batches(httpserver, tmp_path, monkey
         base_url=httpserver.url_for('/'),
         token=TOKEN,
         max_workers=2,
-        lfs_batch_size=2,
+        lfs_upload_batch_size=2,
         max_retries=0,
     ).resolve(env={})
     uploader = LfsUploader(config, REPO, BRANCH)

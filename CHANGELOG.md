@@ -19,9 +19,20 @@
   因此为 `None`，`branch_created` 仍表示目标分支是否本次新建。仅内置 Gitea + Dulwich 默认支持；
   自定义提交器必须通过 `supports_mode('orphan')` 显式声明。与
   `hf_checkpointed_upload_optimization=True` 互斥并在写入前拒绝。旧对象由服务端按回收策略处理。
+- **LFS 批次配置按上传、下载方向拆分**：删除 `HubConfig.lfs_batch_size` 与
+  `INMIND_HUB_LFS_BATCH_SIZE`，不保留旧字段或环境变量别名。迁移为
+  `lfs_upload_batch_size`／`INMIND_HUB_LFS_UPLOAD_BATCH_SIZE`（上传）和
+  `lfs_download_batch_size`／`INMIND_HUB_LFS_DOWNLOAD_BATCH_SIZE`（下载）；两者默认均为 `50`，
+  最小 `1`。仍使用旧构造参数会报 `TypeError`，旧环境变量不再生效，请改用对应方向的新名称。
 
 ### 新增
 
+- **LFS 下载多对象批量协商**：串行和并发下载先在有界窗口内完成普通文件或 pointer 校验，再把窗口内
+  不同 LFS OID 去重后按 `lfs_download_batch_size` 分批申请 download action。响应按 OID 乱序关联，
+  整批严格核对 OID 集合、大小、action、URL 与请求头；网络/超时/429/5xx 只重试该共享 Batch 请求，
+  对象级 `error` 与结构错误不可重试并按既有规则脱敏。每个 OID 的实体仍由独立 owner 下载、续传和
+  重试，只有预算耗尽后才触发快速失败取消其他在途任务；同 OID 路径继续等待复用，缓存仍在取得
+  action 后按既有 OID 锁复核。不新增公开 API、异常、错误码或依赖，也不改为返回部分成功结果。
 - **下载最终替换有界重试**：新增可选配置 `HubConfig.download_replace_retry_timeout`
   （环境变量 `INMIND_HUB_DOWNLOAD_REPLACE_RETRY_TIMEOUT`，默认 `1.0` 秒，`0` 关闭）。
   普通文件、LFS 实体、续传收尾及共享缓存复制后的最终 `os.replace` 失败时，在独立于网络重试的

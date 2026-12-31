@@ -35,6 +35,22 @@ file_download_url (Provider)
 
 注意：httpx 与 requests 在 Cookie 处理、重定向钩子、流式 API 上有差异，M0 平移时逐条写契约测试对照现有行为。
 
+## 批量 LFS 下载协商
+
+- 串行与并发都先在有界窗口内取得普通文件或 LFS pointer；普通文件不进入 LFS Batch。窗口内按 OID
+  合并待物化路径，同 OID 不同 size 直接按非法 pointer 拒绝；不同 OID 再按
+  `lfs_download_batch_size`（默认 50，最小 1）分块申请 download action。`max_workers` 只决定准备与
+  实体阶段的并发度，不关闭批量协商。
+- 每个共享 Batch 请求的每次尝试只发一个 POST（可包含多个对象），响应允许任意顺序但必须与请求 OID 集合完全相等；遗漏、重复、
+  未知 OID、非整数或错误大小、非法 download action、URL 或请求头使整批不可用。服务端明确返回
+  对象级 `error` 属于该 OID 的不可重试最终失败；结构错误与对象错误均按现有固定中文异常脱敏，
+  不开始本窗口实体下载，并按现有 fail-fast 取消其他在途任务、选择最小输入序号错误。
+- 网络错误、超时、429、5xx 只在协议层重试该共享 Batch 请求，其他文件或实体任务不被它取消。
+  实体阶段沿用每 OID 一个 owner：同一 OID 的其他路径等待复用，不同 OID 独立下载；可重试实体失败
+  只重试自己的 Range/退避，成功后发布，预算耗尽后才触发整次调用的 fail-fast。
+- 第一版仍在取得 action 后进入既有 OID 锁做 LFS 缓存复核、复制或下载，不增加协商前全量哈希预筛。
+  串行、并发、进度 owner/waiter、取消与 `RESUMABLE`／`ISOLATED` 清理边界不变。
+
 ## 落地策略与强制全量事务
 
 传输层只把远端条目下载并核验到调用方指定的位置，返回实体大小与 manifest 记录；本地复用、

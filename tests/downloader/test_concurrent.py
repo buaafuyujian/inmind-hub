@@ -84,10 +84,10 @@ async def test_concurrent_download_creates_bounded_workers(threaded_server, tmp_
         'pointer': None,
     }
 
-    async def fake_run_one(index, request, registry, pool, results):
+    async def fake_run_one(index, request, pool, prepared):
         async with pool.checkout():
             await asyncio.sleep(0)
-            results[index] = VerifiedArtifact(
+            prepared[index] = VerifiedArtifact(
                 path=request.entry.path,
                 destination=request.destination,
                 size=len(PAYLOAD),
@@ -111,7 +111,7 @@ async def test_concurrent_download_raises_smallest_file_failure(threaded_server,
     files = [entry(f'dir/f{i}.json', len(PAYLOAD)) for i in range(10)]
     failed_indices = []
 
-    async def fake_run_one(index, request, registry, pool, results):
+    async def fake_run_one(index, request, pool, prepared):
         if index in (1, 8):
             failed_indices.append(index)
             raise GiteaDownloadError('文件下载失败', path=request.entry.path, status_code=500)
@@ -138,7 +138,7 @@ async def test_concurrent_download_cancellation_finishes_workers(threaded_server
             workers.append(task)
         return task
 
-    async def fake_run_one(index, request, registry, pool, results):
+    async def fake_run_one(index, request, pool, prepared):
         started.set()
         await asyncio.Event().wait()
 

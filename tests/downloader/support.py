@@ -77,6 +77,7 @@ def make_downloader(
     tmp_path,
     token=TOKEN,
     progress=None,
+    max_workers=None,
     max_retries=None,
     backoff_base=None,
     backoff_cap=None,
@@ -88,12 +89,14 @@ def make_downloader(
     cache_dir=None,
     cache_lfs_dir=None,
     cache_size_threshold=None,
+    lfs_download_batch_size=None,
     single_file_download_mode=None,
 ):
     cfg = HubConfig(
         base_url=httpserver.url_for('/'),
         token=token,
         chunk_size=7,
+        max_workers=max_workers,
         max_retries=max_retries,
         backoff_base=backoff_base,
         backoff_cap=backoff_cap,
@@ -105,6 +108,7 @@ def make_downloader(
         cache_dir=cache_dir,
         cache_lfs_dir=cache_lfs_dir,
         cache_size_threshold=cache_size_threshold,
+        lfs_download_batch_size=lfs_download_batch_size,
         single_file_download_mode=single_file_download_mode,
     ).resolve(env={})
     provider = GiteaProvider(cfg)
@@ -125,6 +129,7 @@ def make_concurrent_downloader(
     cache_dir=None,
     cache_lfs_dir=None,
     cache_size_threshold=None,
+    lfs_download_batch_size=None,
 ):
     cfg = HubConfig(
         base_url=server.url_for('/'),
@@ -137,6 +142,7 @@ def make_concurrent_downloader(
         cache_dir=cache_dir,
         cache_lfs_dir=cache_lfs_dir,
         cache_size_threshold=cache_size_threshold,
+        lfs_download_batch_size=lfs_download_batch_size,
     ).resolve(env={})
     provider = GiteaProvider(cfg)
     return Downloader(cfg, provider, 'owner/repo', COMMIT, tmp_path, progress=progress)

@@ -25,7 +25,8 @@ class TestResolvePrecedence:
         assert cfg.backoff_base == 0.5
         assert cfg.backoff_cap == 8.0
         assert cfg.chunk_size == 262144
-        assert cfg.lfs_batch_size == 50
+        assert cfg.lfs_upload_batch_size == 50
+        assert cfg.lfs_download_batch_size == 50
         assert cfg.lfs_threshold == DEFAULT_LFS_THRESHOLD
         assert cfg.lfs_user_agent == DEFAULT_LFS_USER_AGENT
         assert cfg.raw_user_agent == DEFAULT_RAW_USER_AGENT
@@ -40,7 +41,8 @@ class TestResolvePrecedence:
             'INMIND_HUB_CONNECT_TIMEOUT': '3.5',
             'INMIND_HUB_LFS_USER_AGENT': 'custom-agent/1.0',
             'INMIND_HUB_RAW_USER_AGENT': 'git/9.9.9 (custom)',
-            'INMIND_HUB_LFS_BATCH_SIZE': '20',
+            'INMIND_HUB_LFS_UPLOAD_BATCH_SIZE': '20',
+            'INMIND_HUB_LFS_DOWNLOAD_BATCH_SIZE': '30',
             'INMIND_HUB_DOWNLOAD_LOCK_TIMEOUT': '12.5',
             'INMIND_HUB_DOWNLOAD_REPLACE_RETRY_TIMEOUT': '0.375',
         }
@@ -49,9 +51,31 @@ class TestResolvePrecedence:
         assert cfg.connect_timeout == 3.5
         assert cfg.lfs_user_agent == 'custom-agent/1.0'
         assert cfg.raw_user_agent == 'git/9.9.9 (custom)'
-        assert cfg.lfs_batch_size == 20
+        assert cfg.lfs_upload_batch_size == 20
+        assert cfg.lfs_download_batch_size == 30
         assert cfg.download_lock_timeout == 12.5
         assert cfg.download_replace_retry_timeout == 0.375
+
+    def test_lfs_batch_sizes_are_direction_specific(self):
+        cfg = HubConfig(lfs_upload_batch_size=7, lfs_download_batch_size=9).resolve(
+            env={
+                'INMIND_HUB_LFS_UPLOAD_BATCH_SIZE': '20',
+                'INMIND_HUB_LFS_DOWNLOAD_BATCH_SIZE': '30',
+            }
+        )
+        assert cfg.lfs_upload_batch_size == 7
+        assert cfg.lfs_download_batch_size == 9
+        assert not hasattr(cfg, 'lfs_batch_size')
+        assert HubConfig().resolve(env={'INMIND_HUB_LFS_BATCH_SIZE': '1'}).lfs_upload_batch_size == 50
+        assert HubConfig().resolve(env={'INMIND_HUB_LFS_BATCH_SIZE': '1'}).lfs_download_batch_size == 50
+        with pytest.raises(TypeError):
+            HubConfig(lfs_batch_size=10)  # type: ignore[call-arg]
+
+    @pytest.mark.parametrize('field', ['lfs_upload_batch_size', 'lfs_download_batch_size'])
+    @pytest.mark.parametrize('value', [True, 1.5, '4'])
+    def test_lfs_batch_sizes_require_integers(self, field, value):
+        with pytest.raises(ValueError, match=field):
+            HubConfig(**{field: value}).resolve(env={})
 
     def test_hf_checkpointed_upload_optimization_bool_and_env(self):
         enabled = {
@@ -184,7 +208,8 @@ class TestResolvePrecedence:
             ('download_lock_timeout', -1),
             ('download_replace_retry_timeout', -1),
             ('chunk_size', 0),
-            ('lfs_batch_size', 0),
+            ('lfs_upload_batch_size', 0),
+            ('lfs_download_batch_size', 0),
             ('lfs_threshold', -1),
             ('backoff_cap', 0),
             ('max_retries', -1),

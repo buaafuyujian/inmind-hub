@@ -81,7 +81,8 @@ resolved = config.resolve()
 | `backoff_base` | `float \| None` | `0.5` | `INMIND_HUB_BACKOFF_BASE` | 指数退避的基础秒数，最小 `0.0` |
 | `backoff_cap` | `float \| None` | `8.0` | `INMIND_HUB_BACKOFF_CAP` | 单次退避等待的上限秒数，最小 `0.001` |
 | `chunk_size` | `int \| None` | `262144` | `INMIND_HUB_CHUNK_SIZE` | 流式读取和写入的块大小，也是流式下载按净新增进展续期的累计门槛，单位字节，最小 `1` |
-| `lfs_batch_size` | `int \| None` | `50` | `INMIND_HUB_LFS_BATCH_SIZE` | 每次 Git LFS Batch 请求包含的对象数，最小 `1` |
+| `lfs_upload_batch_size` | `int \| None` | `50` | `INMIND_HUB_LFS_UPLOAD_BATCH_SIZE` | 上传方向每次 Git LFS upload Batch 包含的对象数，最小 `1` |
+| `lfs_download_batch_size` | `int \| None` | `50` | `INMIND_HUB_LFS_DOWNLOAD_BATCH_SIZE` | 下载方向每次 Git LFS download Batch 包含的不同 OID 数，最小 `1` |
 | `lfs_threshold` | `int \| None` | `10485760` | `INMIND_HUB_LFS_THRESHOLD` | 未命中 LFS pattern 时，达到该字节数的文件也按 LFS 处理；默认 10 MiB |
 | `lfs_user_agent` | `str \| None` | `git-lfs/3.7.0 (inmind-hub basic transfer)` | `INMIND_HUB_LFS_USER_AGENT` | LFS 请求的 User-Agent；不能为空 |
 | `raw_user_agent` | `str \| None` | `git/2.40.0 (inmind-hub)` | `INMIND_HUB_RAW_USER_AGENT` | 普通文件 raw 下载请求的 User-Agent；不能为空 |

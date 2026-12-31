@@ -139,12 +139,12 @@ async def test_exact_sync_cancellation_during_download_leaves_target_unchanged(h
     (tmp_path / 'keep.txt').write_bytes(b'old state')
     started = asyncio.Event()
 
-    async def blocked_fetch(request: FetchRequest, registry, client):
+    async def blocked_fetch(request: FetchRequest, client):
         started.set()
         await asyncio.Event().wait()
 
     async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
-        monkeypatch.setattr(downloader, '_fetch_one', blocked_fetch)
+        monkeypatch.setattr(downloader, '_prepare_one', blocked_fetch)
         task = asyncio.create_task(ExactSyncPolicy().run(downloader, [entry('new.bin', len(PAYLOAD))]))
         await started.wait()
         task.cancel()

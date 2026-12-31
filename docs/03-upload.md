@@ -7,7 +7,7 @@
 ```
 文件清单 → 按 max_workers 有界并行 stat；仅 LFS 文件流式计算 SHA-256，结果按下标保序
   → 判定 LFS：命中扩充版 pattern 模板（D9，见下）或大小 >= 10 MiB
-  → LFS 对象按 oid 去重 → Batch(upload) 分组 50 个
+  → LFS 对象按 oid 去重 → 按 lfs_upload_batch_size（默认 50）分组申请 Batch(upload)
   → 服务端已存在的对象（无 upload action）跳过 PUT
   → 并发 PUT 实体，同时核对实际字节数/SHA-256 与扫描 size/OID + 可选 verify
   → Committer 提交（pointer 文件 + 普通文件 + 最终属性校正后的 .gitattributes）
@@ -101,7 +101,8 @@
 
 ## M2 新增：并发 PUT
 
-- Batch 分组保持 50；组内 PUT 由 ClientPool 限流（默认 4，可用 INMIND_HUB_MAX_WORKERS 调整），整次上传复用同一个池。
+- 上传 Batch 大小由 `lfs_upload_batch_size` 控制，默认 50；组内 PUT 由 ClientPool 限流
+  （默认 4，可用 INMIND_HUB_MAX_WORKERS 调整），整次上传复用同一个池。
 - 每协程独立 httpx.AsyncClient；Batch 与对象传输的客户端分离，保持现有凭证隔离结构。
 - 整批验证完再 PUT 的顺序不变：缺失对象不能被误判为已存在。
 - 单对象失败聚合上报；Committer 只在全部 LFS 对象就绪后执行。
