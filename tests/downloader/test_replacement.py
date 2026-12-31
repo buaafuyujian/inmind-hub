@@ -214,16 +214,16 @@ def test_copy_fallback_drops_metadata_when_copy2_fails(tmp_path, monkeypatch):
     source = tmp_path / 'source'
     destination = tmp_path / 'destination'
     source.write_bytes(b'payload')
-    real_copy2 = shutil.copy2
+    real_copyfile = shutil.copyfile
 
     def reject_copy2(src, dst, *args, **kwargs):
         raise PermissionError('metadata copy unsupported')
 
-    def fallback_copy2(src, dst, *args, **kwargs):
-        return real_copy2(src, dst, *args, **kwargs)
+    def fallback_copyfile(src, dst, *args, **kwargs):
+        return real_copyfile(src, dst, *args, **kwargs)
 
     monkeypatch.setattr(shutil, 'copy2', reject_copy2)
-    monkeypatch.setattr(shutil, 'copyfile', fallback_copy2)
+    monkeypatch.setattr(shutil, 'copyfile', fallback_copyfile)
     assert replacement._copy_no_matter_what(str(source), str(destination)) == str(destination)
     assert destination.read_bytes() == b'payload'
 

@@ -132,10 +132,13 @@ def test_full_download_is_exact_remote_mirror(httpserver, tmp_path):
     assert (tmp_path / 'dir' / 'current.json').read_bytes() == PAYLOAD
     assert not (tmp_path / 'dir' / 'old.json').exists()
     assert not (tmp_path / 'untracked.txt').exists()
-    assert sorted(path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob('*') if path.is_file()) == [
-        '.inmind_hub/manifest.json',
-        'dir/current.json',
-    ]
+    files = sorted(path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob('*') if path.is_file())
+    mirrored_files = [path for path in files if not path.startswith('.inmind_hub/')]
+    metadata_files = set(files) - set(mirrored_files)
+    assert mirrored_files == ['dir/current.json']
+    assert '.inmind_hub/manifest.json' in metadata_files
+    # POSIX 锁释放后保留同一 inode 的锁文件；Windows 回收它。两者都只允许已有元数据。
+    assert metadata_files <= {'.inmind_hub/manifest.json', '.inmind_hub/download.lock'}
 
 
 def test_sync_upload_via_package_facade(httpserver, tmp_path):
