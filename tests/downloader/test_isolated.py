@@ -33,12 +33,13 @@ async def _stream(downloader, root: Path, **kwargs):
     )
 
 
-async def test_isolated_same_call_retry_resumes_its_private_partial(httpserver, tmp_path):
+@pytest.mark.parametrize('normal_end', [False, True], ids=['transport-error', 'normal-short'])
+async def test_isolated_same_call_retry_resumes_its_private_partial(httpserver, tmp_path, normal_end):
     first = ScriptedResponse(
         200,
         {'ETag': '"v1"'},
         chunks=[PAYLOAD[:CUT]],
-        error=httpx.RemoteProtocolError('connection lost mid-body'),
+        error=None if normal_end else httpx.RemoteProtocolError('connection lost mid-body'),
     )
     second = ScriptedResponse(
         206,
@@ -64,12 +65,15 @@ async def test_isolated_same_call_retry_resumes_its_private_partial(httpserver, 
     assert retry_headers['If-Range'] == '"v1"'
 
 
-async def test_isolated_terminal_failure_cleans_only_own_state_and_next_call_starts_over(httpserver, tmp_path):
+@pytest.mark.parametrize('normal_end', [False, True], ids=['transport-error', 'normal-short'])
+async def test_isolated_terminal_failure_cleans_only_own_state_and_next_call_starts_over(
+    httpserver, tmp_path, normal_end
+):
     failed = ScriptedResponse(
         200,
         {'ETag': '"v1"'},
         chunks=[PAYLOAD[:CUT]],
-        error=httpx.RemoteProtocolError('connection lost mid-body'),
+        error=None if normal_end else httpx.RemoteProtocolError('connection lost mid-body'),
     )
     stub = ScriptedClient([failed])
     async with make_downloader(

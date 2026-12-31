@@ -12,6 +12,7 @@ import httpx
 import pytest
 from werkzeug import Response
 
+from inmind_hub.downloader.resume import meta_path
 from inmind_hub.downloader.transfer import _WrittenProgress
 from inmind_hub.errors import (
     GiteaDownloadError,
@@ -153,6 +154,81 @@ async def test_size_mismatch_not_retried(httpserver, tmp_path):
             await _stream(downloader, tmp_path, size=PAYLOAD_SIZE - 1)
     assert len(stub.requests) == 1
     assert not (tmp_path / '0.part').exists()
+
+
+@pytest.mark.parametrize('kind', ['raw', 'lfs'])
+async def test_normal_short_end_retries_from_saved_prefix(httpserver, tmp_path, kind):
+    """流正常结束但不足声明大小时，保留并校验前缀，按 Range 继续取剩余字节。"""
+    first = ScriptedResponse(200, {'ETag': '"v1"'}, chunks=[PAYLOAD[:CUT]])
+    second = ScriptedResponse(
+        206,
+        {
+            'Content-Range': f'bytes {CUT}-{PAYLOAD_SIZE - 1}/{PAYLOAD_SIZE}',
+            'ETag': '"v1"',
+        },
+        chunks=[PAYLOAD[CUT:]],
+    )
+    stub = ScriptedClient([first, second])
+    verify = (
+        {'git_sha': git_blob_sha(PAYLOAD)}
+        if kind == 'raw'
+        else {'oid': hashlib.sha256(PAYLOAD).hexdigest(), 'lfs': True}
+    )
+    async with make_downloader(
+        httpserver,
+        tmp_path,
+        max_retries=1,
+        backoff_base=0.001,
+        backoff_cap=0.001,
+    ) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        await _stream(downloader, tmp_path, **verify)
+
+    assert (tmp_path / '0').read_bytes() == PAYLOAD
+    assert not (tmp_path / '0.part').exists()
+    assert not meta_path(tmp_path / '0.part').exists()
+    assert [headers['Range'] for _, headers in stub.requests[1:]] == [f'bytes={CUT}-']
+    assert stub.requests[1][1]['If-Range'] == '"v1"'
+
+
+@pytest.mark.parametrize('kind', ['raw', 'lfs'])
+async def test_normal_short_end_progress_renews_budget(httpserver, tmp_path, kind):
+    """正常短响应的真实落盘净新增与传输异常一样可续期，仍受累计硬上限约束。"""
+    payload = PROGRESS_PAYLOAD
+    stub = ScriptedClient(
+        [
+            ScriptedResponse(200, {'ETag': '"v1"'}, chunks=[payload[:7]]),
+            ScriptedResponse(
+                206,
+                {'ETag': '"v1"', 'Content-Range': 'bytes 7-27/28'},
+                chunks=[payload[7:14]],
+            ),
+            ScriptedResponse(
+                206,
+                {'ETag': '"v1"', 'Content-Range': 'bytes 14-27/28'},
+                chunks=[payload[14:]],
+            ),
+        ]
+    )
+    verify = (
+        {'git_sha': git_blob_sha(payload)}
+        if kind == 'raw'
+        else {'oid': hashlib.sha256(payload).hexdigest(), 'lfs': True}
+    )
+    async with make_downloader(
+        httpserver,
+        tmp_path,
+        max_retries=1,
+        backoff_base=0.001,
+        backoff_cap=0.001,
+    ) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        await _stream(downloader, tmp_path, size=len(payload), **verify)
+
+    assert (tmp_path / '0').read_bytes() == payload
+    assert not (tmp_path / '0.part').exists()
+    assert [headers['Range'] for _, headers in stub.requests[1:]] == ['bytes=7-', 'bytes=14-']
+    assert all(headers['If-Range'] == '"v1"' for _, headers in stub.requests[1:])
 
 
 async def test_lfs_batch_transient_500_is_retried(httpserver, tmp_path):

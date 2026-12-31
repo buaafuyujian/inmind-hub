@@ -28,9 +28,11 @@
   206 追加写、200 截断重写（内容已变或服务端忽略 Range）、416 直接校验收尾；
 - 进度只上报新增字节，续传不重报已有部分。
 
-重试（C12）：可重试错误（429/5xx、连接类失败）由外层按指数退避重试；每次
-重试重新进入传输，C11 sidecar 自动断点续传，已下载字节不重复传输；大小/哈希
-校验失败与重定向链错误是永久性错误（retryable=False），立即上抛，不烧重试预算。
+重试（C12）：可重试错误（429/5xx、连接类失败，以及流正常结束但未写满声明区间的
+不足响应）由外层按指数退避重试；每次重试重新进入传输，C11 sidecar 自动断点续传，
+已下载字节不重复传输。不足响应在抛出前先保存已写前缀与检查点，零字节不产生进展；
+超额、响应范围/编码错误、哈希失败与重定向链错误仍是永久性错误（retryable=False），
+立即上抛并清理碎片，不烧重试预算。
 流式下载只把本次真实写到 .part 新最高位置的净新增按 chunk_size 累计；自上次
 续期达到门槛时，可重试失败把剩余额度补回 max_retries，累计重试硬上限仍是
 2 * max_retries，退避按累计次数递增。旧检查点与回退重放不产生进展。
@@ -453,6 +455,14 @@ async def _stream_once(
                                         _save_checkpoint, partial, output, state, downloaded, prefix_digest
                                     )
                                     since_checkpoint = 0
+                            if downloaded < range_end:
+                                # 正常结束但不足不是内容损坏；先持久化已收前缀，再按连接类失败续传。
+                                assert state is not None
+                                if since_checkpoint:
+                                    state = await asyncio.to_thread(
+                                        _save_checkpoint, partial, output, state, downloaded, prefix_digest
+                                    )
+                                raise DownloadError('下载响应提前结束', path=path)
                         except httpx.HTTPError:
                             # 可处理的网络异常只需收尾一次；强制终止则回退到最近周期检查点。
                             if since_checkpoint:

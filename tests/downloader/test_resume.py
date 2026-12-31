@@ -766,16 +766,49 @@ async def test_short_ranges_continue_in_order_without_progress_duplication(https
         assert not meta_path(root / '0.part').exists()
 
 
-@pytest.mark.parametrize('chunks', [[PAYLOAD[CUT : CUT + 1]], [PAYLOAD[CUT : CUT + 3]]])
-async def test_short_range_rejects_body_outside_declared_interval(httpserver, tmp_path, chunks):
-    """声明两字节的区间，正文不足或超出都不能进入下一轮或正式文件。"""
+async def test_short_range_normal_short_end_retries_from_saved_prefix(httpserver, tmp_path):
+    """206 声明两字节却正常提前结束：保存已写的 1 字节，再从新偏移取剩余全部内容。"""
+    _stage_partial(tmp_path)
+    first = ScriptedResponse(
+        206,
+        {'Content-Range': f'bytes {CUT}-{CUT + 1}/{len(PAYLOAD)}', 'ETag': '"v1"'},
+        chunks=[PAYLOAD[CUT : CUT + 1]],
+    )
+    second = ScriptedResponse(
+        206,
+        {
+            'Content-Range': f'bytes {CUT + 1}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}',
+            'ETag': '"v1"',
+        },
+        chunks=[PAYLOAD[CUT + 1 :]],
+    )
+    stub = ScriptedClient([first, second])
+    async with make_downloader(
+        httpserver,
+        tmp_path,
+        max_retries=1,
+        backoff_base=0.001,
+        backoff_cap=0.001,
+    ) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        await _stream(downloader, tmp_path)
+
+    assert (tmp_path / '0').read_bytes() == PAYLOAD
+    assert not (tmp_path / '0.part').exists()
+    assert not meta_path(tmp_path / '0.part').exists()
+    assert stub.requests[1][1]['Range'] == f'bytes={CUT + 1}-'
+    assert stub.requests[1][1]['If-Range'] == '"v1"'
+
+
+async def test_short_range_rejects_body_outside_declared_interval(httpserver, tmp_path):
+    """声明两字节的区间，正文超出仍按损坏处理，不进入下一轮或正式文件。"""
     _stage_partial(tmp_path)
     stub = ScriptedClient(
         [
             ScriptedResponse(
                 206,
                 {'Content-Range': f'bytes {CUT}-{CUT + 1}/{len(PAYLOAD)}', 'ETag': '"v1"'},
-                chunks=chunks,
+                chunks=[PAYLOAD[CUT : CUT + 3]],
             )
         ]
     )
@@ -786,6 +819,66 @@ async def test_short_range_rejects_body_outside_declared_interval(httpserver, tm
 
     assert not (tmp_path / '0.part').exists()
     assert not meta_path(tmp_path / '0.part').exists()
+    assert not (tmp_path / '0').exists()
+
+
+async def test_normal_short_end_exhaustion_keeps_checkpoint_for_next_call(httpserver, tmp_path):
+    """正常短响应耗尽后保留已确认前缀和 sidecar，后续调用无需重下这些字节。"""
+    stub = ScriptedClient([ScriptedResponse(200, {'ETag': '"v1"'}, chunks=[PAYLOAD[:CUT]])])
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        with pytest.raises(InmindHubRetryExhausted) as info:
+            await _stream(downloader, tmp_path)
+
+        assert info.value.original_code == 'GITEA_DOWNLOAD_ERROR'
+        assert info.value.attempts == 1
+        partial = tmp_path / '0.part'
+        assert partial.read_bytes() == PAYLOAD[:CUT]
+        state = read_resume_state(partial)
+        assert state is not None
+        assert state.downloaded_bytes == CUT
+        assert state.prefix_sha256 == hashlib.sha256(PAYLOAD[:CUT]).hexdigest()
+        assert not (tmp_path / '0').exists()
+
+        fresh = ScriptedClient(
+            [
+                ScriptedResponse(
+                    206,
+                    {
+                        'Content-Range': f'bytes {CUT}-{len(PAYLOAD) - 1}/{len(PAYLOAD)}',
+                        'ETag': '"v1"',
+                    },
+                    chunks=[PAYLOAD[CUT:]],
+                )
+            ]
+        )
+        downloader._client = fresh  # type: ignore[assignment]
+        await _stream(downloader, tmp_path)
+
+    assert (tmp_path / '0').read_bytes() == PAYLOAD
+    assert not (tmp_path / '0.part').exists()
+    assert not meta_path(tmp_path / '0.part').exists()
+    assert fresh.requests[0][1]['Range'] == f'bytes={CUT}-'
+    assert fresh.requests[0][1]['If-Range'] == '"v1"'
+
+
+async def test_zero_byte_normal_end_is_retryable_and_keeps_empty_checkpoint(httpserver, tmp_path):
+    """零字节正常结束也归入连接类可重试失败；无新增进展，重试耗尽仍保留空现场。"""
+    stub = ScriptedClient([ScriptedResponse(200, {'ETag': '"v1"'})])
+    async with make_downloader(httpserver, tmp_path, max_retries=0) as downloader:
+        downloader._client = stub  # type: ignore[assignment]
+        with pytest.raises(InmindHubRetryExhausted) as info:
+            await _stream(downloader, tmp_path)
+
+    assert info.value.original_code == 'GITEA_DOWNLOAD_ERROR'
+    assert info.value.attempts == 1
+    partial = tmp_path / '0.part'
+    assert partial.exists() and partial.stat().st_size == 0
+    state = read_resume_state(partial)
+    assert state is not None
+    assert state.downloaded_bytes == 0
+    assert state.prefix_sha256 == hashlib.sha256(b'').hexdigest()
+    assert meta_path(partial).exists()
     assert not (tmp_path / '0').exists()
 
 
