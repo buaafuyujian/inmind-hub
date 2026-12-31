@@ -11,7 +11,7 @@ from .builders import DownloadBuilder, UploadBuilder
 from .client import Client
 from .committer import GitattributesPolicy
 from .config import HubConfig, RemoteVerifyLevel, SingleFileDownloadMode
-from .downloader import DownloadedFile
+from .downloader import DownloadedFile, DownloadResult
 from .errors import (
     BranchNotFound,
     CommitNotFound,
@@ -33,6 +33,7 @@ from .progress import TransferHandle
 from .providers import GiteaBackend, HubBackend
 from .repo_url import parse_repo_url
 from .requests import DownloadRequest, UploadMode, UploadRequest
+from .results import FileFailure
 from .uploader import UploadOutcome
 
 __all__ = [
@@ -42,6 +43,7 @@ __all__ = [
     'CommitNotFound',
     'DownloadBuilder',
     'DownloadRequest',
+    'DownloadResult',
     'DownloadedFile',
     'DownloadError',
     'DownloadLockTimeout',
@@ -52,6 +54,7 @@ __all__ = [
     'InmindExportResultUnknown',
     'InmindHubError',
     'InmindHubRetryExhausted',
+    'FileFailure',
     'LfsUploadError',
     'PublishResultUnknown',
     'RemoteVerificationError',

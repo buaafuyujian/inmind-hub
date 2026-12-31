@@ -986,3 +986,73 @@ def test_reuse_enabled_new_branch_has_no_existing_commit_to_reuse():
     assert outcome.base_commit is None
     assert outcome.created is True
     assert len(transport.pack_calls) == 1
+
+
+def test_empty_overlay_creates_new_unchanged_tree_commit_by_default():
+    content = b'keep me\n'
+    entries = (_existing_blob_entry('keep.txt', content),)
+    api = FakeMergeApi(_snapshot_existing(), entries, None)
+    transport = FakeTransport(result=_ok_result(), advertised={REF: OLD_HEAD.encode()})
+    committer = DulwichCommitter(_config(), api=api, transport_factory=lambda repo: (transport, f'/{repo}'))
+    request = _request(files=(), policy=GitattributesPolicy.NONE, mode='overlay')
+
+    outcome = committer.commit(request)
+
+    assert outcome.commit_sha != OLD_HEAD
+    assert outcome.base_commit == OLD_HEAD
+    assert outcome.created is False
+    assert len(transport.pack_calls) == 1
+    assert dict(outcome.expected_blobs) == {'keep.txt': Blob.from_string(content).id.decode()}
+
+
+def test_empty_overlay_with_reuse_identical_returns_existing_head():
+    content = b'keep me\n'
+    entries = (_existing_blob_entry('keep.txt', content),)
+    api = FakeMergeApi(_snapshot_existing(), entries, None)
+    transport = FakeTransport(result=_ok_result(), advertised={REF: OLD_HEAD.encode()})
+    committer = DulwichCommitter(
+        _config(reuse_identical_commit=True), api=api, transport_factory=lambda repo: (transport, f'/{repo}')
+    )
+    request = _request(files=(), policy=GitattributesPolicy.NONE, mode='overlay')
+
+    outcome = committer.commit(request)
+
+    assert outcome.commit_sha == outcome.base_commit == OLD_HEAD
+    assert outcome.created is False
+    assert transport.pack_calls == []
+
+
+def test_empty_commit_and_orphan_create_empty_tree_without_gitattributes():
+    for mode, snapshot, advertised, expected_base in (
+        ('commit', _snapshot_existing(), {REF: OLD_HEAD.encode()}, OLD_HEAD),
+        ('orphan', _snapshot_existing(), {REF: OLD_HEAD.encode()}, None),
+        ('commit', _snapshot_new(), {REF: None}, None),
+    ):
+        transport = FakeTransport(result=_ok_result(), advertised=advertised)
+        committer = DulwichCommitter(
+            _config(),
+            api=FakeApi(snapshot),
+            transport_factory=lambda repo, transport=transport: (transport, f'/{repo}'),
+        )
+        request = _request(
+            files=(),
+            policy=GitattributesPolicy.AUTO,
+            gitattributes_content=b'ignored\n',
+            extra_lfs_patterns=('*.bin',),
+            mode=mode,
+        )
+        # 容错编排在零成功项时显式传 NONE，committer 不会自行生成 .gitattributes。
+        request = CommitRequest(
+            repo=request.repo,
+            branch=request.branch,
+            files=(),
+            message=request.message,
+            author_name=request.author_name,
+            author_email=request.author_email,
+            policy=GitattributesPolicy.NONE,
+            mode=mode,
+        )
+        outcome = committer.commit(request)
+        assert outcome.base_commit == expected_base
+        assert outcome.expected_blobs == ()
+        assert len(transport.pack_calls) == 1

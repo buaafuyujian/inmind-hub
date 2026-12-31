@@ -9,8 +9,8 @@
 
 | 接口 | 作用 | 返回类型 |
 | --- | --- | --- |
-| `download()` | 同步下载分支的完整文件树或指定文件 | `list[DownloadedFile]` |
-| `download_async()` | 异步下载分支的完整文件树或指定文件 | `list[DownloadedFile]` |
+| `download()` | 同步下载分支的完整文件树或指定文件 | `DownloadResult`（`list[DownloadedFile]` 子类） |
+| `download_async()` | 异步下载分支的完整文件树或指定文件 | `DownloadResult`（`list[DownloadedFile]` 子类） |
 | `upload()` | 同步上传文件映射，支持 commit、overlay 与 orphan | `UploadOutcome` |
 | `upload_async()` | 异步上传文件映射，支持 commit、overlay 与 orphan | `UploadOutcome` |
 | `upload_directory()` | 同步递归上传本地目录 | `UploadOutcome` |
@@ -37,6 +37,10 @@ Builder 只创建请求对象，不执行网络操作；将 `.build()` 的结果
 - `mode='commit'`（默认）把上传清单作为完整新文件树发布，未包含的旧文件从当前版本删除，历史保留；
   `mode='overlay'` 覆盖同名、增加新文件并保留未选择的旧文件与历史；`mode='orphan'` 把完整清单发布为
   无父新根，适用于任意分支，成功后目标任务分支不再可达旧历史。三种模式都保留快照旧头比对与并发冲突保护。
+- 所有下载/上传入口都支持可选 `continue_on_file_error: bool = False`（Builder 为
+  `.continue_on_file_error(enabled=True)`）。默认关闭保持快速失败；开启后单个文件在原有重试耗尽或判定为
+  不可重试时只记入返回结果的 `failures` 并跳过，其余文件继续完成，整次调用按正常流程发布/提交，不抛文件级异常。
+  全量下载与上传的 `commit`/`overlay`/`orphan` 在全部文件失败时仍分别执行正常空树/无变动提交语义。
 - 同步函数不能在已经运行的事件循环中调用；Web 服务、notebook 等环境使用异步接口。
 - 仓库路径使用 `/` 分隔，不使用本地操作系统的路径分隔符。
 - 复杂调用优先使用请求对象；现有函数、Client 和 Builder 保持稳定，不再增加新的调用形态。
@@ -191,6 +195,11 @@ files = await inmind_hub.download_async(
   行为是默认契约，不依赖 `cache_dir` 或 manifest 是否启用。
 - **显式 `paths=[...]` 是增量保留**：只写选中普通文件并更新/累积当前 commit 清单，不删除
   未选择文件或其他本地内容；`paths=[]` 不下载也不清理。
+- 开启 `continue_on_file_error=True` 后，显式路径中失败的路径保留原有本地文件、不写入新清单记录，
+  其他成功路径照常落盘并合并写回清单；路径不存在也作为该路径失败继续其余路径。全量 `paths=None`
+  的文件级失败视为该文件不存在：其他成功项照常经暂存事务发布并清理失败路径旧内容及非期望内容，
+  清单只记录成功项；全部失败时正式目录只保留 `.inmind_hub` 与空清单。参数/认证/发布事务等非文件级
+  全局错误仍直接抛出，见 [02 下载设计](02-download.md#文件级容错-continue_on_file_error)。
 - 全量对同 commit 已核验且类型、内容未变的正式文件不重复下载；只暂存缺失或需替换的文件。
   传输/校验失败或下载阶段取消时正式目录不变。进入发布后使用内部恢复日志向前完成；日志或
   暂存损坏、系统拒绝删除等情况会报错，不把不完整目录视为成功。
@@ -219,6 +228,7 @@ Gitea Provider 会提供 Git blob SHA，普通文件在落盘前按 Git blob 格
 | `branch` | `str` | 使用 `HubConfig` 时必填 | `None` | 要下载的分支名称；不需要调用方提供 commit SHA |
 | `directory` | `str \| Path` | 使用 `HubConfig` 时必填 | `None` | 本地下载目录；不存在时自动创建，仓库目录树在该目录下恢复 |
 | `paths` | `Iterable[str] \| None` | 否 | `None` | 只下载指定仓库相对路径；`None` 下载完整文件树，空列表不下载文件 |
+| `continue_on_file_error` | `bool` | 否 | `False` | 文件级最终失败记录到返回结果并跳过；非 bool 抛 `TypeError` |
 | `progress` | `TransferHandle \| None` | 否 | `None` | 进度观测句柄；`None` 时使用下载器内部私有句柄，不向调用方暴露 |
 | `provider` | `RepoBackend \| None` | 否 | `None` | 高级后端注入点；`None` 时自动创建 `GiteaBackend`，自定义后端需实现下载所需协议 |
 
@@ -263,6 +273,7 @@ upload(
     committer=None,
     progress=None,
     backend=None,
+    continue_on_file_error=False,
 ) -> UploadOutcome
 ```
 
@@ -320,6 +331,7 @@ outcome = await inmind_hub.upload_async(
 | `committer` | `Committer \| None` | 否 | `None` | 高级提交器注入点；`None` 时使用默认 Dulwich 提交器 |
 | `progress` | `TransferHandle \| None` | 否 | `None` | LFS 实体上传进度句柄；普通非 LFS 文件不产生网络上传进度事件 |
 | `backend` | `HubBackend \| None` | 否 | `None` | 高级完整后端注入点；`None` 时自动创建 `GiteaBackend` |
+| `continue_on_file_error` | `bool` | 否 | `False` | 文件级最终失败记入 `UploadOutcome.failures` 并跳过，其他成功项按正常模式提交；非 bool 抛 `TypeError` |
 
 `files` 也接受元组列表：
 
@@ -346,6 +358,11 @@ files = [
 - `UploadOutcome.commit_sha` 是本次新提交；`orphan` 没有父提交，所以 `base_commit` 为 `None`，即使目标分支
   原本已存在，`branch_created` 仍为 `False`。
 - 自定义 `backend` 的生命周期由调用方管理。
+- `continue_on_file_error=True` 时，扫描/读取失败、单对象 PUT/verify 最终失败、共享上传 Batch 临时错误
+  重试耗尽均只影响对应文件并继续其余文件；失败项视为没上传，不进入本次提交，`commit`/`orphan` 仍以成功项
+  作为正常完整新树（全失败提交空树且不生成 `.gitattributes`），`overlay` 已存在分支全失败产生树不变的新提交，
+  目标分支不存在时创建空树根提交；`reuse_identical_commit=True` 按既有选项复用旧 HEAD。提交/推送、
+  认证权限、Batch 结构协议与最终核验等全局错误仍照常抛出。详见 [03 上传设计](03-upload.md#文件级容错-continue_on_file_error)。
 
 ### 4.4 `UploadMode`
 
@@ -418,6 +435,7 @@ upload_directory(
     committer=None,
     progress=None,
     backend=None,
+    continue_on_file_error=False,
 ) -> UploadOutcome
 ```
 
@@ -474,6 +492,7 @@ outcome = await inmind_hub.upload_directory_async(
 | `committer` | `Committer \| None` | 否 | `None` | 自定义提交器 |
 | `progress` | `TransferHandle \| None` | 否 | `None` | LFS 上传进度句柄 |
 | `backend` | `HubBackend \| None` | 否 | `None` | 自定义完整后端 |
+| `continue_on_file_error` | `bool` | 否 | `False` | 单文件最终失败记入结果并跳过，成功项正常提交 |
 
 `directory` 不存在、不是目录或不包含任何文件时抛出 `ValueError`。空目录不会被用于清空分支。
 
@@ -568,6 +587,7 @@ files = inmind_hub.download(request)
 | `paths` | `Iterable[str] \| None` | `None` | 部分下载路径；`None` 下载完整文件树 |
 | `progress` | `TransferHandle \| None` | `None` | 下载进度句柄 |
 | `provider` | `RepoBackend \| None` | `None` | 自定义下载后端 |
+| `continue_on_file_error` | `bool` | `False` | 文件级失败记录并跳过；通过请求对象调用时不得再作为额外参数传入 |
 
 ### 7.2 `UploadRequest`
 
@@ -601,6 +621,7 @@ outcome = inmind_hub.upload(request)
 | `committer` | `Committer \| None` | `None` | 自定义提交器 |
 | `progress` | `TransferHandle \| None` | `None` | LFS 上传进度句柄 |
 | `backend` | `HubBackend \| None` | `None` | 自定义完整后端 |
+| `continue_on_file_error` | `bool` | `False` | 文件级失败记录并跳过；通过请求对象调用时不得再作为额外参数传入 |
 
 向包级函数或 Client 传入请求对象后，不得再传 `repo`、`branch`、`progress` 等其他参数，否则抛出
 `TypeError`。Client 使用请求对象内的 `config`，而不是 `client.config`。
@@ -639,6 +660,7 @@ files = client.download(request)
 | `paths(paths)` | `Iterable[str]` | 设置部分下载路径；不调用时下载完整文件树 |
 | `progress(progress)` | `TransferHandle` | 设置下载进度句柄 |
 | `provider(provider)` | `RepoBackend` | 设置自定义下载后端 |
+| `continue_on_file_error(enabled=True)` | `bool` | 设置文件级容错开关；不调用为 `False` |
 | `build()` | 无 | 校验必填字段并返回 `DownloadRequest` |
 
 ### 8.2 `UploadBuilder`：文件映射
@@ -696,6 +718,7 @@ outcome = client.upload(request)
 | `committer(committer)` | `Committer` | `None` | 设置自定义提交器 |
 | `progress(progress)` | `TransferHandle` | `None` | 设置 LFS 上传进度句柄 |
 | `backend(backend)` | `HubBackend` | `None` | 设置自定义完整后端 |
+| `continue_on_file_error(enabled=True)` | `bool` | 设置文件级容错开关；不调用为 `False` |
 | `build()` | 无 | 无 | 校验并返回 `UploadRequest` |
 
 ### 8.5 Builder 校验规则
@@ -721,7 +744,9 @@ client.upload(upload_builder)
 
 ### 9.1 `DownloadedFile`
 
-`download()` 和 `download_async()` 返回 `list[DownloadedFile]`。
+`download()` 和 `download_async()` 返回 `DownloadResult`，它是 `list[DownloadedFile]` 的子类，
+可继续按列表迭代、取长度和下标访问；额外提供只读 `failures: tuple[FileFailure, ...]`，
+按原始输入顺序列出本次文件级最终失败。默认关闭开关或全部成功时 `failures` 为空元组。
 
 | 字段 | 类型 | 含义 |
 | --- | --- | --- |
@@ -746,8 +771,15 @@ for file in files:
 | `uploaded` | `int` | 实际执行 PUT 上传的 LFS 实体数量 |
 | `skipped` | `int` | 因服务端已有相同对象而跳过的 LFS 实体数量 |
 | `bytes_sent` | `int` | 实际通过 LFS PUT 发送的总字节数 |
+| `failures` | `tuple[FileFailure, ...]` | 本次文件级最终失败，按输入清单顺序；只统计成功项的 `uploaded`/`skipped`/`bytes_sent` |
 
 `uploaded + skipped` 不等于上传清单文件总数，因为普通非 LFS 文件不经过 LFS 实体上传。
+
+### 9.3 `FileFailure`
+
+`FileFailure` 是包根导出的冻结 dataclass：`path: str` 为仓库相对路径，`error: Exception` 为最终原始异常
+（如 `InmindHubRetryExhausted` 及其 `cause`，或本地扫描/读取的 `OSError`/`ValueError`）。同一失败文件只出现一条；
+上传同一 LFS OID 被多条仓库路径依赖而上传失败时，每个依赖路径各有一条失败记录。
 
 ## 10. `.gitattributes` 策略
 

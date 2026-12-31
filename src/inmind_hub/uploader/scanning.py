@@ -68,6 +68,52 @@ async def scan_artifacts(
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+async def scan_artifacts_tolerant(
+    pairs: list[tuple[str, Path]],
+    patterns: tuple[str, ...],
+    threshold: int,
+    max_workers: int,
+) -> tuple[list[UploadArtifact], list[tuple[int, Exception]]]:
+    """容错扫描：单文件缺失/不可读/变化记为该文件失败，其他文件继续。"""
+    if not pairs:
+        return [], []
+    results: list[UploadArtifact | None] = [None] * len(pairs)
+    failures: list[tuple[int, Exception]] = []
+    if max_workers == 1 or len(pairs) == 1:
+        for index, (path, local) in enumerate(pairs):
+            try:
+                results[index] = await asyncio.to_thread(scan_file, path, local, patterns, threshold)
+            except (OSError, ValueError) as exc:
+                failures.append((index, exc))
+        return [item for item in results if item is not None], failures
+
+    next_index = 0
+
+    async def worker() -> None:
+        nonlocal next_index
+        while next_index < len(pairs):
+            index = next_index
+            next_index += 1
+            path, local = pairs[index]
+            try:
+                results[index] = await asyncio.to_thread(scan_file, path, local, patterns, threshold)
+            except asyncio.CancelledError:
+                raise
+            except (OSError, ValueError) as exc:
+                failures.append((index, exc))
+
+    tasks = [asyncio.ensure_future(worker()) for _ in range(min(max_workers, len(pairs)))]
+    try:
+        await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+    failures.sort(key=lambda item: item[0])
+    return [item for item in results if item is not None], failures
+
+
 def normalize_files(
     files: Mapping[str, Path] | Iterable[tuple[str, Path]],
 ) -> list[tuple[str, Path]]:

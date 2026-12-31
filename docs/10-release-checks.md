@@ -43,6 +43,10 @@ python -m twine check dist/*
 manifest 记录、真实 LFS 实体物化/复用/损坏恢复，以及空远端树清空既有载荷。普通与 LFS 测试
 分别使用 `INMIND_HUB_E2E_REPO`、`INMIND_HUB_E2E_LFS_REPO` 的临时分支；目标目录只位于
 pytest 临时目录，不写入工作区。
+`test_continue_on_file_error_e2e.py` 在同一组专用测试仓库的随机临时分支验证文件级容错：
+`commit` 部分/全部失败仍提交成功子集或空树、`overlay`/`orphan` 全部失败的正常无变动/空根提交、
+全量与指定路径下载部分/全部失败的成功发布/清理/缺失路径记录，以及真实 LFS 成功实体与注入单对象最终
+失败并存时的上传、提交和下载；失败注入只在测试进程内针对指定路径，其余链路使用真实 Gitea REST/raw/LFS。
 
 手动运行时执行：
 

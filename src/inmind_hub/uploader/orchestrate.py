@@ -67,8 +67,9 @@ from ..errors import (
 from ..lfs import build_pointer
 from ..progress import TransferHandle
 from ..providers.base import HubBackend
+from ..results import FileFailure
 from .core import LfsUploader, UploadArtifact
-from .scanning import normalize_files, scan_artifacts, threshold_literal_patterns
+from .scanning import normalize_files, scan_artifacts, scan_artifacts_tolerant, threshold_literal_patterns
 from .verification import (
     CandidateState,
     ExpectedFile,
@@ -98,6 +99,7 @@ class UploadOutcome:
     uploaded: int  # 实际 PUT 的 LFS 实体数
     skipped: int  # 服务端已有而零流量跳过的实体数
     bytes_sent: int  # PUT 发送字节总数
+    failures: tuple[FileFailure, ...] = ()  # 文件级最终失败，按输入清单顺序
 
 
 # 提交初始 1 次 + 确定未落地时重试 2 次；分支冲突不重试。
@@ -129,6 +131,7 @@ async def _upload_files_impl(
     progress: TransferHandle | None = None,
     backend: HubBackend,
     mode: CommitMode = 'commit',
+    continue_on_file_error: bool = False,
 ) -> UploadOutcome:
     """上传本地文件；commit 完整新树、overlay 保留旧条目、orphan 无父新根。失败时已上传实体不回滚。
 
@@ -157,8 +160,32 @@ async def _upload_files_impl(
     pairs = normalize_files(files)
     patterns = config.effective_lfs_patterns
     threshold = config.lfs_threshold if config.lfs_threshold is not None else DEFAULT_LFS_THRESHOLD
+    workers = max(1, config.max_workers or DEFAULT_MAX_WORKERS)
+    if continue_on_file_error:
+        return await _upload_files_tolerant(
+            config=config,
+            repo=repo,
+            branch=branch,
+            message=message,
+            author_name=author_name,
+            author_email=author_email,
+            pairs=pairs,
+            patterns=patterns,
+            threshold=threshold,
+            workers=workers,
+            policy=policy,
+            gitattributes_content=gitattributes_content,
+            committer=active_committer,
+            active_probe=active_probe,
+            landing=landing,
+            verifier=verifier,
+            level=level,
+            progress=progress,
+            backend=backend,
+            mode=mode,
+        )
     # 扫描在事件循环外执行（本地磁盘 IO），worker 数与传输并发共享同一上限。
-    artifacts = await scan_artifacts(pairs, patterns, threshold, max(1, config.max_workers or DEFAULT_MAX_WORKERS))
+    artifacts = await scan_artifacts(pairs, patterns, threshold, workers)
     # 阈值兜底：未命中任何 pattern 却因大小被判 LFS 的文件，必须有对应的
     # .gitattributes 声明行，否则 pointer 进树而声明缺失，git clone 会拉到
     # pointer 文本本身（AUTO 策略下由提交器追加渲染这些字面模式）。
@@ -200,6 +227,96 @@ async def _upload_files_impl(
         uploaded=transfer.uploaded,
         skipped=transfer.skipped,
         bytes_sent=transfer.bytes_sent,
+    )
+
+
+async def _upload_files_tolerant(
+    *,
+    config: HubConfig,
+    repo: str,
+    branch: str,
+    message: str,
+    author_name: str,
+    author_email: str,
+    pairs: list[tuple[str, Path]],
+    patterns: tuple[str, ...],
+    threshold: int,
+    workers: int,
+    policy: GitattributesPolicy,
+    gitattributes_content: bytes | None,
+    committer: Committer,
+    active_probe: CommitProbe,
+    landing: LandingResolver,
+    verifier: RemoteVerifier,
+    level: RemoteVerifyLevel,
+    progress: TransferHandle | None,
+    backend: HubBackend,
+    mode: CommitMode,
+) -> UploadOutcome:
+    """单提交容错：文件级最终失败跳过，成功子集按原模式正常提交。"""
+    artifacts, scan_failures = await scan_artifacts_tolerant(pairs, patterns, threshold, workers)
+    failures: dict[str, FileFailure] = {
+        pairs[index][0]: FileFailure(path=pairs[index][0], error=exc) for index, exc in scan_failures
+    }
+    async with LfsUploader(config, repo, branch, progress=progress, provider=backend) as uploader:
+        report = await uploader.upload_report(artifacts)
+    upload_errors = {failure.sha256: failure.error for failure in report.failures}
+    for item in artifacts:
+        if item.lfs and item.size > 0 and item.sha256 in upload_errors:
+            failures[item.path] = FileFailure(path=item.path, error=upload_errors[item.sha256])
+    tree_files: list[TreeFile] = []
+    successful: list[UploadArtifact] = []
+    for item in artifacts:
+        if item.path in failures:
+            continue
+        try:
+            tree_file = await asyncio.to_thread(_build_tree_file, item)
+        except (OSError, ValueError) as exc:
+            failures[item.path] = FileFailure(path=item.path, error=exc)
+            continue
+        successful.append(item)
+        tree_files.append(tree_file)
+    if successful:
+        request = CommitRequest(
+            repo=repo,
+            branch=branch,
+            files=tuple(tree_files),
+            message=message,
+            author_name=author_name,
+            author_email=author_email,
+            policy=policy,
+            gitattributes_content=gitattributes_content,
+            extra_lfs_patterns=threshold_literal_patterns(successful, patterns),
+            mode=mode,
+        )
+    else:
+        request = CommitRequest(
+            repo=repo,
+            branch=branch,
+            files=(),
+            message=message,
+            author_name=author_name,
+            author_email=author_email,
+            policy=GitattributesPolicy.NONE,
+            mode=mode,
+        )
+    outcome = await _commit_with_recovery(committer, request, active_probe, landing)
+    reused_existing = (
+        config.reuse_identical_commit is True
+        and outcome.base_commit is not None
+        and outcome.commit_sha == outcome.base_commit
+    )
+    if level is not RemoteVerifyLevel.OFF and not reused_existing:
+        await verifier.verify(_verification_context(repo, branch, outcome, successful))
+    ordered_failures = tuple(failures[path] for path, _ in pairs if path in failures)
+    return UploadOutcome(
+        commit_sha=outcome.commit_sha,
+        base_commit=outcome.base_commit,
+        branch_created=outcome.created,
+        uploaded=report.result.uploaded,
+        skipped=report.result.skipped,
+        bytes_sent=report.result.bytes_sent,
+        failures=ordered_failures,
     )
 
 
@@ -310,9 +427,12 @@ async def upload_files(
     progress: TransferHandle | None = None,
     backend: HubBackend | None = None,
     mode: CommitMode = 'commit',
+    continue_on_file_error: bool = False,
 ) -> UploadOutcome:
     """使用指定后端发布文件树；commit 完整新树、overlay 保留旧条目、orphan 丢弃旧历史。"""
     config = config.resolve()
+    if type(continue_on_file_error) is not bool:
+        raise TypeError('continue_on_file_error 必须是 bool')
     if mode == 'orphan' and config.hf_checkpointed_upload_optimization is True:
         raise ValueError('orphan 不支持分批检查点上传，请关闭 hf_checkpointed_upload_optimization')
     owned: GiteaBackend | None = None
@@ -339,6 +459,7 @@ async def upload_files(
             progress=progress,
             backend=backend,
             mode=mode,
+            continue_on_file_error=continue_on_file_error,
         )
         workflow: UploadWorkflow
         if config.hf_checkpointed_upload_optimization is True and is_builtin_committer(active_committer):

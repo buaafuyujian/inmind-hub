@@ -62,6 +62,7 @@ inmind_hub/
 │   ├── git_object_reader.py    # 厂商无关 Dulwich 真实远端提交/树/blob 只读读取
 │   ├── errors.py               # 异常与错误码体系
 │   ├── retry.py                # 异步指数退避
+│   ├── results.py              # 公开传输结果模型：FileFailure（失败路径与原始异常）
 │   ├── http.py                 # httpx Client 工厂：trust_env=False、UA、超时
 │   ├── _composition.py         # 私有组合根：默认 Backend/Committer/RepoApi、核验策略与能力装配
 │   ├── _http_rules.py          # 私有 HTTP 语法/安全原语：同源、URL/请求头校验、媒体类型

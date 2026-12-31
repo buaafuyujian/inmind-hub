@@ -9,7 +9,7 @@ from pathlib import Path
 from .aio import download_async, upload_async, upload_directory_async
 from .committer import Committer, GitattributesPolicy
 from .config import HubConfig
-from .downloader import DownloadedFile
+from .downloader import DownloadResult
 from .progress import TransferHandle
 from .providers import HubBackend, RepoBackend
 from .requests import DownloadRequest, UploadMode, UploadRequest
@@ -35,11 +35,22 @@ def download(
     *,
     provider: RepoBackend | None = None,
     commit: str | None = None,
-) -> list[DownloadedFile]:
+    continue_on_file_error: bool = False,
+) -> DownloadResult:
     """同步下载分支/提交/默认分支；paths 为 None 时下载完整文件树。"""
     _ensure_no_running_loop()
     return asyncio.run(
-        download_async(config, repo, branch, directory, paths, progress, provider=provider, commit=commit)
+        download_async(
+            config,
+            repo,
+            branch,
+            directory,
+            paths,
+            progress,
+            provider=provider,
+            commit=commit,
+            continue_on_file_error=continue_on_file_error,
+        )
     )
 
 
@@ -58,6 +69,7 @@ def upload(
     committer: Committer | None = None,
     progress: TransferHandle | None = None,
     backend: HubBackend | None = None,
+    continue_on_file_error: bool = False,
 ) -> UploadOutcome:
     """同步上传文件映射；mode 默认为 'commit'。"""
     _ensure_no_running_loop()
@@ -76,6 +88,7 @@ def upload(
             committer=committer,
             progress=progress,
             backend=backend,
+            continue_on_file_error=continue_on_file_error,
         )
     )
 
@@ -96,6 +109,7 @@ def upload_directory(
     committer: Committer | None = None,
     progress: TransferHandle | None = None,
     backend: HubBackend | None = None,
+    continue_on_file_error: bool = False,
 ) -> UploadOutcome:
     """同步递归上传目录；mode 默认为 'commit'。"""
     _ensure_no_running_loop()
@@ -115,6 +129,7 @@ def upload_directory(
             committer=committer,
             progress=progress,
             backend=backend,
+            continue_on_file_error=continue_on_file_error,
         )
     )
 

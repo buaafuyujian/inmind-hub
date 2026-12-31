@@ -9,7 +9,7 @@ from . import aio
 from ._composition import create_backend
 from .committer import Committer, GitattributesPolicy
 from .config import HubConfig
-from .downloader import DownloadedFile
+from .downloader import DownloadResult
 from .progress import TransferHandle
 from .providers import HubBackend, RepoBackend
 from .requests import DownloadRequest, UploadMode, UploadRequest
@@ -66,7 +66,8 @@ class AsyncClient:
         *,
         provider: RepoBackend | None = None,
         commit: str | None = None,
-    ) -> list[DownloadedFile]:
+        continue_on_file_error: bool = False,
+    ) -> DownloadResult:
         self._ensure_open()
         if isinstance(repo, DownloadRequest):
             return await aio.download_async(
@@ -77,6 +78,7 @@ class AsyncClient:
                 progress=progress,
                 provider=provider,
                 commit=commit,
+                continue_on_file_error=continue_on_file_error,
             )
         return await aio.download_async(
             self.config,
@@ -87,6 +89,7 @@ class AsyncClient:
             progress,
             provider=provider if provider is not None else self._get_backend(),
             commit=commit,
+            continue_on_file_error=continue_on_file_error,
         )
 
     async def upload_async(
@@ -104,6 +107,7 @@ class AsyncClient:
         committer: Committer | None = None,
         progress: TransferHandle | None = None,
         backend: HubBackend | None = None,
+        continue_on_file_error: bool = False,
     ) -> UploadOutcome:
         self._ensure_open()
         if isinstance(repo, UploadRequest):
@@ -120,6 +124,7 @@ class AsyncClient:
                 committer=committer,
                 progress=progress,
                 backend=backend,
+                continue_on_file_error=continue_on_file_error,
             )
         return await aio.upload_async(
             self.config,
@@ -135,6 +140,7 @@ class AsyncClient:
             committer=committer,
             progress=progress,
             backend=backend if backend is not None else self._get_backend(),
+            continue_on_file_error=continue_on_file_error,
         )
 
     async def upload_directory_async(
@@ -153,6 +159,7 @@ class AsyncClient:
         committer: Committer | None = None,
         progress: TransferHandle | None = None,
         backend: HubBackend | None = None,
+        continue_on_file_error: bool = False,
     ) -> UploadOutcome:
         self._ensure_open()
         return await aio.upload_directory_async(
@@ -170,4 +177,5 @@ class AsyncClient:
             committer=committer,
             progress=progress,
             backend=backend if backend is not None else self._get_backend(),
+            continue_on_file_error=continue_on_file_error,
         )

@@ -47,6 +47,7 @@
 - Token 不进入返回值、异常信息或文件名；网络异常不外抛原始请求/响应。
 """
 
-from .core import DownloadedFile, Downloader
+from .artifacts import DownloadedFile, DownloadResult
+from .core import Downloader
 
-__all__ = ['DownloadedFile', 'Downloader']
+__all__ = ['DownloadResult', 'DownloadedFile', 'Downloader']

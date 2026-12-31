@@ -28,6 +28,7 @@ from .rules import action_headers, http_url, origin
 
 DownloadAction = tuple[str, dict[str, str]]
 DownloadActions = dict[str, DownloadAction]
+DownloadActionsReport = tuple[DownloadActions, dict[str, LfsObjectError]]
 
 
 class LfsBatchRequester:
@@ -62,8 +63,17 @@ class LfsBatchRequester:
         self, pointers: Sequence[LfsPointer], *, paths: Mapping[str, str]
     ) -> DownloadActions:
         """一次申请一批不同 OID 的下载 action；临时错误只重试这一个共享请求。"""
+        actions, failed = await self.request_download_actions_report(pointers, paths=paths)
+        if failed:
+            raise next(failed[pointer['oid']] for pointer in pointers if pointer['oid'] in failed)
+        return actions
+
+    async def request_download_actions_report(
+        self, pointers: Sequence[LfsPointer], *, paths: Mapping[str, str]
+    ) -> DownloadActionsReport:
+        """容错入口：结构/传输错误仍抛出，对象级 error 按 OID 返回供调用方归属。"""
         if not pointers:
-            return {}
+            return {}, {}
         expected: dict[str, LfsPointer] = {}
         for pointer in pointers:
             oid = pointer['oid']
@@ -80,7 +90,7 @@ class LfsBatchRequester:
 
     async def _request_download_actions_once(
         self, pointers: Sequence[LfsPointer], expected: Mapping[str, LfsPointer], paths: Mapping[str, str]
-    ) -> DownloadActions:
+    ) -> DownloadActionsReport:
         """申请一批对象的下载地址，返回 ``{oid: (href, 请求头)}``。
 
         返回的请求头已按凭证策略收尾（含 Accept-Encoding: identity 与
@@ -126,7 +136,7 @@ class LfsBatchRequester:
 
     def _parse_actions(
         self, payload: object, expected: Mapping[str, LfsPointer], paths: Mapping[str, str]
-    ) -> DownloadActions:
+    ) -> DownloadActionsReport:
         """整批校验响应并把 download action 按 OID 关联；所有字段不信任、必校验。"""
         first_path = paths[next(iter(expected))]
         if (
@@ -138,7 +148,7 @@ class LfsBatchRequester:
         ):
             raise LfsInvalidResponse('Git LFS 对象响应无效', path=first_path)
         actions_by_oid: DownloadActions = {}
-        failed_oids: set[str] = set()
+        failed: dict[str, LfsObjectError] = {}
         seen: set[str] = set()
         for obj in payload['objects']:
             if not isinstance(obj, dict) or not isinstance(obj.get('oid'), str):
@@ -153,7 +163,7 @@ class LfsBatchRequester:
                 raise LfsInvalidResponse('Git LFS 对象信息与指针不一致', path=path)
             # Batch 即使返回 HTTP 200，也可能在部分对象上返回 error；先完成整批结构核对。
             if 'error' in obj:
-                failed_oids.add(oid)
+                failed[oid] = LfsObjectError('Git LFS 对象不存在或不可下载', path=path)
                 continue
             actions = obj.get('actions')
             action = actions.get('download') if isinstance(actions, dict) else None
@@ -171,7 +181,4 @@ class LfsBatchRequester:
             # 官方 Git LFS 在发送请求时设置自身 User-Agent，action 中同名字段也不能覆盖它。
             out['user-agent'] = self._lfs_ua
             actions_by_oid[oid] = (href, out)
-        if failed_oids:
-            failed = next(oid for oid in expected if oid in failed_oids)
-            raise LfsObjectError('Git LFS 对象不存在或不可下载', path=paths[failed])
-        return actions_by_oid
+        return actions_by_oid, failed

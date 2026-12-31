@@ -7,7 +7,6 @@ import json
 import os
 import sys
 from collections.abc import Sequence
-from dataclasses import asdict
 from importlib.metadata import version
 from pathlib import Path
 
@@ -22,6 +21,7 @@ from .errors import (
     RepositoryNotFound,
     RepositoryPermissionDenied,
 )
+from .results import FileFailure
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -41,6 +41,11 @@ def _common_parser() -> argparse.ArgumentParser:
     parser.add_argument('--base-url', help='服务地址；默认读取 INMIND_HUB_BASE_URL')
     parser.add_argument('--workers', type=int, help='文件级并发数；默认读取 INMIND_HUB_MAX_WORKERS')
     parser.add_argument('--json', action='store_true', help='输出机器可读 JSON')
+    parser.add_argument(
+        '--continue-on-file-error',
+        action='store_true',
+        help='文件级失败只记录并跳过，继续其余文件',
+    )
     return parser
 
 
@@ -90,22 +95,46 @@ def _emit(payload: object, *, json_enabled: bool) -> None:
         print(json.dumps(payload, ensure_ascii=False, sort_keys=True))
 
 
+def _failure_payload(failure: FileFailure) -> dict[str, object]:
+    error = failure.error
+    if isinstance(error, InmindHubError):
+        detail: object = error.to_dict()
+    else:
+        detail = {'code': type(error).__name__, 'message': str(error)}
+    return {'path': failure.path, 'error': detail}
+
+
+def _report_file_failures(failures: Sequence[FileFailure], *, json_enabled: bool) -> None:
+    if json_enabled:
+        return
+    for failure in failures:
+        print(f'失败：{failure.path}：{failure.error}', file=sys.stderr)
+
+
 def _download_command(args: argparse.Namespace) -> int:
-    files = download(
-        _config(args),
-        args.repo,
-        args.revision,
-        args.local_dir,
-        paths=args.paths,
-    )
+    if args.continue_on_file_error:
+        files = download(
+            _config(args),
+            args.repo,
+            args.revision,
+            args.local_dir,
+            paths=args.paths,
+            continue_on_file_error=True,
+        )
+    else:
+        files = download(_config(args), args.repo, args.revision, args.local_dir, paths=args.paths)
     payload = {
         'files': [{'path': item.path, 'local': str(item.local), 'size': item.size} for item in files],
         'files_total': len(files),
         'bytes_total': sum(item.size for item in files),
     }
+    if args.continue_on_file_error:
+        payload['failures'] = [_failure_payload(failure) for failure in files.failures]
     _emit(payload, json_enabled=args.json)
     if not args.json:
         print(f'下载完成：{len(files)} 个文件，{payload["bytes_total"]} 字节')
+    if args.continue_on_file_error:
+        _report_file_failures(files.failures, json_enabled=args.json)
     return EXIT_OK
 
 
@@ -149,19 +178,43 @@ def _upload_command(args: argparse.Namespace) -> int:
             print('已取消', file=sys.stderr)
             return EXIT_ERROR
 
-    outcome = upload(
-        _config(args),
-        args.repo,
-        args.revision,
-        files,
-        message=args.message,
-        author_name=args.author_name,
-        author_email=args.author_email,
-        mode=args.mode,
-    )
-    _emit(asdict(outcome), json_enabled=args.json)
+    if args.continue_on_file_error:
+        outcome = upload(
+            _config(args),
+            args.repo,
+            args.revision,
+            files,
+            message=args.message,
+            author_name=args.author_name,
+            author_email=args.author_email,
+            mode=args.mode,
+            continue_on_file_error=True,
+        )
+    else:
+        outcome = upload(
+            _config(args),
+            args.repo,
+            args.revision,
+            files,
+            message=args.message,
+            author_name=args.author_name,
+            author_email=args.author_email,
+            mode=args.mode,
+        )
+    payload = {
+        'commit_sha': outcome.commit_sha,
+        'base_commit': outcome.base_commit,
+        'branch_created': outcome.branch_created,
+        'uploaded': outcome.uploaded,
+        'skipped': outcome.skipped,
+        'bytes_sent': outcome.bytes_sent,
+    }
+    if args.continue_on_file_error:
+        payload['failures'] = [_failure_payload(failure) for failure in outcome.failures]
+    _emit(payload, json_enabled=args.json)
     if not args.json:
         print(f'上传完成：{outcome.commit_sha}')
+    _report_file_failures(outcome.failures, json_enabled=args.json)
     return EXIT_OK
 
 

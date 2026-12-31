@@ -40,6 +40,7 @@ class UploadInvocation:
     progress: TransferHandle | None
     backend: HubBackend
     mode: CommitMode
+    continue_on_file_error: bool = False
 
 
 class UploadWorkflow(ABC):
@@ -75,4 +76,5 @@ class SingleCommitUpload(UploadWorkflow):
             progress=request.progress,
             backend=request.backend,
             mode=request.mode,
+            continue_on_file_error=request.continue_on_file_error,
         )

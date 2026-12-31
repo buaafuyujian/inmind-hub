@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import asyncio
 import os
+import tempfile
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
-from .artifacts import DownloadedFile, FetchRequest
+from ..results import FileFailure
+from .artifacts import DownloadedFile, DownloadResult, FetchRequest
+from .cleanup import remove_local_path
 from .directory_lock import directory_lock
 from .local_paths import destination_for, plan_destinations, plan_relative_paths, relative_destination
 from .manifest import (
@@ -62,27 +65,53 @@ def _validate_entries(downloader: Downloader, entries: list[FileEntry], *, allow
 class DownloadSyncPolicy(ABC):
     """内部下载同步策略接口；扩展模式复用统一加锁和事务恢复生命周期。"""
 
-    def __init__(self, *, skip_existing: bool = True, serial: bool = False):
+    def __init__(self, *, skip_existing: bool = True, serial: bool = False, continue_on_file_error: bool = False):
         self._skip_existing = skip_existing
         self._serial = serial
+        self._continue_on_file_error = continue_on_file_error
 
-    async def run(self, downloader: Downloader, files: Iterable[FileEntry]) -> list[DownloadedFile]:
+    async def run(
+        self,
+        downloader: Downloader,
+        files: Iterable[FileEntry],
+        *,
+        file_order: Sequence[int] | None = None,
+        initial_failures: Sequence[tuple[int, FileFailure]] = (),
+    ) -> DownloadResult:
         entries = list(files)
+        orders = list(range(len(entries))) if file_order is None else list(file_order)
+        if len(orders) != len(entries):
+            raise ValueError('file_order 必须与文件数量一致')
         async with directory_lock(downloader.directory, downloader.lock_timeout):
             await _run_to_completion(asyncio.to_thread(PublicationTransaction.recover, downloader.directory))
-            return await self._run_locked(downloader, entries)
+            return await self._run_locked(downloader, entries, orders, initial_failures)
+
+    @staticmethod
+    def _result(
+        results: Sequence[DownloadedFile | None],
+        failures: Sequence[tuple[int, FileFailure]],
+    ) -> DownloadResult:
+        ordered = [failure for _, failure in sorted(failures, key=lambda item: item[0])]
+        return DownloadResult(
+            [result for result in results if result is not None],
+            failures=ordered,
+        )
 
     async def _fetch_missing(
         self,
         downloader: Downloader,
         entries: list[FileEntry],
+        orders: Sequence[int],
         manifest: dict[str, ManifestEntry],
         *,
         resolve_targets: Callable[[FileEntry], tuple[Path | None, Path]],
-    ) -> tuple[list[DownloadedFile | None], dict[str, ManifestEntry]]:
+        initial_failures: Sequence[tuple[int, FileFailure]] = (),
+        backup_existing: bool = False,
+    ) -> tuple[list[DownloadedFile | None], dict[str, ManifestEntry], list[tuple[int, FileFailure]]]:
         """核验可复用文件并只下载缺失项；``resolve_targets`` 返回(可复用候选, 下载目标)。"""
         results: list[DownloadedFile | None] = [None] * len(entries)
         records: dict[str, ManifestEntry] = {}
+        failures: list[tuple[int, FileFailure]] = list(initial_failures)
         requests: list[FetchRequest] = []
         slots: list[int] = []
         for index, entry in enumerate(entries):
@@ -104,27 +133,92 @@ class DownloadSyncPolicy(ABC):
                 continue
             requests.append(FetchRequest(entry=entry, destination=destination))
             slots.append(index)
-        for index, artifact in zip(slots, await downloader.fetch(requests, serial=self._serial), strict=True):
-            records[artifact.path] = artifact.record
-            results[index] = DownloadedFile(
-                path=artifact.path,
-                local=relative_destination(downloader.directory, artifact.path),
-                size=artifact.size,
-            )
-        return results, records
+        if requests and self._continue_on_file_error:
+            backup_dir: Path | None = None
+            backups: dict[int, Path] = {}
+            if backup_existing:
+                metadata = downloader.directory / METADATA_DIRECTORY
+                metadata.mkdir(parents=True, exist_ok=True)
+                backup_dir = Path(tempfile.mkdtemp(prefix='incoming-', dir=metadata))
+            try:
+                for request_index, request in enumerate(requests):
+                    if backup_dir is not None and os.path.lexists(request.destination):
+                        backup_path = backup_dir / f'{request_index}.bak'
+                        os.replace(request.destination, backup_path)
+                        backups[request_index] = backup_path
+                report = await downloader.fetch_report(requests, serial=self._serial)
+            except BaseException:
+                if backup_existing:
+                    for request_index, request in enumerate(requests):
+                        if os.path.lexists(request.destination):
+                            remove_local_path(request.destination)
+                        saved = backups.get(request_index)
+                        if saved is not None:
+                            os.replace(saved, request.destination)
+                    if backup_dir is not None and backup_dir.exists():
+                        for leftover in backup_dir.iterdir():
+                            remove_local_path(leftover)
+                        backup_dir.rmdir()
+                raise
+            if backup_existing:
+                succeeded = {request_index for request_index, _ in report.artifacts}
+                for request_index, request in enumerate(requests):
+                    if request_index in succeeded:
+                        continue
+                    if os.path.lexists(request.destination):
+                        remove_local_path(request.destination)
+                    saved = backups.get(request_index)
+                    if saved is not None:
+                        os.replace(saved, request.destination)
+                if backup_dir is not None and backup_dir.exists():
+                    for leftover in backup_dir.iterdir():
+                        remove_local_path(leftover)
+                    backup_dir.rmdir()
+            for request_index, artifact in report.artifacts:
+                index = slots[request_index]
+                records[artifact.path] = artifact.record
+                results[index] = DownloadedFile(
+                    path=artifact.path,
+                    local=relative_destination(downloader.directory, artifact.path),
+                    size=artifact.size,
+                )
+            for request_index, error in report.failures:
+                index = slots[request_index]
+                failures.append((orders[index], FileFailure(path=entries[index].path, error=error)))
+        elif requests:
+            for index, artifact in zip(slots, await downloader.fetch(requests, serial=self._serial), strict=True):
+                records[artifact.path] = artifact.record
+                results[index] = DownloadedFile(
+                    path=artifact.path,
+                    local=relative_destination(downloader.directory, artifact.path),
+                    size=artifact.size,
+                )
+        return results, records, failures
 
     @abstractmethod
-    async def _run_locked(self, downloader: Downloader, entries: list[FileEntry]) -> list[DownloadedFile]:
+    async def _run_locked(
+        self,
+        downloader: Downloader,
+        entries: list[FileEntry],
+        orders: Sequence[int],
+        initial_failures: Sequence[tuple[int, FileFailure]],
+    ) -> DownloadResult:
         """在目录锁内执行策略；任何遗留发布事务已恢复或清理。"""
 
 
 class IncrementalSyncPolicy(DownloadSyncPolicy):
     """直接更新选中路径，保留其他本地内容并累积当前 commit 的清单。"""
 
-    async def _run_locked(self, downloader: Downloader, entries: list[FileEntry]) -> list[DownloadedFile]:
+    async def _run_locked(
+        self,
+        downloader: Downloader,
+        entries: list[FileEntry],
+        orders: Sequence[int],
+        initial_failures: Sequence[tuple[int, FileFailure]],
+    ) -> DownloadResult:
         _validate_entries(downloader, entries, allow_local_conflicts=False)
         if not entries:
-            return []
+            return self._result([], initial_failures)
         manifest = (
             await asyncio.to_thread(load_manifest, downloader.directory, downloader.commit)
             if self._skip_existing
@@ -135,18 +229,32 @@ class IncrementalSyncPolicy(DownloadSyncPolicy):
             destination = destination_for(downloader.directory, entry.path)
             return destination, destination
 
-        results, records = await self._fetch_missing(downloader, entries, manifest, resolve_targets=resolve_targets)
+        results, records, failures = await self._fetch_missing(
+            downloader,
+            entries,
+            orders,
+            manifest,
+            resolve_targets=resolve_targets,
+            initial_failures=initial_failures,
+            backup_existing=True,
+        )
         if self._skip_existing:
             merged = dict(manifest)
             merged.update(records)
             await _run_to_completion(asyncio.to_thread(write_manifest, downloader.directory, downloader.commit, merged))
-        return [result for result in results if result is not None]
+        return self._result(results, failures)
 
 
 class ExactSyncPolicy(DownloadSyncPolicy):
     """强制全量：除 ``.inmind_hub`` 外，正式目录与当前远端普通文件树一致。"""
 
-    async def _run_locked(self, downloader: Downloader, entries: list[FileEntry]) -> list[DownloadedFile]:
+    async def _run_locked(
+        self,
+        downloader: Downloader,
+        entries: list[FileEntry],
+        orders: Sequence[int],
+        initial_failures: Sequence[tuple[int, FileFailure]],
+    ) -> DownloadResult:
         _validate_entries(downloader, entries, allow_local_conflicts=True)
         root = downloader.directory.resolve()
         manifest = (
@@ -162,12 +270,21 @@ class ExactSyncPolicy(DownloadSyncPolicy):
             def resolve_targets(entry: FileEntry) -> tuple[Path | None, Path]:
                 return regular_file(root, entry.path), relative_destination(staging, entry.path)
 
-            results, records = await self._fetch_missing(downloader, entries, manifest, resolve_targets=resolve_targets)
-            if len(records) != len(entries) or any(result is None for result in results):
+            results, records, failures = await self._fetch_missing(
+                downloader,
+                entries,
+                orders,
+                manifest,
+                resolve_targets=resolve_targets,
+                initial_failures=initial_failures,
+            )
+            if not self._continue_on_file_error and (
+                len(records) != len(entries) or any(result is None for result in results)
+            ):
                 raise RuntimeError('下载结果与远端文件清单不一致')
             commit_started = True
             await _run_to_completion(asyncio.to_thread(transaction.commit, downloader.commit, records))
-            return [result for result in results if result is not None]
+            return self._result(results, failures)
         except BaseException:
             if not commit_started:
                 try:

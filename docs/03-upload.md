@@ -173,3 +173,30 @@ Batch 响应中对象无 `upload` action 即服务端已有该 oid，跳过 PUT�
 - `commit` 在目标存在清单外旧条目时，首批用完整提交清场并安装首批文件，后续批次用 `overlay` 增量追加；
   清场完成的后续调用按远端内容续传。`overlay` 全程增量保留未选文件。最终仍经可选远端核验并返回最后提交的 `UploadOutcome`。
 - `orphan` 不做分批检查点发布；开启 `hf_checkpointed_upload_optimization` 时在写入前直接拒绝。
+
+## 文件级容错（continue_on_file_error）
+
+- 每次上传调用的可选关键字参数 `continue_on_file_error: bool = False`，不进入 `HubConfig`、
+  不读取环境变量；包级 `upload`/`upload_async`/`upload_directory`/`upload_directory_async`、
+  Client/AsyncClient、Builder、Request 对象与 CLI `--continue-on-file-error` 统一支持。默认 `False`
+  完全保持既有 fail-fast/并发取消/提交契约。
+- 开启后，单文件最终失败记入 `UploadOutcome.failures`（`FileFailure(path, error)`，`error` 为最终原始异常），
+  其他文件继续完成；全部失败也不抛文件级异常。`uploaded`/`skipped`/`bytes_sent` 只统计成功项。
+  - 扫描/读取失败：本地缺失、不可读、扫描期间变化；普通文件提交前读取失败。
+  - LFS 单对象 PUT/verify 最终失败：重试耗尽、扫描后本地内容变化、不可重试对象传输错误。
+  - 共享上传 Batch 请求临时错误重试耗尽：该批涉及的所有文件各记一条失败，继续后续批次。
+  - 同一内容 OID 去重上传失败时，映射回所有依赖它的仓库路径，每条路径各一条失败记录；顺序按输入清单。
+- 全局错误仍直接抛出、不进 `failures`：参数/路径/空清单/非 bool、认证/权限、Batch 结构协议非法、
+  最终提交/推送失败（`BranchChanged`、`PushRejected`、分支保护等）、`RemoteVerificationError`、取消与中断。
+  已成功上传到对象存储的 LFS 实体与较早成功批次提交不回滚。
+- 单提交默认工作流：失败项视为没上传，不进入本次提交，成功项照常构树；`.gitattributes` 只在有成功项时
+  按原策略生成。`commit` 以成功项发布正常完整新树，全部失败提交空树（不生成 `.gitattributes`）；
+  `orphan` 同理发布无父新根/空树；`overlay` 在已有分支全部失败时仍产生树与旧 HEAD 相同的**新提交**，
+  目标分支原本不存在时创建空树根提交（`base_commit=None`、`branch_created=True`）。
+  `reuse_identical_commit=True` 且已有分支最终树与旧 HEAD 相同时按既有语义复用旧 HEAD、不提交不推送。
+  `UploadOutcome.commit_sha` 保持非空字符串；远端核验只核对最终实际提交的成功产物。
+- 与 `hf_checkpointed_upload_optimization=True` 同时开启（仅内置提交器、支持 `commit`/`overlay`）：
+  各批失败只跳过对应文件并汇总到最终 `failures`；`commit` 模式首批即使成功项为零也照常按正常 commit
+  清场提交成功子集（失败项/清单外旧内容不再保留），后续批次只 overlay 成功子集且零成功批次不产生空叠加提交；
+  `overlay` 首批全失败仍走正常无变动/空树根 overlay 提交，后续零成功批次跳过。最终树与非分批时的成功子集一致，
+  提交/推送失败仍全局抛出并保留较早成功批次。

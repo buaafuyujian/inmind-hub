@@ -43,7 +43,7 @@ from ..config import (
     DEFAULT_MAX_WORKERS,
     HubConfig,
 )
-from ..errors import LfsUploadError
+from ..errors import InmindHubRetryExhausted, LfsUploadError, LfsVerifyError
 from ..http import create_async_client
 from ..lfs import LfsActionMap
 from ..paths import valid_relative_path
@@ -75,6 +75,31 @@ class UploadResult:
     uploaded: int
     skipped: int
     bytes_sent: int
+
+
+@dataclass(frozen=True)
+class UploadFailure:
+    """容错上传中单个去重实体的最终失败；sha256 供编排层映射回所有仓库路径。"""
+
+    sha256: str
+    path: str
+    error: Exception
+
+
+@dataclass(frozen=True)
+class UploadReport:
+    """容错上传汇总：成功计数与按失败对象归属的最终错误。"""
+
+    result: UploadResult
+    failures: tuple[UploadFailure, ...]
+
+
+def _is_collectible_upload_error(exc: BaseException) -> bool:
+    if isinstance(exc, (InmindHubRetryExhausted, LfsVerifyError, OSError)):
+        return True
+    if isinstance(exc, LfsUploadError):
+        return not getattr(exc, '_protocol_fatal', False)
+    return False
 
 
 class LfsUploader:
@@ -163,6 +188,98 @@ class LfsUploader:
         if self._max_workers == 1:
             return await self.upload_serial(items)
         return await self._upload_concurrent(items)
+
+    async def upload_report(self, artifacts: Iterable[UploadArtifact]) -> UploadReport:
+        """容错上传：文件级最终失败收集到报告，其他对象和后续批次继续。"""
+        items = self._collect_items(artifacts)
+        if not items:
+            return UploadReport(UploadResult(0, 0, 0), ())
+        if self._max_workers == 1:
+            return await self._upload_serial_tolerant(items)
+        return await self._upload_concurrent_tolerant(items)
+
+    async def _upload_serial_tolerant(self, items: list[UploadArtifact]) -> UploadReport:
+        uploaded = skipped = 0
+        bytes_sent = 0
+        failures: list[UploadFailure] = []
+        for offset in range(0, len(items), self._batch_size):
+            group = items[offset : offset + self._batch_size]
+            try:
+                pairs = await self._request_batch(group)
+            except InmindHubRetryExhausted as exc:
+                failures.extend(UploadFailure(item.sha256, item.path, exc) for item in group)
+                continue
+            for item, actions in pairs:
+                try:
+                    sent, was_skipped = await self._transfer_one(item, actions, self._client)
+                except Exception as exc:
+                    if not _is_collectible_upload_error(exc):
+                        raise
+                    failures.append(UploadFailure(item.sha256, item.path, exc))
+                    continue
+                bytes_sent += sent
+                if was_skipped:
+                    skipped += 1
+                else:
+                    uploaded += 1
+        return UploadReport(UploadResult(uploaded, skipped, bytes_sent), tuple(failures))
+
+    async def _upload_concurrent_tolerant(self, items: list[UploadArtifact]) -> UploadReport:
+        uploaded = skipped = 0
+        bytes_sent = 0
+        failures: list[UploadFailure] = []
+        pool = ClientPool(self._config, min(self._max_workers, self._batch_size, len(items)))
+        try:
+            for offset in range(0, len(items), self._batch_size):
+                group = items[offset : offset + self._batch_size]
+                try:
+                    pairs = await self._request_batch(group)
+                except InmindHubRetryExhausted as exc:
+                    failures.extend(UploadFailure(item.sha256, item.path, exc) for item in group)
+                    continue
+                successes, group_failures = await self._run_group_tolerant(pairs, pool)
+                for sent, was_skipped in successes:
+                    bytes_sent += sent
+                    if was_skipped:
+                        skipped += 1
+                    else:
+                        uploaded += 1
+                failures.extend(group_failures)
+        finally:
+            await pool.aclose()
+        return UploadReport(UploadResult(uploaded, skipped, bytes_sent), tuple(failures))
+
+    async def _run_group_tolerant(
+        self,
+        pairs: list[tuple[UploadArtifact, LfsActionMap]],
+        pool: ClientPool,
+    ) -> tuple[list[tuple[int, bool]], list[UploadFailure]]:
+        results: list[tuple[int, bool] | None] = [None] * len(pairs)
+        failures: list[tuple[int, Exception]] = []
+
+        async def run(index: int, pair: tuple[UploadArtifact, LfsActionMap]) -> None:
+            item, actions = pair
+            try:
+                async with pool.checkout() as client:
+                    results[index] = await self._transfer_one(item, actions, client)
+            except Exception as exc:
+                if not _is_collectible_upload_error(exc):
+                    raise
+                failures.append((index, exc))
+
+        tasks = [asyncio.ensure_future(run(index, pair)) for index, pair in enumerate(pairs)]
+        try:
+            await asyncio.gather(*tasks)
+        except BaseException:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        ordered_failures = [
+            UploadFailure(pairs[index][0].sha256, pairs[index][0].path, exc)
+            for index, exc in sorted(failures, key=lambda item: item[0])
+        ]
+        return [result for result in results if result is not None], ordered_failures
 
     async def upload_serial(self, artifacts: Iterable[UploadArtifact]) -> UploadResult:
         """串行上传：逐对象 await，与并发版共用同一批申请/传输/重试逻辑。
@@ -274,15 +391,20 @@ class LfsUploader:
 
     def _action_plan(self, item: UploadArtifact, action: object, *, verify: bool) -> _rules.ActionPlan:
         """按方向共用的安全规则校验 action，得到不可变请求计划。"""
-        return _rules.decide_action(
-            action,
-            item.path,
-            verify=verify,
-            token=self._token,
-            base_origin=self._base_origin,
-            auth_headers=self._auth_headers,
-            lfs_user_agent=self._lfs_ua,
-        )
+        try:
+            return _rules.decide_action(
+                action,
+                item.path,
+                verify=verify,
+                token=self._token,
+                base_origin=self._base_origin,
+                auth_headers=self._auth_headers,
+                lfs_user_agent=self._lfs_ua,
+            )
+        except LfsUploadError as exc:
+            exc.retryable = False
+            exc._protocol_fatal = True
+            raise
 
     async def _put(
         self, item: UploadArtifact, actions: LfsActionMap, client: httpx.AsyncClient

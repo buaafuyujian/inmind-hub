@@ -11,7 +11,7 @@ from ._composition import create_backend
 from .committer import CommitMode, Committer, GitattributesPolicy
 from .config import HubConfig
 from .directory import collect_directory_files
-from .downloader import DownloadedFile, Downloader
+from .downloader import Downloader, DownloadResult
 from .downloader.policy import ExactSyncPolicy, IncrementalSyncPolicy
 from .downloader.tree_cache import read_tree_cache, tree_cache_path, write_tree_cache
 from .errors import BranchNotFound, CommitNotFound, InvalidProviderResponse, RepositoryFileNotFound
@@ -25,6 +25,7 @@ from .requests import (
     coerce_download_request,
     coerce_upload_request,
 )
+from .results import FileFailure
 from .uploader import UploadOutcome, upload_files
 
 if TYPE_CHECKING:
@@ -97,11 +98,22 @@ async def _walk_files(provider: RepoProvider, repo: str, commit: str, path: str 
     return files
 
 
-async def _entries_for_paths(provider: RepoProvider, repo: str, commit: str, paths: Iterable[str]) -> list[FileEntry]:
+async def _entries_for_paths(
+    provider: RepoProvider,
+    repo: str,
+    commit: str,
+    paths: Iterable[str],
+    *,
+    continue_on_file_error: bool = False,
+) -> tuple[list[FileEntry], list[int], list[tuple[int, FileFailure]]]:
     """按父目录缓存元数据查询，把用户路径转换为下载器条目。"""
     selected: list[FileEntry] = []
+    orders: list[int] = []
+    failures: list[tuple[int, FileFailure]] = []
     cache: dict[str, list[FileEntry]] = {}
+    failed_parents: dict[str, RepositoryFileNotFound] = {}
     seen: set[str] = set()
+    order = 0
     for path in paths:
         if not isinstance(path, str) or not valid_relative_path(path):
             raise ValueError(f'无效的仓库相对路径: {path!r}')
@@ -109,20 +121,46 @@ async def _entries_for_paths(provider: RepoProvider, repo: str, commit: str, pat
             continue
         seen.add(path)
         parent = path.rpartition('/')[0]
+        if parent in failed_parents:
+            failures.append((order, FileFailure(path=path, error=failed_parents[parent])))
+            order += 1
+            continue
         if parent not in cache:
-            cache[parent] = await provider.list_files(repo, commit, parent)
+            try:
+                cache[parent] = await provider.list_files(repo, commit, parent)
+            except RepositoryFileNotFound as exc:
+                if not continue_on_file_error:
+                    raise
+                failed_parents[parent] = exc
+                failures.append((order, FileFailure(path=path, error=exc)))
+                order += 1
+                continue
         entry = next((item for item in cache[parent] if item.path == path and not item.is_directory), None)
         if entry is None:
-            raise RepositoryFileNotFound(path=path)
-        selected.append(entry)
-    return selected
+            error = RepositoryFileNotFound(path=path)
+            if not continue_on_file_error:
+                raise error
+            failures.append((order, FileFailure(path=path, error=error)))
+        else:
+            selected.append(entry)
+            orders.append(order)
+        order += 1
+    return selected, orders, failures
 
 
-def _entries_from_tree(tree: Iterable[FileEntry], paths: Iterable[str]) -> list[FileEntry]:
+def _entries_from_tree(
+    tree: Iterable[FileEntry],
+    paths: Iterable[str],
+    *,
+    continue_on_file_error: bool = False,
+) -> tuple[list[FileEntry], list[int], list[tuple[int, FileFailure]]]:
     """从已缓存的完整文件树按请求顺序选路径；校验口径与远端逐目录查询一致。"""
     by_path = {entry.path: entry for entry in tree}
     selected: list[FileEntry] = []
+    orders: list[int] = []
+    failures: list[tuple[int, FileFailure]] = []
     seen: set[str] = set()
+    order = 0
     for path in paths:
         if not isinstance(path, str) or not valid_relative_path(path):
             raise ValueError(f'无效的仓库相对路径: {path!r}')
@@ -131,9 +169,15 @@ def _entries_from_tree(tree: Iterable[FileEntry], paths: Iterable[str]) -> list[
         seen.add(path)
         entry = by_path.get(path)
         if entry is None or entry.is_directory:
-            raise RepositoryFileNotFound(path=path)
-        selected.append(entry)
-    return selected
+            error = RepositoryFileNotFound(path=path)
+            if not continue_on_file_error:
+                raise error
+            failures.append((order, FileFailure(path=path, error=error)))
+        else:
+            selected.append(entry)
+            orders.append(order)
+        order += 1
+    return selected, orders, failures
 
 
 async def download_async(
@@ -146,9 +190,20 @@ async def download_async(
     *,
     provider: RepoBackend | None = None,
     commit: str | None = None,
-) -> list[DownloadedFile]:
+    continue_on_file_error: bool = False,
+) -> DownloadResult:
     """按提交、分支或默认分支下载固定版本；paths 可只选择部分仓库相对路径。"""
-    request = coerce_download_request(config, repo, branch, directory, paths, progress, provider, commit)
+    request = coerce_download_request(
+        config,
+        repo,
+        branch,
+        directory,
+        paths,
+        progress,
+        provider,
+        commit,
+        continue_on_file_error,
+    )
     assert request.directory is not None
     cfg = request.config.resolve()
     provider = request.provider
@@ -170,6 +225,8 @@ async def download_async(
             else None
         )
         cached_tree = await asyncio.to_thread(read_tree_cache, cache_file) if cache_file is not None else None
+        file_order: list[int] | None = None
+        resolution_failures: list[tuple[int, FileFailure]] = []
         if request.paths is None:
             if cached_tree is not None:
                 entries = list(cached_tree)
@@ -179,10 +236,24 @@ async def download_async(
                     await asyncio.to_thread(write_tree_cache, cache_file, tuple(entries))
         else:
             if cached_tree is not None:
-                entries = _entries_from_tree(cached_tree, request.paths)
+                entries, file_order, resolution_failures = _entries_from_tree(
+                    cached_tree,
+                    request.paths,
+                    continue_on_file_error=request.continue_on_file_error,
+                )
             else:
-                entries = await _entries_for_paths(provider, request.repo, resolved_commit, request.paths)
-        policy = ExactSyncPolicy() if request.paths is None else IncrementalSyncPolicy()
+                entries, file_order, resolution_failures = await _entries_for_paths(
+                    provider,
+                    request.repo,
+                    resolved_commit,
+                    request.paths,
+                    continue_on_file_error=request.continue_on_file_error,
+                )
+        policy = (
+            ExactSyncPolicy(continue_on_file_error=request.continue_on_file_error)
+            if request.paths is None
+            else IncrementalSyncPolicy(continue_on_file_error=request.continue_on_file_error)
+        )
         async with Downloader(
             cfg,
             provider,
@@ -191,7 +262,12 @@ async def download_async(
             request.directory,
             progress=request.progress,
         ) as downloader:
-            return await policy.run(downloader, entries)
+            return await policy.run(
+                downloader,
+                entries,
+                file_order=file_order,
+                initial_failures=resolution_failures,
+            )
     finally:
         if owned is not None:
             await owned.aclose()
@@ -212,6 +288,7 @@ async def upload_async(
     committer: Committer | None = None,
     progress: TransferHandle | None = None,
     backend: HubBackend | None = None,
+    continue_on_file_error: bool = False,
 ) -> UploadOutcome:
     """上传文件映射；commit 发布完整新版本，overlay 局部叠加，orphan 丢弃旧历史。"""
     request = coerce_upload_request(
@@ -228,6 +305,7 @@ async def upload_async(
         committer=committer,
         progress=progress,
         backend=backend,
+        continue_on_file_error=continue_on_file_error,
     )
     return await upload_files(
         request.config,
@@ -243,6 +321,7 @@ async def upload_async(
         mode=cast(CommitMode, request.mode),
         progress=request.progress,
         backend=request.backend,
+        continue_on_file_error=request.continue_on_file_error,
     )
 
 
@@ -262,6 +341,7 @@ async def upload_directory_async(
     committer: Committer | None = None,
     progress: TransferHandle | None = None,
     backend: HubBackend | None = None,
+    continue_on_file_error: bool = False,
 ) -> UploadOutcome:
     """递归上传目录，文件名按相对 directory 的 POSIX 路径写入仓库。"""
     return await upload_async(
@@ -278,4 +358,5 @@ async def upload_directory_async(
         committer=committer,
         progress=progress,
         backend=backend,
+        continue_on_file_error=continue_on_file_error,
     )

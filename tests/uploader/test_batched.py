@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 import inmind_hub.uploader.batched as batched
-from inmind_hub.committer import CommitOutcome, CommitRequest, DulwichCommitter, RemoteTreeEntry
+from inmind_hub.committer import CommitOutcome, CommitRequest, DulwichCommitter, GitattributesPolicy, RemoteTreeEntry
 from inmind_hub.config import HubConfig
 from inmind_hub.errors import BranchNotFound
 from inmind_hub.providers import BranchInfo
@@ -104,7 +104,7 @@ def _files(tmp_path: Path, names: list[str], *, prefix: bytes = b'value-') -> di
     return paths
 
 
-async def _upload(config, state, files, *, mode='commit', committer=None):
+async def _upload(config, state, files, *, mode='commit', committer=None, continue_on_file_error=False):
     backend = _FakeBackend(state)
     active = committer if committer is not None else _BuiltinCommitter(state)
     return await upload_files(
@@ -118,6 +118,7 @@ async def _upload(config, state, files, *, mode='commit', committer=None):
         backend=backend,
         committer=active,
         mode=mode,
+        continue_on_file_error=continue_on_file_error,
     ), backend
 
 
@@ -289,3 +290,104 @@ def test_lfs_files_do_not_consume_regular_payload_budget(tmp_path, monkeypatch):
 
     # 普通文件单独一批；两个 LFS 路径不计入普通载荷预算。
     assert [[path for path, _ in batch] for batch in batches] == [['a.txt'], ['a.png', 'b.png']]
+
+
+# ---------------------------------------------------------------------------
+# continue_on_file_error 组合：分批检查点仍然提交成功子集且最终树与单提交一致
+# ---------------------------------------------------------------------------
+
+
+async def test_tolerant_batched_commit_failure_matches_success_subset_and_cleans_old(tmp_path, monkeypatch):
+    monkeypatch.setattr(batched, '_MAX_BATCH_FILES', 2)
+    state = _RemoteState(
+        head='a' * 40,
+        entries={
+            'stale.txt': RemoteTreeEntry('stale.txt', 0o100644, '1' * 40),
+            'a.txt': RemoteTreeEntry('a.txt', 0o100644, '2' * 40),
+        },
+    )
+    files = _files(tmp_path, ['a.txt', 'b.txt', 'c.txt', 'd.txt'])
+    files['b.txt'] = tmp_path / 'missing-b.txt'
+
+    outcome, _ = await _upload(_config(), state, files, continue_on_file_error=True)
+
+    assert [f.path for f in outcome.failures] == ['b.txt']
+    assert isinstance(outcome.failures[0].error, ValueError)
+    assert [request.mode for request in state.commits] == ['commit', 'overlay']
+    assert set(state.entries) == {'a.txt', 'c.txt', 'd.txt'}
+    assert outcome.commit_sha == state.head
+    assert outcome.base_commit == 'a' * 40
+    assert outcome.branch_created is False
+
+
+async def test_tolerant_batched_commit_all_failed_commits_empty_tree(tmp_path, monkeypatch):
+    monkeypatch.setattr(batched, '_MAX_BATCH_FILES', 2)
+    state = _RemoteState(
+        head='a' * 40,
+        entries={'old.txt': RemoteTreeEntry('old.txt', 0o100644, '1' * 40)},
+    )
+    files = {'a.txt': tmp_path / 'missing-a.txt', 'b.txt': tmp_path / 'missing-b.txt'}
+
+    outcome, _ = await _upload(_config(), state, files, continue_on_file_error=True)
+
+    assert [f.path for f in outcome.failures] == ['a.txt', 'b.txt']
+    assert len(state.commits) == 1
+    request = state.commits[0]
+    assert request.mode == 'commit'
+    assert request.files == ()
+    assert request.policy is GitattributesPolicy.NONE
+    assert state.entries == {}
+    assert outcome.commit_sha == state.head != 'a' * 40
+    assert outcome.base_commit == 'a' * 40
+
+
+async def test_tolerant_batched_overlay_existing_all_failed_creates_unchanged_commit(tmp_path, monkeypatch):
+    monkeypatch.setattr(batched, '_MAX_BATCH_FILES', 2)
+    old_entry = RemoteTreeEntry('old.txt', 0o100644, '1' * 40)
+    state = _RemoteState(head='a' * 40, entries={'old.txt': old_entry})
+    files = {'missing.txt': tmp_path / 'missing.txt'}
+
+    outcome, _ = await _upload(_config(), state, files, mode='overlay', continue_on_file_error=True)
+
+    assert [f.path for f in outcome.failures] == ['missing.txt']
+    assert len(state.commits) == 1
+    assert state.commits[0].mode == 'overlay'
+    assert state.commits[0].files == ()
+    assert state.commits[0].policy is GitattributesPolicy.NONE
+    assert state.entries == {'old.txt': old_entry}
+    assert outcome.commit_sha == state.head != 'a' * 40
+    assert outcome.base_commit == 'a' * 40
+    assert outcome.branch_created is False
+
+
+async def test_tolerant_batched_overlay_missing_branch_all_failed_creates_empty_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(batched, '_MAX_BATCH_FILES', 2)
+    state = _RemoteState()
+    files = {'missing.txt': tmp_path / 'missing.txt'}
+
+    outcome, _ = await _upload(_config(), state, files, mode='overlay', continue_on_file_error=True)
+
+    assert [f.path for f in outcome.failures] == ['missing.txt']
+    assert len(state.commits) == 1
+    assert state.commits[0].mode == 'overlay'
+    assert state.commits[0].files == ()
+    assert state.entries == {}
+    assert outcome.commit_sha == state.head
+    assert outcome.base_commit is None
+    assert outcome.branch_created is True
+
+
+async def test_tolerant_batched_overlay_partial_failure_keeps_old_and_adds_successes(tmp_path, monkeypatch):
+    monkeypatch.setattr(batched, '_MAX_BATCH_FILES', 2)
+    old_entry = RemoteTreeEntry('old.txt', 0o100644, '1' * 40)
+    state = _RemoteState(head='a' * 40, entries={'old.txt': old_entry})
+    files = _files(tmp_path, ['a.txt', 'b.txt', 'c.txt'])
+    files['b.txt'] = tmp_path / 'missing-b.txt'
+
+    outcome, _ = await _upload(_config(), state, files, mode='overlay', continue_on_file_error=True)
+
+    assert [f.path for f in outcome.failures] == ['b.txt']
+    assert [request.mode for request in state.commits] == ['overlay', 'overlay']
+    assert set(state.entries) == {'old.txt', 'a.txt', 'c.txt'}
+    assert outcome.base_commit == 'a' * 40
+    assert outcome.branch_created is False

@@ -27,6 +27,19 @@
 
 ### 新增
 
+- **下载/上传文件级容错 `continue_on_file_error`**：每次调用可选参数（默认 `False`，不进入
+  `HubConfig`、不读环境变量），覆盖全部同步/异步 SDK 入口、Client/AsyncClient、Builder、请求对象，
+  以及 CLI download/upload 的 `--continue-on-file-error`。开启后，单文件在原有重试走完仍失败或
+  判定不可重试时只记录为 `FileFailure(path, error)` 并跳过，其余文件继续完成，整次调用按正常流程
+  发布/提交且不抛文件级异常（全部失败也一样）；取消、参数/认证/权限、LFS Batch 结构协议、下载发布
+  事务与上传提交/推送/核验等全局错误仍抛出。新增公开 `DownloadResult`（`list[DownloadedFile]`
+  子类，额外只读 `failures`）与 `FileFailure`；`UploadOutcome` 末尾增加默认空元组 `failures`，
+  原有字段与关闭开关时的行为/输出不变。全量下载将失败文件视为不存在，成功项照常事务发布并清理旧内容，
+  全部失败得到仅含 `.inmind_hub` 空 manifest 的正常空仓库结果；指定路径下载保留失败路径原文件、
+  成功项合并写回 manifest；LFS 对象级错误/共享 Batch 临时重试耗尽按已确认归属继续。上传失败项不进提交，
+  `commit`/`orphan` 以成功项（零成功为空树且不生成 `.gitattributes`）正常提交，`overlay` 0 成功仍走
+  正常无变动新提交/空树根提交，`reuse_identical_commit` 既有语义不变；与分批检查点上传组合时最终树
+  与非分批成功子集一致，提交/推送失败保留较早成功批次。兼容扩展、非破坏性变更。
 - **LFS 下载多对象批量协商**：串行和并发下载先在有界窗口内完成普通文件或 pointer 校验，再把窗口内
   不同 LFS OID 去重后按 `lfs_download_batch_size` 分批申请 download action。响应按 OID 乱序关联，
   整批严格核对 OID 集合、大小、action、URL 与请求头；网络/超时/429/5xx 只重试该共享 Batch 请求，

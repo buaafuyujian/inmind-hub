@@ -43,6 +43,7 @@ class DownloadRequest:
     progress: TransferHandle | None = None
     provider: RepoBackend | None = None
     commit: str | None = None
+    continue_on_file_error: bool = False
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,13 @@ class UploadRequest:
     committer: Committer | None = None
     progress: TransferHandle | None = None
     backend: HubBackend | None = None
+    continue_on_file_error: bool = False
+
+
+def _require_bool_flag(value: object) -> bool:
+    if type(value) is not bool:
+        raise TypeError('continue_on_file_error 必须是 bool')
+    return value
 
 
 def _reject_extras(kind: str, extras: dict[str, object]) -> None:
@@ -85,6 +93,7 @@ def coerce_download_request(
     progress: TransferHandle | None = None,
     provider: RepoBackend | None = None,
     commit: str | None = None,
+    continue_on_file_error: bool = False,
 ) -> DownloadRequest:
     """把下载的两种调用形态归一化为请求对象。"""
     if isinstance(config, DownloadRequest):
@@ -98,12 +107,15 @@ def coerce_download_request(
                 'progress': progress,
                 'provider': provider,
                 'commit': commit,
+                'continue_on_file_error': True if continue_on_file_error else None,
             },
         )
+        _require_bool_flag(config.continue_on_file_error)
         request = config
     else:
         _require('download', {'repo': repo, 'directory': directory})
         assert repo is not None and directory is not None
+        flag = _require_bool_flag(continue_on_file_error)
         request = DownloadRequest(
             config=config,
             repo=repo,
@@ -113,6 +125,7 @@ def coerce_download_request(
             progress=progress,
             provider=provider,
             commit=commit,
+            continue_on_file_error=flag,
         )
     if request.branch is not None and request.commit is not None:
         raise ValueError('branch 与 commit 只能指定一个')
@@ -138,6 +151,7 @@ def coerce_upload_request(
     committer: Committer | None,
     progress: TransferHandle | None,
     backend: HubBackend | None = None,
+    continue_on_file_error: bool = False,
 ) -> UploadRequest:
     """把上传的两种调用形态归一化，并显式校验上传模式。"""
     if isinstance(config, UploadRequest):
@@ -156,9 +170,11 @@ def coerce_upload_request(
                 'committer': committer,
                 'progress': progress,
                 'backend': backend,
+                'continue_on_file_error': True if continue_on_file_error else None,
             },
         )
         _parse_upload_mode(config.mode)
+        _require_bool_flag(config.continue_on_file_error)
         return config
     _require(
         'upload',
@@ -172,6 +188,7 @@ def coerce_upload_request(
         },
     )
     resolved_mode = _parse_upload_mode(mode)
+    flag = _require_bool_flag(continue_on_file_error)
     assert (
         repo is not None
         and branch is not None
@@ -194,4 +211,5 @@ def coerce_upload_request(
         committer=committer,
         progress=progress,
         backend=backend,
+        continue_on_file_error=flag,
     )

@@ -49,7 +49,17 @@ from ..config import (
     HubConfig,
     SingleFileDownloadMode,
 )
-from ..errors import DownloadError, LfsInvalidPointer, LfsInvalidResponse
+from ..errors import (
+    DownloadError,
+    DownloadHashMismatch,
+    DownloadSizeMismatch,
+    InmindHubRetryExhausted,
+    LfsDownloadError,
+    LfsHashMismatch,
+    LfsInvalidPointer,
+    LfsInvalidResponse,
+    LfsObjectError,
+)
 from ..http import create_async_client
 from ..lfs import LfsPointer, read_pointer_document
 from ..paths import valid_commit, valid_relative_path
@@ -57,13 +67,30 @@ from ..pool import ClientPool
 from ..progress import TransferHandle
 from ..providers.base import FileEntry, RepoBackend, TransportProvider
 from ..retry import RetryPolicy
-from .artifacts import DownloadedFile, FetchRequest, VerifiedArtifact
+from .artifacts import DownloadedFile, FetchReport, FetchRequest, VerifiedArtifact
 from .batch import DownloadActions, LfsBatchRequester
 from .cache import LfsCache, RegularFileCache
 from .manifest import ManifestEntry, file_sha256
 from .registry import OidRegistry
 from .rules import MAX_REDIRECT_HOPS
 from .transfer import stream_file_to_disk
+
+_COLLECTIBLE_DOWNLOAD_ERRORS = (
+    DownloadError,
+    DownloadSizeMismatch,
+    DownloadHashMismatch,
+    LfsDownloadError,
+    LfsHashMismatch,
+    LfsInvalidPointer,
+    LfsObjectError,
+    InmindHubRetryExhausted,
+    OSError,
+)
+
+
+def _is_collectible_download_error(exc: BaseException) -> bool:
+    """仅可归属到具体文件的最终错误可被容错收集，其余一律保持全局抛出。"""
+    return isinstance(exc, _COLLECTIBLE_DOWNLOAD_ERRORS)
 
 
 def _raise_not_file(path: str) -> int:
@@ -293,6 +320,212 @@ class Downloader:
         if serial or self._max_workers == 1:
             return await self._fetch_serial(requests)
         return await self._fetch_concurrent(requests)
+
+    async def fetch_report(self, requests: Sequence[FetchRequest], *, serial: bool = False) -> FetchReport:
+        """容错传输：保留每个请求的输入序号，收集文件级最终失败并继续其余请求。"""
+        if not requests:
+            return FetchReport(artifacts=(), failures=())
+        if serial or self._max_workers == 1:
+            return await self._fetch_serial_tolerant(requests)
+        return await self._fetch_concurrent_tolerant(requests)
+
+    async def _fetch_serial_tolerant(self, requests: Sequence[FetchRequest]) -> FetchReport:
+        registry = OidRegistry()
+        artifacts: list[tuple[int, VerifiedArtifact]] = []
+        failures: list[tuple[int, Exception]] = []
+        window_size = max(self._download_batch_size, 1)
+        for offset in range(0, len(requests), window_size):
+            window = list(requests[offset : offset + window_size])
+            prepared: list[VerifiedArtifact | _PendingLfs | None] = [None] * len(window)
+            for position, request in enumerate(window):
+                try:
+                    prepared[position] = await self._prepare_one(request, self._client)
+                except Exception as exc:
+                    if not _is_collectible_download_error(exc):
+                        self._fail_pending(prepared)
+                        raise
+                    failures.append((offset + position, exc))
+            pending = [(position, item) for position, item in enumerate(prepared) if isinstance(item, _PendingLfs)]
+            if pending:
+                try:
+                    actions, action_failures = await self._request_actions_tolerant(pending, self._client)
+                except BaseException:
+                    self._fail_pending(prepared)
+                    raise
+                for position, error in action_failures:
+                    item = prepared[position]
+                    assert isinstance(item, _PendingLfs)
+                    self.progress.file_failed(self._repo, item.request.entry.path)
+                    prepared[position] = None
+                    failures.append((offset + position, error))
+                for position, item in pending:
+                    if prepared[position] is not item:
+                        continue
+                    try:
+                        prepared[position] = await self._finish_lfs(
+                            item, actions[item.pointer['oid']], registry, self._client
+                        )
+                    except Exception as exc:
+                        if not _is_collectible_download_error(exc):
+                            self._fail_pending(prepared)
+                            raise
+                        prepared[position] = None
+                        failures.append((offset + position, exc))
+            for position, item in enumerate(prepared):
+                if isinstance(item, VerifiedArtifact):
+                    artifacts.append((offset + position, item))
+        return FetchReport(artifacts=tuple(artifacts), failures=tuple(failures))
+
+    async def _fetch_concurrent_tolerant(self, requests: Sequence[FetchRequest]) -> FetchReport:
+        worker_count = min(self._max_workers, len(requests))
+        pool = ClientPool(self._config, worker_count)
+        registry = OidRegistry()
+        artifacts: list[tuple[int, VerifiedArtifact]] = []
+        failures: list[tuple[int, Exception]] = []
+        window_size = max(self._download_batch_size, worker_count)
+        try:
+            for offset in range(0, len(requests), window_size):
+                window = list(requests[offset : offset + window_size])
+                prepared: list[VerifiedArtifact | _PendingLfs | None] = [None] * len(window)
+                try:
+                    await self._prepare_window_tolerant(window, pool, worker_count, prepared, offset, failures)
+                except BaseException:
+                    self._fail_pending(prepared)
+                    raise
+                pending = [(position, item) for position, item in enumerate(prepared) if isinstance(item, _PendingLfs)]
+                if pending:
+                    try:
+                        async with pool.checkout() as batch_client:
+                            actions, action_failures = await self._request_actions_tolerant(pending, batch_client)
+                    except BaseException:
+                        self._fail_pending(prepared)
+                        raise
+                    for position, error in action_failures:
+                        item = prepared[position]
+                        assert isinstance(item, _PendingLfs)
+                        self.progress.file_failed(self._repo, item.request.entry.path)
+                        prepared[position] = None
+                        failures.append((offset + position, error))
+                    remaining = [(position, item) for position, item in pending if prepared[position] is item]
+                    if remaining:
+                        try:
+                            await self._finish_window_tolerant(
+                                prepared, remaining, actions, registry, pool, worker_count, offset, failures
+                            )
+                        except BaseException:
+                            self._fail_pending(prepared)
+                            raise
+                for position, item in enumerate(prepared):
+                    if isinstance(item, VerifiedArtifact):
+                        artifacts.append((offset + position, item))
+        finally:
+            await pool.aclose()
+        return FetchReport(artifacts=tuple(artifacts), failures=tuple(failures))
+
+    async def _prepare_window_tolerant(
+        self,
+        window: Sequence[FetchRequest],
+        pool: ClientPool,
+        worker_count: int,
+        prepared: list[VerifiedArtifact | _PendingLfs | None],
+        offset: int,
+        failures: list[tuple[int, Exception]],
+    ) -> None:
+        next_index = 0
+
+        async def worker() -> None:
+            nonlocal next_index
+            while next_index < len(window):
+                index = next_index
+                next_index += 1
+                try:
+                    await self._run_one(index, window[index], pool, prepared)
+                except Exception as exc:
+                    if not _is_collectible_download_error(exc):
+                        raise
+                    failures.append((offset + index, exc))
+
+        tasks = [asyncio.ensure_future(worker()) for _ in range(min(worker_count, len(window)))]
+        try:
+            await asyncio.gather(*tasks)
+        except BaseException:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+
+    async def _finish_window_tolerant(
+        self,
+        prepared: list[VerifiedArtifact | _PendingLfs | None],
+        pending: Sequence[tuple[int, _PendingLfs]],
+        actions: DownloadActions,
+        registry: OidRegistry,
+        pool: ClientPool,
+        worker_count: int,
+        offset: int,
+        failures: list[tuple[int, Exception]],
+    ) -> None:
+        next_pending = 0
+
+        async def worker() -> None:
+            nonlocal next_pending
+            while next_pending < len(pending):
+                position, item = pending[next_pending]
+                next_pending += 1
+                try:
+                    async with pool.checkout() as client:
+                        prepared[position] = await self._finish_lfs(
+                            item, actions[item.pointer['oid']], registry, client
+                        )
+                except Exception as exc:
+                    if not _is_collectible_download_error(exc):
+                        raise
+                    prepared[position] = None
+                    failures.append((offset + position, exc))
+
+        tasks = [asyncio.ensure_future(worker()) for _ in range(min(worker_count, len(pending)))]
+        try:
+            await asyncio.gather(*tasks)
+        except BaseException:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+
+    async def _request_actions_tolerant(
+        self,
+        pending: Sequence[tuple[int, _PendingLfs]],
+        client: httpx.AsyncClient,
+    ) -> tuple[DownloadActions, list[tuple[int, Exception]]]:
+        """按 OID 分组后容错协商：对象级错误/共享重试耗尽只归属受影响路径。"""
+        grouped: dict[str, list[tuple[int, _PendingLfs]]] = {}
+        failures: list[tuple[int, Exception]] = []
+        for position, item in pending:
+            oid = item.pointer['oid']
+            group = grouped.setdefault(oid, [])
+            if group and group[0][1].pointer['size'] != item.pointer['size']:
+                failures.append((position, LfsInvalidPointer(path=item.request.entry.path)))
+                continue
+            group.append((position, item))
+        actions: DownloadActions = {}
+        entries = [(oid, group) for oid, group in grouped.items() if group]
+        for chunk_offset in range(0, len(entries), max(self._download_batch_size, 1)):
+            chunk = entries[chunk_offset : chunk_offset + max(self._download_batch_size, 1)]
+            pointers = [group[0][1].pointer for _, group in chunk]
+            paths = {oid: group[0][1].request.entry.path for oid, group in chunk}
+            requester = self._batch if client is self._client else self._make_batch_requester(client)
+            try:
+                chunk_actions, failed = await requester.request_download_actions_report(pointers, paths=paths)
+            except InmindHubRetryExhausted as exc:
+                for _, group in chunk:
+                    for position, _item in group:
+                        failures.append((position, exc))
+                continue
+            actions.update(chunk_actions)
+            for oid, error in failed.items():
+                for position, _item in grouped[oid]:
+                    failures.append((position, error))
+        return actions, failures
 
     async def _fetch_serial(self, requests: Sequence[FetchRequest]) -> list[VerifiedArtifact]:
         """按有界窗口准备普通文件与 pointer，批量协商后再逐项物化。"""

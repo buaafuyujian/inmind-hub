@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
 from ..providers.base import FileEntry
+from ..results import FileFailure
 from .manifest import ManifestEntry
 
 
@@ -16,6 +18,25 @@ class DownloadedFile:
     path: str
     local: Path
     size: int
+
+
+class DownloadResult(list[DownloadedFile]):
+    """下载成功产物列表，同时携带按输入顺序排列的文件级失败。"""
+
+    __slots__ = ('_failures',)
+
+    def __init__(
+        self,
+        files: Iterable[DownloadedFile] = (),
+        *,
+        failures: Iterable[FileFailure] = (),
+    ) -> None:
+        super().__init__(files)
+        self._failures = tuple(failures)
+
+    @property
+    def failures(self) -> tuple[FileFailure, ...]:
+        return self._failures
 
 
 @dataclass(frozen=True)
@@ -34,3 +55,11 @@ class VerifiedArtifact:
     destination: Path
     size: int
     record: ManifestEntry
+
+
+@dataclass(frozen=True)
+class FetchReport:
+    """容错传输结果：带输入序号的成功产物与最终失败。"""
+
+    artifacts: tuple[tuple[int, VerifiedArtifact], ...]
+    failures: tuple[tuple[int, Exception], ...]

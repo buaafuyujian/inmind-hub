@@ -62,6 +62,7 @@ async def put_with_action_recovery(
             try:
                 plan = plan_action(current['upload'])
             except LfsUploadError as invalid:
+                invalid._protocol_fatal = True
                 invalid.retryable = False
                 raise invalid from None
             raise

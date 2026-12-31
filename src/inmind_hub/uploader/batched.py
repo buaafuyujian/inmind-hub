@@ -21,12 +21,14 @@ from ..committer import (
     GitattributesPolicy,
     RemoteTreeEntry,
     RepoApi,
+    TreeFile,
     require_remote_tree_api,
 )
 from ..config import DEFAULT_LFS_THRESHOLD, DEFAULT_MAX_WORKERS
 from ..errors import BranchNotFound
 from ..gitattributes import is_lfs_path
 from ..lfs import build_pointer
+from ..results import FileFailure
 from .core import LfsUploader, UploadArtifact, UploadResult
 from .orchestrate import (
     UploadOutcome,
@@ -34,7 +36,7 @@ from .orchestrate import (
     _commit_with_recovery,
     _verification_context,
 )
-from .scanning import normalize_files, scan_artifacts, threshold_literal_patterns
+from .scanning import normalize_files, scan_artifacts, scan_artifacts_tolerant, threshold_literal_patterns
 from .workflows import UploadInvocation, UploadWorkflow
 
 # 内置默认值不公开成配置项；按批控制内存中的扫描结果、LFS 申请和普通文件打包量。
@@ -45,6 +47,13 @@ _MAX_REGULAR_BYTES = 100 * 1024 * 1024
 @dataclass(frozen=True)
 class _PreparedBatch:
     artifacts: tuple[UploadArtifact, ...]
+    transfer: UploadResult
+
+
+@dataclass(frozen=True)
+class _PreparedTolerantBatch:
+    artifacts: tuple[UploadArtifact, ...]
+    files: tuple[TreeFile, ...]
     transfer: UploadResult
 
 
@@ -167,6 +176,8 @@ class BatchedUpload(UploadWorkflow):
 
     async def run(self) -> UploadOutcome:
         request = self.invocation
+        if request.continue_on_file_error:
+            return await self._run_tolerant()
         config = request.config
         backend = request.backend
         tree_api = require_remote_tree_api(cast('RepoApi', backend))
@@ -264,3 +275,190 @@ class BatchedUpload(UploadWorkflow):
             totals.skipped,
             totals.bytes_sent,
         )
+
+    async def _run_tolerant(self) -> UploadOutcome:
+        request = self.invocation
+        config = request.config
+        backend = request.backend
+        tree_api = require_remote_tree_api(cast('RepoApi', backend))
+        try:
+            head = (await backend.get_branch(request.repo, request.branch)).commit
+        except BranchNotFound:
+            head = None
+        original_head = head
+        remote = {entry.path: entry for entry in tree_api.remote_tree(request.repo, head)} if head else {}
+        pairs = normalize_files(request.files)
+        filter_satisfied = request.mode == 'overlay'
+        patterns = config.effective_lfs_patterns
+        threshold = config.lfs_threshold if config.lfs_threshold is not None else DEFAULT_LFS_THRESHOLD
+        batches = await asyncio.to_thread(_plan_batches, pairs, patterns, threshold)
+        queue: asyncio.Queue[_PreparedTolerantBatch | object] = asyncio.Queue(maxsize=1)
+        sentinel = object()
+        errors: list[Exception] = []
+        failures: dict[str, FileFailure] = {}
+        inventory = _ScanInventory()
+        producer = asyncio.create_task(
+            self._produce_tolerant(
+                batches,
+                queue,
+                sentinel,
+                errors,
+                failures,
+                remote,
+                inventory,
+                filter_satisfied=filter_satisfied,
+                commit_mode=request.mode == 'commit',
+            )
+        )
+        active_probe = request.probe if request.probe is not None else backend
+        landing = create_landing_resolver(backend=backend, probe=request.probe)
+        verifier = create_remote_verifier(config, backend=backend, probe=request.probe)
+        totals = _TransferTotals()
+        commit_count = 0
+        branch_created = False
+        final_outcome = None
+        try:
+            while True:
+                prepared = await queue.get()
+                if prepared is sentinel:
+                    break
+                assert isinstance(prepared, _PreparedTolerantBatch)
+                totals.add(prepared.transfer)
+                artifacts = prepared.artifacts
+                commit_mode: CommitMode
+                if request.mode == 'commit':
+                    commit_mode = 'commit' if commit_count == 0 else 'overlay'
+                else:
+                    commit_mode = 'overlay'
+                suffix = '' if commit_count == 0 else f' (part {commit_count + 1})'
+                commit_request = CommitRequest(
+                    repo=request.repo,
+                    branch=request.branch,
+                    files=prepared.files,
+                    message=request.message + suffix,
+                    author_name=request.author_name,
+                    author_email=request.author_email,
+                    policy=request.policy if artifacts else GitattributesPolicy.NONE,
+                    gitattributes_content=request.gitattributes_content,
+                    extra_lfs_patterns=threshold_literal_patterns(list(artifacts), patterns) if artifacts else (),
+                    mode=commit_mode,
+                )
+                outcome = await _commit_with_recovery(request.committer, commit_request, active_probe, landing)
+                if commit_count == 0:
+                    branch_created = outcome.created
+                final_outcome = outcome
+                commit_count += 1
+            if errors:
+                raise errors[0]
+        finally:
+            if not producer.done():
+                producer.cancel()
+            await asyncio.gather(producer, return_exceptions=True)
+        ordered_failures = tuple(failures[path] for path, _ in pairs if path in failures)
+        if final_outcome is None:
+            if original_head is None:
+                raise RuntimeError('上传没有产生提交')
+            return UploadOutcome(
+                original_head,
+                original_head,
+                False,
+                totals.uploaded,
+                totals.skipped,
+                totals.bytes_sent,
+                failures=ordered_failures,
+            )
+        if config.verify_remote:
+            await verifier.verify(_verification_context(request.repo, request.branch, final_outcome, inventory.items))
+        return UploadOutcome(
+            final_outcome.commit_sha,
+            original_head,
+            branch_created,
+            totals.uploaded,
+            totals.skipped,
+            totals.bytes_sent,
+            failures=ordered_failures,
+        )
+
+    async def _produce_tolerant(
+        self,
+        batches: Sequence[list[tuple[str, Path]]],
+        queue: asyncio.Queue[_PreparedTolerantBatch | object],
+        sentinel: object,
+        errors: list[Exception],
+        failures: dict[str, FileFailure],
+        remote: dict[str, RemoteTreeEntry],
+        inventory: _ScanInventory,
+        *,
+        filter_satisfied: bool,
+        commit_mode: bool,
+    ) -> None:
+        request = self.invocation
+        patterns = request.config.effective_lfs_patterns
+        threshold = request.config.lfs_threshold if request.config.lfs_threshold is not None else DEFAULT_LFS_THRESHOLD
+        workers = max(1, request.config.max_workers or DEFAULT_MAX_WORKERS)
+        try:
+            async with LfsUploader(
+                request.config, request.repo, request.branch, progress=request.progress, provider=request.backend
+            ) as uploader:
+                for batch_index, group in enumerate(batches):
+                    artifacts, scan_failures = await scan_artifacts_tolerant(group, patterns, threshold, workers)
+                    for index, exc in scan_failures:
+                        failures[group[index][0]] = FileFailure(path=group[index][0], error=exc)
+                    batch_has_failure = bool(scan_failures)
+                    selected = artifacts
+                    kept_remote: list[UploadArtifact] = []
+                    if filter_satisfied:
+                        selected = []
+                        for item in artifacts:
+                            matched = item.path in remote and await asyncio.to_thread(
+                                _matches_remote, item, remote[item.path]
+                            )
+                            if matched:
+                                kept_remote.append(item)
+                            else:
+                                selected.append(item)
+                    if selected:
+                        upload_report = await uploader.upload_report(selected)
+                        transfer = upload_report.result
+                        upload_failures = upload_report.failures
+                    else:
+                        transfer = UploadResult(0, 0, 0)
+                        upload_failures = ()
+                    upload_errors = {failure.sha256: failure.error for failure in upload_failures}
+                    upload_failed_any = False
+                    for item in selected:
+                        if item.lfs and item.size > 0 and item.sha256 in upload_errors:
+                            failures[item.path] = FileFailure(path=item.path, error=upload_errors[item.sha256])
+                            upload_failed_any = True
+                    batch_has_failure = batch_has_failure or upload_failed_any
+                    successful: list[UploadArtifact] = []
+                    files: list[TreeFile] = []
+                    for item in selected:
+                        if item.path in failures:
+                            continue
+                        try:
+                            tree_file = await asyncio.to_thread(_build_tree_file, item)
+                        except (OSError, ValueError) as exc:
+                            failures[item.path] = FileFailure(path=item.path, error=exc)
+                            batch_has_failure = True
+                            continue
+                        successful.append(item)
+                        files.append(tree_file)
+                    inventory.items.extend(kept_remote)
+                    inventory.items.extend(successful)
+                    should_commit = bool(successful)
+                    if batch_index == 0:
+                        should_commit = should_commit or commit_mode or batch_has_failure or bool(selected)
+                    if should_commit:
+                        await queue.put(
+                            _PreparedTolerantBatch(
+                                artifacts=tuple(successful),
+                                files=tuple(files),
+                                transfer=transfer,
+                            )
+                        )
+        except Exception as exc:
+            errors.append(exc)
+            await queue.put(sentinel)
+        else:
+            await queue.put(sentinel)

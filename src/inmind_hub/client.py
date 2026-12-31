@@ -8,7 +8,7 @@ from pathlib import Path
 from . import aio, api
 from .committer import Committer, GitattributesPolicy
 from .config import HubConfig
-from .downloader import DownloadedFile
+from .downloader import DownloadResult
 from .progress import TransferHandle
 from .providers import HubBackend, RepoBackend
 from .requests import DownloadRequest, UploadMode, UploadRequest
@@ -31,7 +31,8 @@ class Client:
         *,
         provider: RepoBackend | None = None,
         commit: str | None = None,
-    ) -> list[DownloadedFile]:
+        continue_on_file_error: bool = False,
+    ) -> DownloadResult:
         if isinstance(repo, DownloadRequest):
             return api.download(
                 repo,
@@ -41,8 +42,19 @@ class Client:
                 progress=progress,
                 provider=provider,
                 commit=commit,
+                continue_on_file_error=continue_on_file_error,
             )
-        return api.download(self.config, repo, branch, directory, paths, progress, provider=provider, commit=commit)
+        return api.download(
+            self.config,
+            repo,
+            branch,
+            directory,
+            paths,
+            progress,
+            provider=provider,
+            commit=commit,
+            continue_on_file_error=continue_on_file_error,
+        )
 
     async def download_async(
         self,
@@ -54,7 +66,8 @@ class Client:
         *,
         provider: RepoBackend | None = None,
         commit: str | None = None,
-    ) -> list[DownloadedFile]:
+        continue_on_file_error: bool = False,
+    ) -> DownloadResult:
         if isinstance(repo, DownloadRequest):
             return await aio.download_async(
                 repo,
@@ -64,9 +77,18 @@ class Client:
                 progress=progress,
                 provider=provider,
                 commit=commit,
+                continue_on_file_error=continue_on_file_error,
             )
         return await aio.download_async(
-            self.config, repo, branch, directory, paths, progress, provider=provider, commit=commit
+            self.config,
+            repo,
+            branch,
+            directory,
+            paths,
+            progress,
+            provider=provider,
+            commit=commit,
+            continue_on_file_error=continue_on_file_error,
         )
 
     def upload(
@@ -84,6 +106,7 @@ class Client:
         committer: Committer | None = None,
         progress: TransferHandle | None = None,
         backend: HubBackend | None = None,
+        continue_on_file_error: bool = False,
     ) -> UploadOutcome:
         if isinstance(repo, UploadRequest):
             return api.upload(
@@ -99,6 +122,7 @@ class Client:
                 committer=committer,
                 progress=progress,
                 backend=backend,
+                continue_on_file_error=continue_on_file_error,
             )
         return api.upload(
             self.config,
@@ -114,6 +138,7 @@ class Client:
             committer=committer,
             progress=progress,
             backend=backend,
+            continue_on_file_error=continue_on_file_error,
         )
 
     async def upload_async(
@@ -131,6 +156,7 @@ class Client:
         committer: Committer | None = None,
         progress: TransferHandle | None = None,
         backend: HubBackend | None = None,
+        continue_on_file_error: bool = False,
     ) -> UploadOutcome:
         if isinstance(repo, UploadRequest):
             return await aio.upload_async(
@@ -146,6 +172,7 @@ class Client:
                 committer=committer,
                 progress=progress,
                 backend=backend,
+                continue_on_file_error=continue_on_file_error,
             )
         return await aio.upload_async(
             self.config,
@@ -161,6 +188,7 @@ class Client:
             committer=committer,
             progress=progress,
             backend=backend,
+            continue_on_file_error=continue_on_file_error,
         )
 
     def upload_directory(
@@ -179,6 +207,7 @@ class Client:
         committer: Committer | None = None,
         progress: TransferHandle | None = None,
         backend: HubBackend | None = None,
+        continue_on_file_error: bool = False,
     ) -> UploadOutcome:
         return api.upload_directory(
             self.config,
@@ -195,6 +224,7 @@ class Client:
             committer=committer,
             progress=progress,
             backend=backend,
+            continue_on_file_error=continue_on_file_error,
         )
 
     async def upload_directory_async(
@@ -213,6 +243,7 @@ class Client:
         committer: Committer | None = None,
         progress: TransferHandle | None = None,
         backend: HubBackend | None = None,
+        continue_on_file_error: bool = False,
     ) -> UploadOutcome:
         return await aio.upload_directory_async(
             self.config,
@@ -229,4 +260,5 @@ class Client:
             committer=committer,
             progress=progress,
             backend=backend,
+            continue_on_file_error=continue_on_file_error,
         )

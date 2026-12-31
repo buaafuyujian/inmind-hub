@@ -62,12 +62,16 @@ class LfsBatchRequester:
 
     async def request_upload_actions(self, group: list[UploadArtifact]) -> list[tuple[UploadArtifact, LfsActionMap]]:
         policy = self._retry
-        return await with_retry(
-            lambda: self._request_upload_actions_once(group),
-            max_retries=policy.max_retries,
-            base=policy.base,
-            cap=policy.cap,
-        )
+        try:
+            return await with_retry(
+                lambda: self._request_upload_actions_once(group),
+                max_retries=policy.max_retries,
+                base=policy.base,
+                cap=policy.cap,
+            )
+        except LfsUploadError as exc:
+            exc._protocol_fatal = True
+            raise
 
     async def _request_upload_actions_once(
         self, group: list[UploadArtifact]

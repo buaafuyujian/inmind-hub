@@ -18,6 +18,7 @@ from .requests import (
     DownloadRequest,
     UploadMode,
     UploadRequest,
+    _require_bool_flag,
     coerce_upload_request,
 )
 
@@ -40,6 +41,7 @@ class DownloadBuilder:
         self._paths: Iterable[str] | None = None
         self._progress: TransferHandle | None = None
         self._provider: RepoBackend | None = None
+        self._continue_on_file_error = False
 
     def config(self, config: HubConfig) -> DownloadBuilder:
         self._config = config
@@ -73,6 +75,10 @@ class DownloadBuilder:
         self._provider = provider
         return self
 
+    def continue_on_file_error(self, enabled: bool = True) -> DownloadBuilder:
+        self._continue_on_file_error = _require_bool_flag(enabled)
+        return self
+
     def build(self) -> DownloadRequest:
         _require_fields(
             'download',
@@ -91,6 +97,7 @@ class DownloadBuilder:
             paths=self._paths,
             progress=self._progress,
             provider=self._provider,
+            continue_on_file_error=self._continue_on_file_error,
         )
 
 
@@ -113,6 +120,7 @@ class UploadBuilder:
         self._committer: Committer | None = None
         self._progress: TransferHandle | None = None
         self._backend: HubBackend | None = None
+        self._continue_on_file_error = False
 
     def config(self, config: HubConfig) -> UploadBuilder:
         self._config = config
@@ -171,6 +179,10 @@ class UploadBuilder:
         self._backend = backend
         return self
 
+    def continue_on_file_error(self, enabled: bool = True) -> UploadBuilder:
+        self._continue_on_file_error = _require_bool_flag(enabled)
+        return self
+
     def build(self) -> UploadRequest:
         if self._files is not None and self._directory is not None:
             raise ValueError('files 与 directory 不能同时设置')
@@ -206,4 +218,5 @@ class UploadBuilder:
             committer=self._committer,
             progress=self._progress,
             backend=self._backend,
+            continue_on_file_error=self._continue_on_file_error,
         )

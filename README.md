@@ -13,6 +13,7 @@
 - **零系统二进制依赖**：不依赖 git / git-lfs 可执行文件，pip 安装即用。
 - **传输性能与恢复**：有界并行扫描、文件级并发、下载流式重试按有效落盘进展续期（总重试有上限）、Range 断点续传、LFS 服务端去重；可选 `cache_dir` 下复用不可变提交树元数据。
 - **可选 HF 风格分批上传**：默认关闭的 `hf_checkpointed_upload_optimization` 让内置提交器逐批扫描、上传并直接提交到目标分支，支持 `commit`/`overlay`，失败保留已成功批次，重跑按远端内容跳过；不与 `orphan` 混用。
+- **可选文件级容错**：默认关闭的 `continue_on_file_error=True` 让单文件在原有重试耗尽后只记入结果 `failures` 并跳过，其他文件继续完成下载/上传；支持全部 SDK 入口、请求对象与 CLI `--continue-on-file-error`。默认仍快速失败。
 - **安全约束内建**：禁跳/逐跳重定向验证、跨源不携带凭证、SHA-256 强制校验、凭证不落盘。
 - **多后端边界**：`HubBackend` 组合仓库元数据、LFS 端点、Git 传输和提交核对能力；目前仅内置 `GiteaBackend`，传输层不依赖 Gitea REST 路径。
 
@@ -166,6 +167,39 @@ outcome = client.upload_directory(
 目录上传按 `.gitignore` 过滤文件：优先使用目录中已有的 `.gitignore`；不存在时，
 使用 `gitignore_content` 生成；两者都没有时生成内置默认规则。生成或已有的
 `.gitignore` 也会随目录上传。Builder 提供同名 `.gitignore_content(...)` 方法。
+
+需要“单文件出错也继续其余文件”时，在单次调用传 `continue_on_file_error=True`（默认 `False`）：
+
+```python
+result = inmind_hub.download(
+    config,
+    'owner/dataset',
+    'main',
+    './dataset',
+    continue_on_file_error=True,
+)
+for failure in result.failures:  # FileFailure(path, error)，error 为最终原始异常
+    print(failure.path, failure.error)
+
+outcome = inmind_hub.upload(
+    config,
+    'owner/dataset',
+    'main',
+    files,
+    message='import',
+    author_name='Alice',
+    author_email='alice@example.com',
+    continue_on_file_error=True,
+)
+print(outcome.commit_sha, outcome.failures)
+```
+
+`download()` 返回 `DownloadResult`（仍可当 `list[DownloadedFile]` 使用）并带只读 `failures`；
+`UploadOutcome` 带 `failures`。开启后全量下载把失败文件视为不存在并照常完成精确镜像清理，
+指定路径下载保留失败路径原有本地文件；上传只提交成功项（`commit`/`orphan` 全失败仍提交空树，
+`overlay` 已存在分支全失败产生树不变的新提交）。CLI 在两个子命令加 `--continue-on-file-error`，
+开启且仅文件级失败时退出码仍为 `0` 并在 JSON/文本报告失败；参数、认证、发布事务和最终提交等全局错误仍抛出。
+不传开关时输出与行为保持原样。
 
 
 进度观测（轮询快照或事件回调二选一）：

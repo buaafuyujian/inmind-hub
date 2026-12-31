@@ -229,6 +229,27 @@ file_download_url (Provider)
   `download_replace_retry_timeout` 约束：它在整个网络重试链之外处理替换失败，
   只按时间预算重复同一个替换调用，不恢复或重新执行已完成的传输。
 
+## 文件级容错（continue_on_file_error）
+
+- 每次下载调用的可选关键字参数 `continue_on_file_error: bool = False`，不进入 `HubConfig`、
+  不读取环境变量；同步/异步包级 API、Client/AsyncClient、Builder、Request 对象与 CLI
+  `--continue-on-file-error` 统一支持。默认 `False` 保持上面的 fail-fast、取消与异常语义。
+- 开启后，单文件在原有重试耗尽或判定不可重试时只记入返回结果 `DownloadResult.failures`
+  （`FileFailure(path, error)` 保存最终原始异常），其余文件继续，不抛文件级异常；全部文件失败也正常返回。
+  外部取消、参数/认证/权限/仓库分支不存在、LFS Batch 结构协议错误、全量发布事务/日志/manifest/
+  正式目录发布与清理错误等全局错误仍直接抛出。各文件仍先完整执行既有重试、续传、PUT/下载安全规则。
+- 文件级失败包括：raw/LFS 实体最终传输或校验错误（重试耗尽、大小/哈希不符、非法 pointer、对象缺失）、
+  单文件传输/本地写入替换错误、LFS Batch 对象级 `error`（只影响该 OID 对应路径）、共享 Batch 请求
+  临时错误重试耗尽（该批涉及文件各记一条失败并继续后续批次），以及显式 `paths` 中路径不存在
+  （`RepositoryFileNotFound`）。同 OID 多路径去重时，每个依赖路径各有一条失败记录；结果按输入顺序。
+- 显式 `paths`（增量保留）：失败项不覆盖/删除其原有本地文件（包括 LFS pointer 已探路后实体失败的情况），
+  不写入 manifest；成功项照常落盘并合并写回其记录，未选中内容不动。失败文件保留默认续传碎片供下次恢复。
+- 全量 `paths=None`（精确镜像）：文件级失败视为该文件不存在，成功项继续走原暂存、恢复日志和发布事务；
+  发布时照常清理非期望内容，因此失败路径的旧本地版本、未跟踪/旧碎片等也会被清理，manifest 只记录成功项。
+  全部失败时执行正常空仓库同步：正式目录仅保留 `.inmind_hub` 与空 manifest，返回空成功列表与全部失败项。
+- `DownloadResult` 是 `list[DownloadedFile]` 的子类，额外只读 `failures: tuple[FileFailure, ...]`；
+  默认关闭或全部成功时为空元组。`FileFailure` 与 `DownloadResult` 从包根导出。
+
 ## 错误码
 
 沿用现有：`GITEA_DOWNLOAD_ERROR` / `GITEA_DOWNLOAD_SIZE_MISMATCH` / `GITEA_LFS_INVALID_POINTER` / `GITEA_LFS_INVALID_RESPONSE` / `GITEA_LFS_OBJECT_ERROR` / `GITEA_LFS_HASH_MISMATCH` / `GITEA_LFS_DOWNLOAD_ERROR` / `GITEA_AUTHENTICATION` / `GITEA_PERMISSION_DENIED`。
