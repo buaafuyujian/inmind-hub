@@ -311,7 +311,7 @@ files = inmind_hub.download(config, repo, 'main', './dataset')
 `max_retries` 是基础重试额度。流式 raw/LFS 下载仅将本次真实写入 `.part` 新最高位置的
 净新增按 `chunk_size` 累计；自上次续期达到一个块的可重试失败可补满基础额度，累计重试
 最多为 `2 * max_retries`，退避仍按累计次数递增。固定预算调用、`max_retries=0` 与上传重试
-不受进展续期影响，详见[下载设计](docs/02-download.md#m1-新增重试)。
+不受进展续期影响，详见[下载设计](https://github.com/buaafuyujian/inmind-hub/blob/main/docs/02-download.md#m1-新增重试)。
 
 ### 内置 hosts
 
@@ -338,21 +338,21 @@ HTTP/HTTPS 分别沿用默认 80/443 或 URL 显式端口。命中映射后不�
 
 | 文档 | 内容 |
 |---|---|
-| [docs/dev/implementation-plan.md](docs/dev/implementation-plan.md) | 总体实施计划与决策记录（D1-D10） |
-| [docs/01-architecture.md](docs/01-architecture.md) | 分层、同步/异步模型、包结构、配置、Provider 接口 |
-| [docs/02-download.md](docs/02-download.md) | 下载流程、并发模型、续传与重试、进度上报 |
-| [docs/03-upload.md](docs/03-upload.md) | 上传流程、LFS 去重、并发 PUT、Committer 提交 |
-| [docs/04-performance.md](docs/04-performance.md) | 性能参数表、退避公式、与 hf/ms 对照 |
-| [docs/05-portability.md](docs/05-portability.md) | 标准/私有协议边界、GitLab 适配映射 |
-| [docs/06-roadmap.md](docs/06-roadmap.md) | M0-M4 里程碑、测试策略 |
-| [docs/07-open-questions.md](docs/07-open-questions.md) | 开放问题确认状态 |
-| [docs/08-gitless-upload.md](docs/08-gitless-upload.md) | 无 git 二进制上传方案评估（dulwich vs ChangeFiles API） |
-| [docs/dev/commit-plan.md](docs/dev/commit-plan.md) | 提交计划（C01-C20），当前进度以该文档为准 |
-| [docs/10-release-checks.md](docs/10-release-checks.md) | CI、覆盖率、构建安装检查与手动 e2e 发布门禁 |
-| [docs/11-public-api.md](docs/11-public-api.md) | 公开 API、全部参数、返回值、配置、进度与异常参考 |
-| [docs/12-roadmap.md](docs/12-roadmap.md) | 当前实现边界、后续分阶段方案、收益代价与验收标准 |
+| [docs/dev/implementation-plan.md](https://github.com/buaafuyujian/inmind-hub/blob/main/docs/dev/implementation-plan.md) | 总体实施计划与决策记录（D1-D10） |
+| [docs/01-architecture.md](https://github.com/buaafuyujian/inmind-hub/blob/main/docs/01-architecture.md) | 分层、同步/异步模型、包结构、配置、Provider 接口 |
+| [docs/02-download.md](https://github.com/buaafuyujian/inmind-hub/blob/main/docs/02-download.md) | 下载流程、并发模型、续传与重试、进度上报 |
+| [docs/03-upload.md](https://github.com/buaafuyujian/inmind-hub/blob/main/docs/03-upload.md) | 上传流程、LFS 去重、并发 PUT、Committer 提交 |
+| [docs/04-performance.md](https://github.com/buaafuyujian/inmind-hub/blob/main/docs/04-performance.md) | 性能参数表、退避公式、与 hf/ms 对照 |
+| [docs/05-portability.md](https://github.com/buaafuyujian/inmind-hub/blob/main/docs/05-portability.md) | 标准/私有协议边界、GitLab 适配映射 |
+| [docs/06-roadmap.md](https://github.com/buaafuyujian/inmind-hub/blob/main/docs/06-roadmap.md) | M0-M4 里程碑、测试策略 |
+| [docs/07-open-questions.md](https://github.com/buaafuyujian/inmind-hub/blob/main/docs/07-open-questions.md) | 开放问题确认状态 |
+| [docs/08-gitless-upload.md](https://github.com/buaafuyujian/inmind-hub/blob/main/docs/08-gitless-upload.md) | 无 git 二进制上传方案评估（dulwich vs ChangeFiles API） |
+| [docs/dev/commit-plan.md](https://github.com/buaafuyujian/inmind-hub/blob/main/docs/dev/commit-plan.md) | 提交计划（C01-C20），当前进度以该文档为准 |
+| [docs/10-release-checks.md](https://github.com/buaafuyujian/inmind-hub/blob/main/docs/10-release-checks.md) | CI、覆盖率、构建安装检查与手动 e2e 发布门禁 |
+| [docs/11-public-api.md](https://github.com/buaafuyujian/inmind-hub/blob/main/docs/11-public-api.md) | 公开 API、全部参数、返回值、配置、进度与异常参考 |
+| [docs/12-roadmap.md](https://github.com/buaafuyujian/inmind-hub/blob/main/docs/12-roadmap.md) | 当前实现边界、后续分阶段方案、收益代价与验收标准 |
 
-版本变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+版本变更记录见 [CHANGELOG.md](https://github.com/buaafuyujian/inmind-hub/blob/main/CHANGELOG.md)。
 
 ## 路线图
 
@@ -364,4 +364,4 @@ HTTP/HTTPS 分别沿用默认 80/443 或 URL 显式端口。命中映射后不�
 
 ## 许可证
 
-[Apache-2.0](LICENSE)，版权所有 (c) 2026 buaafuyujian。
+[Apache-2.0](https://github.com/buaafuyujian/inmind-hub/blob/main/LICENSE)，版权所有 (c) 2026 buaafuyujian。
